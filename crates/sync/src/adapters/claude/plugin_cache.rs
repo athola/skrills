@@ -89,6 +89,12 @@ pub(super) fn latest_plugin_versions_listing(cache_dir: &Path) -> (Vec<PluginVer
         let Some(publisher) = utf8_name(&publisher_dir) else {
             continue;
         };
+        // A marketplace directory holds plugin copies; a repo checkout here is
+        // a clone Claude Code made while installing (`temp_git_<id>`), whose
+        // `skills/<name>` would read as plugin `skills`, version `<name>`.
+        if publisher_dir.join(".git").exists() {
+            continue;
+        }
         for plugin_dir in subdirs(&publisher_dir, &mut complete) {
             let Some(plugin_name) = utf8_name(&plugin_dir) else {
                 continue;
@@ -203,5 +209,25 @@ mod tests {
         let picked = latest_plugin_versions(tmp.path());
         assert_eq!(picked.len(), 1);
         assert_eq!(picked[0].origin.version, "41f619d61b99");
+    }
+
+    /// Claude Code clones a plugin repo into `cache/temp_git_<id>/` while
+    /// installing and can leave it there. Its `skills/<name>` read as plugin
+    /// `skills` at version `<name>`, and the Cursor mirror installed it.
+    #[test]
+    fn a_git_checkout_in_the_cache_is_not_read_as_a_marketplace() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let clone = tmp.path().join("temp_git_1793725093283_y6wauz");
+        fs::create_dir_all(clone.join(".git")).unwrap();
+        fs::create_dir_all(clone.join("skills/subagent-driven-development")).unwrap();
+        fs::create_dir_all(tmp.path().join("official/superpowers/7.0.2/skills")).unwrap();
+
+        let picked = latest_plugin_versions(tmp.path());
+
+        let names: Vec<&str> = picked
+            .iter()
+            .map(|p| p.origin.plugin_name.as_str())
+            .collect();
+        assert_eq!(names, ["superpowers"]);
     }
 }
