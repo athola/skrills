@@ -388,6 +388,22 @@ fn without_excluded_plugins(
         .collect()
 }
 
+/// Splits `items` into those to sync and those of a plugin the target loads
+/// from Claude Code on its own (`natively`), which a copy would duplicate.
+fn split_loaded_natively(
+    items: Vec<crate::common::Command>,
+    natively: &std::collections::HashSet<String>,
+) -> (Vec<crate::common::Command>, Vec<crate::common::Command>) {
+    if natively.is_empty() {
+        return (items, Vec::new());
+    }
+    items.into_iter().partition(|item| {
+        item.plugin_origin.as_ref().is_none_or(|origin| {
+            !natively.contains(&format!("{}@{}", origin.plugin_name, origin.publisher))
+        })
+    })
+}
+
 /// The form of a name that survives every adapter's sanitizer: writers strip
 /// `.`, spaces and `/` or kebab-case, so `my.cmd`, `my-cmd` and `mycmd` can all
 /// land in one file. Comparing these keys errs towards "already exists", which
@@ -611,6 +627,7 @@ impl<S: AgentAdapter, T: AgentAdapter> SyncOrchestrator<S, T> {
         // target's plugin tree, so the flat skill copy would be a second copy of
         // the same file. This is the single place that can decide it: callers
         // see neither the support flags nor which skills came from a plugin.
+        let natively = self.target.plugins_loaded_natively();
         let mirror_carries_plugin_skills = params.sync_plugin_assets
             && params.full_plugin_mirror
             && source_support.plugin_assets
@@ -645,6 +662,7 @@ impl<S: AgentAdapter, T: AgentAdapter> SyncOrchestrator<S, T> {
                         |c| c.name.clone(),
                         |c| c.source_path.display().to_string(),
                     );
+                    let (commands, native) = split_loaded_natively(commands, &natively);
                     // Only the writer's own directory: plugin-cache and
                     // marketplace commands are never overwritten, so they
                     // cannot make a command "already exist".
@@ -680,6 +698,13 @@ impl<S: AgentAdapter, T: AgentAdapter> SyncOrchestrator<S, T> {
                     )?;
                     slot.warnings.extend(unchecked);
                     slot.duplicates = cmd_dups;
+                    self.drop_copies_loaded_natively(
+                        ItemKind::Command,
+                        &native,
+                        params,
+                        gate,
+                        slot,
+                    )?;
                     Ok(())
                 },
             )?;
@@ -911,6 +936,7 @@ impl<S: AgentAdapter, T: AgentAdapter> SyncOrchestrator<S, T> {
                 &mut failed,
                 |slot| {
                     let agents = without_excluded_plugins(self.source.read_agents()?, params);
+                    let (agents, native) = split_loaded_natively(agents, &natively);
                     let names: Vec<String> = agents.iter().map(|a| a.name.clone()).collect();
                     if !params.dry_run {
                         *slot = self.write_files_gated(
@@ -935,6 +961,7 @@ impl<S: AgentAdapter, T: AgentAdapter> SyncOrchestrator<S, T> {
                         )?;
                         slot.warnings.extend(removed.warnings);
                     }
+                    self.drop_copies_loaded_natively(ItemKind::Agent, &native, params, gate, slot)?;
                     Ok(())
                 },
             )?;
@@ -1220,6 +1247,36 @@ impl<S: AgentAdapter, T: AgentAdapter> SyncOrchestrator<S, T> {
                 names.join(", ")
             ));
         }
+    }
+
+    /// Reports the `native` items (of plugins the target loads from Claude
+    /// Code itself) as not copied, and removes the target's earlier copies of
+    /// them unless `keep_versions` keeps them.
+    fn drop_copies_loaded_natively(
+        &self,
+        kind: ItemKind,
+        native: &[crate::common::Command],
+        params: &SyncParams,
+        gate: &Gate,
+        slot: &mut WriteReport,
+    ) -> Result<()> {
+        if native.is_empty() {
+            return Ok(());
+        }
+        slot.warnings.push(format!(
+            "Not copied, since the target loads them from Claude Code itself: {} {}",
+            native.len(),
+            kind.plural()
+        ));
+        if !params.keep_versions {
+            let removed = self.target.remove_copies_loaded_natively(
+                kind,
+                native,
+                params.dry_run || gate.is_collecting(),
+            )?;
+            slot.warnings.extend(removed.warnings);
+        }
+        Ok(())
     }
 
     /// Finds the items the source and the target both changed, for a run that
@@ -2889,6 +2946,114 @@ mod tests {
         );
     }
 
+    /// A Claude home with plugin `p@market` installed and enabled (so Cursor
+    /// loads it itself) and plugin `q@market` in the cache only. Each ships
+    /// one command; `p` also ships an agent.
+    fn claude_home_with_an_imported_plugin() -> tempfile::TempDir {
+        let src = tempdir().unwrap();
+        let cache = src.path().join("plugins/cache/market");
+        for plugin in ["p", "q"] {
+            let version = cache.join(plugin).join("1.0.0");
+            fs::create_dir_all(version.join(".claude-plugin")).unwrap();
+            fs::write(
+                version.join(".claude-plugin/plugin.json"),
+                format!("{{\"name\": \"{plugin}\"}}"),
+            )
+            .unwrap();
+            fs::create_dir_all(version.join("commands")).unwrap();
+            fs::write(
+                version.join(format!("commands/{plugin}-cmd.md")),
+                "---\ndescription: D\n---\n# Cmd\n",
+            )
+            .unwrap();
+        }
+        fs::create_dir_all(cache.join("p/1.0.0/agents")).unwrap();
+        fs::write(
+            cache.join("p/1.0.0/agents/p-agent.md"),
+            "---\nname: p-agent\ndescription: A\n---\nBody\n",
+        )
+        .unwrap();
+        fs::write(
+            src.path().join("plugins/installed_plugins.json"),
+            serde_json::json!({"version": 2, "plugins": {"p@market": [
+                {"scope": "user", "installPath": cache.join("p/1.0.0")}
+            ]}})
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(
+            src.path().join("settings.json"),
+            r#"{"enabledPlugins": {"p@market": true}}"#,
+        )
+        .unwrap();
+        src
+    }
+
+    fn sync_commands_and_agents(
+        src: &std::path::Path,
+        target: crate::adapters::CursorAdapter,
+        keep_versions: bool,
+        dry_run: bool,
+    ) -> SyncReport {
+        SyncOrchestrator::new(ClaudeAdapter::with_root(src.to_path_buf()), target)
+            .sync(&SyncParams {
+                sync_commands: true,
+                sync_agents: true,
+                sync_mcp_servers: false,
+                sync_preferences: false,
+                sync_skills: false,
+                sync_hooks: false,
+                sync_instructions: false,
+                sync_plugin_assets: false,
+                keep_versions,
+                dry_run,
+                ..Default::default()
+            })
+            .unwrap()
+    }
+
+    /// Cursor loads `p` from Claude Code, so its command and agent were listed
+    /// twice: once from the plugin, once from sync's flat copy.
+    #[test]
+    fn cursor_sync_leaves_a_natively_loaded_plugin_to_cursor_and_drops_its_old_copies() {
+        let src = claude_home_with_an_imported_plugin();
+        let tgt = tempdir().unwrap();
+        let cursor = || crate::adapters::CursorAdapter::with_root(tgt.path().to_path_buf());
+        let _ = sync_commands_and_agents(src.path(), cursor(), false, false);
+        assert!(tgt.path().join("commands/p-cmd.md").exists());
+
+        let importing = cursor().with_claude_dir(src.path().to_path_buf());
+        let report = sync_commands_and_agents(src.path(), importing, false, false);
+
+        assert!(!tgt.path().join("commands/p-cmd.md").exists(), "{report:?}");
+        assert!(!tgt.path().join("agents/p-agent.md").exists(), "{report:?}");
+        assert!(tgt.path().join("commands/q-cmd.md").exists());
+    }
+
+    #[test]
+    fn cursor_sync_keeps_old_copies_with_keep_versions_and_names_them_in_a_dry_run() {
+        let src = claude_home_with_an_imported_plugin();
+        let tgt = tempdir().unwrap();
+        let cursor = || crate::adapters::CursorAdapter::with_root(tgt.path().to_path_buf());
+        let _ = sync_commands_and_agents(src.path(), cursor(), false, false);
+        let importing = || cursor().with_claude_dir(src.path().to_path_buf());
+
+        let _ = sync_commands_and_agents(src.path(), importing(), true, false);
+        assert!(tgt.path().join("commands/p-cmd.md").exists());
+
+        let report = sync_commands_and_agents(src.path(), importing(), false, true);
+        assert!(tgt.path().join("commands/p-cmd.md").exists());
+        assert!(
+            report
+                .commands
+                .warnings
+                .iter()
+                .any(|w| w.contains("Would remove") && w.contains("p-cmd")),
+            "{:?}",
+            report.commands.warnings
+        );
+    }
+
     #[test]
     fn agent_sync_to_codex_removes_the_copy_v082_left_in_the_codex_skills_dir() {
         let src_dir = tempdir().unwrap();
@@ -3156,6 +3321,9 @@ mod tests {
         let record = asked.clone();
 
         let mut target = MockAgentAdapter::new();
+        target
+            .expect_plugins_loaded_natively()
+            .returning(std::collections::HashSet::new);
         target.expect_name().return_const("mock".to_string());
         let root = tgt_dir.path().to_path_buf();
         target.expect_config_root().returning(move || root.clone());
@@ -3212,6 +3380,9 @@ mod tests {
         fs::write(src_dir.path().join("hooks/PreToolUse.md"), "echo hi").unwrap();
 
         let mut target = MockAgentAdapter::new();
+        target
+            .expect_plugins_loaded_natively()
+            .returning(std::collections::HashSet::new);
         target.expect_name().return_const("mock".to_string());
         let root = tgt_dir.path().to_path_buf();
         target.expect_config_root().returning(move || root.clone());
@@ -3865,6 +4036,9 @@ mod tests {
             r#"{"version": 1, "items": {"command:foo": {"source": "s", "target": "t"}}}"#;
         fs::write(state.join(format!("{key}.json")), baseline).unwrap();
         let mut target = MockAgentAdapter::new();
+        target
+            .expect_plugins_loaded_natively()
+            .returning(std::collections::HashSet::new);
         target.expect_name().return_const("mock".to_string());
         let root = root.to_path_buf();
         target.expect_config_root().returning(move || root.clone());

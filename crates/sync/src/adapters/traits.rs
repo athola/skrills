@@ -173,6 +173,25 @@ pub trait AgentAdapter: Send + Sync {
         Ok(WriteReport::default())
     }
 
+    /// The `plugin@marketplace` ids of the Claude Code plugins this target
+    /// loads on its own. Syncing their items as well makes a second copy.
+    fn plugins_loaded_natively(&self) -> std::collections::HashSet<String> {
+        std::collections::HashSet::new()
+    }
+
+    /// Removes the earlier flat copy of each of `items` (commands or agents
+    /// of a plugin the target loads on its own) whose file still holds what
+    /// the writer would write for it now; anything else is kept. With
+    /// `dry_run` only names them in warnings.
+    fn remove_copies_loaded_natively(
+        &self,
+        _kind: crate::decision::ItemKind,
+        _items: &[Command],
+        _dry_run: bool,
+    ) -> Result<WriteReport> {
+        Ok(WriteReport::default())
+    }
+
     /// [`write_plugin_assets`](Self::write_plugin_assets) with removal policy.
     /// The default ignores `options`: only a writer that removes superseded
     /// files has anything to keep.
@@ -305,6 +324,17 @@ impl AgentAdapter for Box<dyn AgentAdapter> {
     }
     fn remove_legacy_agent_copies(&self, agents: &[String], dry_run: bool) -> Result<WriteReport> {
         (**self).remove_legacy_agent_copies(agents, dry_run)
+    }
+    fn plugins_loaded_natively(&self) -> std::collections::HashSet<String> {
+        (**self).plugins_loaded_natively()
+    }
+    fn remove_copies_loaded_natively(
+        &self,
+        kind: crate::decision::ItemKind,
+        items: &[Command],
+        dry_run: bool,
+    ) -> Result<WriteReport> {
+        (**self).remove_copies_loaded_natively(kind, items, dry_run)
     }
     fn preview_plugin_assets(&self, assets: &[PluginAsset]) -> Result<WriteReport> {
         (**self).preview_plugin_assets(assets)

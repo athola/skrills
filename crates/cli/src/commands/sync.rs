@@ -38,7 +38,7 @@ fn action_needed_block(report: &skrills_sync::SyncReport) -> Option<String> {
         return None;
     }
     let mut block = format!(
-        "Action needed ({}): written, but the target will not load these until they are fixed:",
+        "Action needed ({}): sync cannot fix these itself. Fix them, then sync again:",
         items.len()
     );
     for item in items {
