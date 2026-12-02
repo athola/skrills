@@ -226,6 +226,14 @@ fn read_skills_under(skills_dir: &Path, legacy_flat: bool) -> Vec<Command> {
             }
         };
         let modified = metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+        // A copy whose description sync rewrote carries the source whole.
+        let content = match std::str::from_utf8(&content)
+            .ok()
+            .and_then(super::shared_skills::restore_source)
+        {
+            Some(source) => source.into_bytes(),
+            None => content,
+        };
         let hash = hash_content(&content);
 
         // Collect module files for SKILL.md based skills
@@ -644,9 +652,14 @@ impl AgentAdapter for CodexAdapter {
                 };
                 let modified = metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH);
                 // `write_agents` set `name` to the folder; give the agent its
-                // own name back so a round trip does not rename it.
-                let content = match std::str::from_utf8(&content) {
-                    Ok(text) if frontmatter_name(text).as_deref() == Some(skill_name) => {
+                // own name back so a round trip does not rename it. A copy
+                // whose description was rewritten carries the source whole.
+                let source = std::str::from_utf8(&content)
+                    .ok()
+                    .and_then(super::shared_skills::restore_source);
+                let content = match (source, std::str::from_utf8(&content)) {
+                    (Some(source), _) => source.into_bytes(),
+                    (None, Ok(text)) if frontmatter_name(text).as_deref() == Some(skill_name) => {
                         super::shared_skills::with_folder_name(text, &agent_name)
                             .0
                             .into_bytes()
@@ -734,6 +747,69 @@ impl AgentAdapter for CodexAdapter {
             let _ = self.ensure_skills_feature_flag_enabled()?;
         }
 
+        Ok(report)
+    }
+
+    /// v0.8.2 and v0.9.0 wrote each agent to `~/.codex/skills/agent-<name>`,
+    /// which Codex no longer reads but Cursor still scans, so each agent
+    /// loaded there twice and the old copy failed Cursor's checks. A copy is
+    /// ours when it has the agent marker (v0.9.0) or its frontmatter `name` is
+    /// the agent's own or absent (v0.8.2); one named after its folder is a
+    /// user's skill.
+    fn remove_legacy_agent_copies(&self, agents: &[String], dry_run: bool) -> Result<WriteReport> {
+        if !dry_run {
+            super::utils::ensure_not_engaged(self.kill_switch.as_ref())?;
+        }
+        let legacy_dir = self.skills_dir();
+        let mut report = WriteReport::default();
+        let mut removed = Vec::new();
+        for agent in agents {
+            let folder = sanitize_name(&format!("agent-{agent}"));
+            let dir = legacy_dir.join(&folder);
+            let current = self
+                .shared_skills
+                .join(sanitize_name_kebab(&format!("agent-{agent}")));
+            if folder == "agent-"
+                || (!dry_run && !is_converted_agent(&current))
+                || super::utils::symlink_below(&self.root, &dir).is_some()
+                || !fs::symlink_metadata(&dir).is_ok_and(|meta| meta.is_dir())
+            {
+                continue;
+            }
+            let own_name = fs::read_to_string(dir.join("SKILL.md"))
+                .ok()
+                .map(|content| {
+                    super::cursor::utils::parse_frontmatter(&content)
+                        .0
+                        .get("name")
+                        .map(|n| super::cursor::utils::strip_yaml_quotes(n))
+                });
+            let ours = dir.join(AGENT_MARKER).is_file()
+                || matches!(&own_name, Some(None))
+                || matches!(&own_name, Some(Some(n)) if n == agent);
+            if !ours {
+                continue;
+            }
+            if !dry_run {
+                if let Err(e) = super::utils::remove_tree(&dir) {
+                    report.warnings.push(format!(
+                        "Could not remove {}, an agent copy an older skrills wrote: {e}",
+                        dir.display()
+                    ));
+                    continue;
+                }
+            }
+            removed.push(folder);
+        }
+        if !removed.is_empty() {
+            let verb = if dry_run { "Would remove" } else { "Removed" };
+            report.warnings.push(format!(
+                "{verb} {} agent cop(ies) an older skrills wrote to {}: {}",
+                removed.len(),
+                legacy_dir.display(),
+                removed.join(", ")
+            ));
+        }
         Ok(report)
     }
 
@@ -2167,5 +2243,177 @@ startup_timeout_sec = 180
                 "{key} written for a default server"
             );
         }
+    }
+
+    /// `<root>/skills/<folder>/SKILL.md` as an older release left it, with
+    /// the agent marker v0.9.0 wrote when `marked`.
+    fn legacy_agent_dir(root: &Path, folder: &str, content: &str, marked: bool) -> PathBuf {
+        let dir = root.join("skills").join(folder);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("SKILL.md"), content).unwrap();
+        if marked {
+            fs::write(dir.join(AGENT_MARKER), AGENT_MARKER_BODY).unwrap();
+        }
+        dir
+    }
+
+    /// The copy `write_agents` makes now, in the shared directory.
+    fn current_agent_dir(root: &Path, folder: &str) {
+        let dir = root.join(".agents/skills").join(folder);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("SKILL.md"), "---\nname: x\n---\n").unwrap();
+        fs::write(dir.join(AGENT_MARKER), AGENT_MARKER_BODY).unwrap();
+    }
+
+    fn remove_legacy_agents(root: &Path, names: &[&str], dry_run: bool) -> WriteReport {
+        let names: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+        CodexAdapter::with_root(root.to_path_buf())
+            .remove_legacy_agent_copies(&names, dry_run)
+            .unwrap()
+    }
+
+    /// Cursor also scans `~/.codex/skills`, and flagged every copy v0.8.2
+    /// (no marker) and v0.9.0 (marker) left there once the agents moved.
+    #[test]
+    fn agent_copies_older_releases_left_in_the_codex_skills_dir_are_removed() {
+        let tmp = tempdir().unwrap();
+        let v082 = legacy_agent_dir(
+            tmp.path(),
+            "agent-review",
+            "---\nname: review\n---\n",
+            false,
+        );
+        let v090 = legacy_agent_dir(tmp.path(), "agent-plan", "---\nname: plan\n---\n", true);
+        let nameless = legacy_agent_dir(
+            tmp.path(),
+            "agent-explore",
+            "---\nmaxTurns: 3\n---\n",
+            false,
+        );
+        for folder in ["agent-review", "agent-plan", "agent-explore"] {
+            current_agent_dir(tmp.path(), folder);
+        }
+
+        let report = remove_legacy_agents(tmp.path(), &["review", "plan", "explore"], false);
+
+        assert!(
+            !v082.exists() && !v090.exists() && !nameless.exists(),
+            "{report:?}"
+        );
+        assert!(tmp
+            .path()
+            .join(".agents/skills/agent-review/SKILL.md")
+            .is_file());
+    }
+
+    #[test]
+    fn a_users_own_agent_prefixed_skill_in_the_codex_dir_is_kept() {
+        let tmp = tempdir().unwrap();
+        let mine = legacy_agent_dir(
+            tmp.path(),
+            "agent-review",
+            "---\nname: agent-review\n---\n",
+            false,
+        );
+        current_agent_dir(tmp.path(), "agent-review");
+
+        remove_legacy_agents(tmp.path(), &["review"], false);
+
+        assert!(mine.join("SKILL.md").is_file());
+    }
+
+    #[test]
+    fn older_agent_copy_stays_until_the_current_copy_is_written() {
+        let tmp = tempdir().unwrap();
+        let old = legacy_agent_dir(
+            tmp.path(),
+            "agent-review",
+            "---\nname: review\n---\n",
+            false,
+        );
+
+        remove_legacy_agents(tmp.path(), &["review"], false);
+
+        assert!(old.join("SKILL.md").is_file());
+    }
+
+    #[test]
+    fn dry_run_names_an_older_agent_copy_without_removing_it() {
+        let tmp = tempdir().unwrap();
+        let old = legacy_agent_dir(
+            tmp.path(),
+            "agent-review",
+            "---\nname: review\n---\n",
+            false,
+        );
+
+        let report = remove_legacy_agents(tmp.path(), &["review"], true);
+
+        assert!(old.join("SKILL.md").is_file());
+        assert!(report.warnings[0].starts_with("Would remove"), "{report:?}");
+        assert!(report.warnings[0].contains("agent-review"), "{report:?}");
+    }
+
+    /// A description Cursor and Codex would reject is cut in the shared copy;
+    /// a sync back to Claude must still get the agent as it was written.
+    #[test]
+    fn agent_with_a_rewritten_description_reads_back_unchanged() {
+        let tmp = tempdir().unwrap();
+        let adapter = CodexAdapter::with_root(tmp.path().to_path_buf());
+        let original = format!(
+            "---\nname: review\ndescription: Use when x. Context: y <example>{}</example>\nmodel: inherit\n---\nBody\n",
+            "z".repeat(1_100)
+        );
+        let mut review = agent("review", "");
+        review.content = original.clone().into_bytes();
+
+        adapter.write_agents(&[review]).unwrap();
+        let read = adapter.read_agents().unwrap();
+
+        assert_eq!(
+            String::from_utf8(read[0].content.clone()).unwrap(),
+            original
+        );
+    }
+
+    #[test]
+    fn skill_with_a_rewritten_description_reads_back_unchanged() {
+        let tmp = tempdir().unwrap();
+        let adapter = CodexAdapter::with_root(tmp.path().to_path_buf());
+        let original = format!(
+            "---\nname: long\ndescription: {}\n---\nBody\n",
+            "d".repeat(1_100)
+        );
+        let mut long = agent("long", "");
+        long.content = original.clone().into_bytes();
+
+        adapter.write_skills(&[long]).unwrap();
+        let read = adapter.read_skills().unwrap();
+
+        assert_eq!(
+            String::from_utf8(read[0].content.clone()).unwrap(),
+            original
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn older_agent_copy_that_is_a_symlink_is_left_alone() {
+        let tmp = tempdir().unwrap();
+        let elsewhere = tempdir().unwrap();
+        fs::write(
+            elsewhere.path().join("SKILL.md"),
+            "---\nname: review\n---\n",
+        )
+        .unwrap();
+        fs::create_dir_all(tmp.path().join("skills")).unwrap();
+        let link = tmp.path().join("skills/agent-review");
+        std::os::unix::fs::symlink(elsewhere.path(), &link).unwrap();
+        current_agent_dir(tmp.path(), "agent-review");
+
+        remove_legacy_agents(tmp.path(), &["review"], false);
+
+        assert!(link.symlink_metadata().is_ok());
+        assert!(elsewhere.path().join("SKILL.md").is_file());
     }
 }

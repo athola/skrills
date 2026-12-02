@@ -138,6 +138,11 @@ pub struct WriteReport {
     pub skipped: Vec<SkipReason>,
     /// Non-fatal warnings
     pub warnings: Vec<String>,
+    /// Items written that the target will not load until their source is
+    /// fixed, each naming the source file and the fix. Printed apart from
+    /// `warnings` so they are not lost among notes about lossy conversions.
+    #[serde(default)]
+    pub action_needed: Vec<String>,
     /// Number of duplicate items dropped before sync
     #[serde(default)]
     pub duplicates: usize,
@@ -490,6 +495,7 @@ mod tests {
                     item: "x".to_string(),
                 }],
                 warnings: vec!["Warning 1".to_string()],
+                action_needed: Vec::new(),
                 duplicates: 0,
             };
 

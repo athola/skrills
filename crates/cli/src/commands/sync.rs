@@ -16,6 +16,41 @@ pub(crate) fn print_skill_warnings(report: &skrills_sync::SyncReport) {
     for warning in &report.skills.warnings {
         eprintln!("Warning: {warning}");
     }
+    print_action_needed(report);
+}
+
+/// What the user must fix at the source before the target loads it, from
+/// every phase, or `None` when there is nothing. It goes last so it is not
+/// buried among warnings about lossy conversions.
+fn action_needed_block(report: &skrills_sync::SyncReport) -> Option<String> {
+    let phases = [
+        &report.skills,
+        &report.commands,
+        &report.mcp_servers,
+        &report.preferences,
+        &report.agents,
+        &report.hooks,
+        &report.instructions,
+        &report.plugin_assets,
+    ];
+    let items: Vec<&String> = phases.iter().flat_map(|p| &p.action_needed).collect();
+    if items.is_empty() {
+        return None;
+    }
+    let mut block = format!(
+        "Action needed ({}): written, but the target will not load these until they are fixed:",
+        items.len()
+    );
+    for item in items {
+        block.push_str(&format!("\n  - {item}"));
+    }
+    Some(block)
+}
+
+fn print_action_needed(report: &skrills_sync::SyncReport) {
+    if let Some(block) = action_needed_block(report) {
+        eprintln!("\n{block}");
+    }
 }
 
 /// Prints every phase's warnings and fails when a phase failed.
@@ -36,6 +71,7 @@ fn check_phases(report: &skrills_sync::SyncReport) -> Result<()> {
     for warning in phases.iter().flat_map(|phase| &phase.warnings) {
         eprintln!("Warning: {warning}");
     }
+    print_action_needed(report);
     if !report.success {
         bail!("a sync phase failed; see the warnings above");
     }
@@ -671,6 +707,36 @@ pub(crate) fn handle_sync_status_command(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod action_needed_tests {
+    use super::action_needed_block;
+    use skrills_sync::SyncReport;
+
+    #[test]
+    fn nothing_to_fix_prints_no_block() {
+        assert_eq!(action_needed_block(&SyncReport::default()), None);
+    }
+
+    #[test]
+    fn items_to_fix_from_every_phase_are_listed_under_one_heading() {
+        let mut report = SyncReport::default();
+        report
+            .skills
+            .action_needed
+            .push("/a/SKILL.md: add a `description`".into());
+        report.agents.action_needed.push("/b.md: fix it".into());
+
+        let block = action_needed_block(&report).unwrap();
+
+        assert!(block.starts_with("Action needed (2)"), "{block}");
+        assert!(
+            block.contains("\n  - /a/SKILL.md: add a `description`"),
+            "{block}"
+        );
+        assert!(block.contains("\n  - /b.md: fix it"), "{block}");
+    }
 }
 
 #[cfg(test)]

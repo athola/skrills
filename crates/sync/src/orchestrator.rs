@@ -738,6 +738,10 @@ impl<S: AgentAdapter, T: AgentAdapter> SyncOrchestrator<S, T> {
                         |s| s.name.clone(),
                         |s| s.source_path.display().to_string(),
                     );
+                    let folders: Vec<(String, String)> = skills
+                        .iter()
+                        .map(|s| (s.name.clone(), crate::adapters::utils::skill_folder_name(s)))
+                        .collect();
                     if !params.dry_run {
                         *slot = self.write_files_gated(
                             gate,
@@ -760,6 +764,13 @@ impl<S: AgentAdapter, T: AgentAdapter> SyncOrchestrator<S, T> {
                     if !params.keep_versions && !in_mirror_names.is_empty() && !mirror_rejected {
                         let removed = self.target.remove_flat_skill_copies(
                             &in_mirror_names,
+                            params.dry_run || gate.is_collecting(),
+                        )?;
+                        slot.warnings.extend(removed.warnings);
+                    }
+                    if !params.keep_versions {
+                        let removed = self.target.remove_legacy_skill_folders(
+                            &folders,
                             params.dry_run || gate.is_collecting(),
                         )?;
                         slot.warnings.extend(removed.warnings);
@@ -900,6 +911,7 @@ impl<S: AgentAdapter, T: AgentAdapter> SyncOrchestrator<S, T> {
                 &mut failed,
                 |slot| {
                     let agents = without_excluded_plugins(self.source.read_agents()?, params);
+                    let names: Vec<String> = agents.iter().map(|a| a.name.clone()).collect();
                     if !params.dry_run {
                         *slot = self.write_files_gated(
                             gate,
@@ -915,6 +927,13 @@ impl<S: AgentAdapter, T: AgentAdapter> SyncOrchestrator<S, T> {
                         });
                         *slot = preview_items(&agents, || self.target.read_agents());
                         slot.warnings.extend(unchecked);
+                    }
+                    if !params.keep_versions {
+                        let removed = self.target.remove_legacy_agent_copies(
+                            &names,
+                            params.dry_run || gate.is_collecting(),
+                        )?;
+                        slot.warnings.extend(removed.warnings);
                     }
                     Ok(())
                 },
@@ -2763,6 +2782,146 @@ mod tests {
             "the preview must name the copy it would remove: {:?}",
             report.skills.warnings
         );
+    }
+
+    /// Syncs a Claude `skills/synced/org_user/docs` skill into a Cursor target
+    /// holding the folder v0.9.0 wrote for it, and says whether that folder
+    /// survived.
+    fn sync_over_legacy_folder(keep_versions: bool, dry_run: bool) -> (bool, SyncReport) {
+        let src_dir = tempdir().unwrap();
+        let tgt_dir = tempdir().unwrap();
+        let nested = src_dir.path().join("skills/synced/org_user/docs");
+        fs::create_dir_all(&nested).unwrap();
+        fs::write(
+            nested.join("SKILL.md"),
+            "---\nname: docs\ndescription: D\n---\nBody\n",
+        )
+        .unwrap();
+        let legacy = tgt_dir.path().join("skills/syncedorg-userdocs");
+        fs::create_dir_all(&legacy).unwrap();
+        fs::write(legacy.join("SKILL.md"), "Body\n").unwrap();
+
+        let params = SyncParams {
+            sync_commands: false,
+            sync_mcp_servers: false,
+            sync_preferences: false,
+            sync_agents: false,
+            sync_hooks: false,
+            sync_instructions: false,
+            keep_versions,
+            dry_run,
+            ..Default::default()
+        };
+        let source = ClaudeAdapter::with_root(src_dir.path().to_path_buf());
+        let target = crate::adapters::CursorAdapter::with_root(tgt_dir.path().to_path_buf());
+        let report = SyncOrchestrator::new(source, target).sync(&params).unwrap();
+        assert!(dry_run || tgt_dir.path().join("skills/docs/SKILL.md").is_file());
+        (legacy.exists(), report)
+    }
+
+    #[test]
+    fn skill_sync_replaces_the_folder_an_older_release_wrote_under_the_full_path() {
+        let (exists, report) = sync_over_legacy_folder(false, false);
+        assert!(!exists, "{:?}", report.skills.warnings);
+    }
+
+    #[test]
+    fn skill_sync_keeps_the_older_folder_with_keep_versions_and_names_it_in_a_dry_run() {
+        assert!(sync_over_legacy_folder(true, false).0);
+        let (exists, report) = sync_over_legacy_folder(false, true);
+        assert!(exists, "a dry run removes nothing");
+        assert!(
+            report
+                .skills
+                .warnings
+                .iter()
+                .any(|w| w.contains("syncedorg-userdocs")),
+            "{:?}",
+            report.skills.warnings
+        );
+    }
+
+    /// Agent sync into a Codex target holding the copy v0.8.2 left in
+    /// `skills/agent-review`; says whether that copy survived.
+    fn sync_over_legacy_agent(keep_versions: bool, dry_run: bool) -> (bool, SyncReport) {
+        let src_dir = tempdir().unwrap();
+        let tgt_dir = tempdir().unwrap();
+        fs::create_dir_all(src_dir.path().join("agents")).unwrap();
+        fs::write(
+            src_dir.path().join("agents/review.md"),
+            "---\nname: review\ndescription: Reviews\n---\nBody\n",
+        )
+        .unwrap();
+        let legacy = tgt_dir.path().join("skills/agent-review");
+        fs::create_dir_all(&legacy).unwrap();
+        fs::write(legacy.join("SKILL.md"), "---\nname: review\n---\nBody\n").unwrap();
+        let params = SyncParams {
+            sync_commands: false,
+            sync_mcp_servers: false,
+            sync_preferences: false,
+            sync_skills: false,
+            sync_hooks: false,
+            sync_instructions: false,
+            sync_agents: true,
+            keep_versions,
+            dry_run,
+            ..Default::default()
+        };
+        let source = ClaudeAdapter::with_root(src_dir.path().to_path_buf());
+        let target = crate::adapters::CodexAdapter::with_root(tgt_dir.path().to_path_buf());
+        let report = SyncOrchestrator::new(source, target).sync(&params).unwrap();
+        (legacy.exists(), report)
+    }
+
+    #[test]
+    fn agent_sync_keeps_the_older_copy_with_keep_versions_and_names_it_in_a_dry_run() {
+        assert!(sync_over_legacy_agent(true, false).0);
+        let (exists, report) = sync_over_legacy_agent(false, true);
+        assert!(exists, "a dry run removes nothing");
+        assert!(
+            report
+                .agents
+                .warnings
+                .iter()
+                .any(|w| w.contains("agent-review")),
+            "{:?}",
+            report.agents.warnings
+        );
+    }
+
+    #[test]
+    fn agent_sync_to_codex_removes_the_copy_v082_left_in_the_codex_skills_dir() {
+        let src_dir = tempdir().unwrap();
+        let tgt_dir = tempdir().unwrap();
+        fs::create_dir_all(src_dir.path().join("agents")).unwrap();
+        fs::write(
+            src_dir.path().join("agents/review.md"),
+            "---\nname: review\ndescription: Reviews\n---\nBody\n",
+        )
+        .unwrap();
+        let legacy = tgt_dir.path().join("skills/agent-review");
+        fs::create_dir_all(&legacy).unwrap();
+        fs::write(legacy.join("SKILL.md"), "---\nname: review\n---\nBody\n").unwrap();
+
+        let params = SyncParams {
+            sync_commands: false,
+            sync_mcp_servers: false,
+            sync_preferences: false,
+            sync_skills: false,
+            sync_hooks: false,
+            sync_instructions: false,
+            sync_agents: true,
+            ..Default::default()
+        };
+        let source = ClaudeAdapter::with_root(src_dir.path().to_path_buf());
+        let target = crate::adapters::CodexAdapter::with_root(tgt_dir.path().to_path_buf());
+        let report = SyncOrchestrator::new(source, target).sync(&params).unwrap();
+
+        assert!(tgt_dir
+            .path()
+            .join(".agents/skills/agent-review/SKILL.md")
+            .is_file());
+        assert!(!legacy.exists(), "{:?}", report.agents.warnings);
     }
 
     /// Without the full mirror there is no second copy to collide with, so

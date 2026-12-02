@@ -149,6 +149,30 @@ pub trait AgentAdapter: Send + Sync {
         Ok(WriteReport::default())
     }
 
+    /// Removes the folders an older skrills release wrote for `skills`, given
+    /// as `(skill name, folder it is written to now)`, under the names that
+    /// release used. With `dry_run` only names them in warnings. Only a target
+    /// whose folder naming changed overrides this.
+    fn remove_legacy_skill_folders(
+        &self,
+        _skills: &[(String, String)],
+        _dry_run: bool,
+    ) -> Result<WriteReport> {
+        Ok(WriteReport::default())
+    }
+
+    /// Removes the copies an older skrills release made of the agents named
+    /// in `agents` in a location this target no longer writes. With `dry_run`
+    /// only names them in warnings. Only a target whose agent location moved
+    /// overrides this.
+    fn remove_legacy_agent_copies(
+        &self,
+        _agents: &[String],
+        _dry_run: bool,
+    ) -> Result<WriteReport> {
+        Ok(WriteReport::default())
+    }
+
     /// [`write_plugin_assets`](Self::write_plugin_assets) with removal policy.
     /// The default ignores `options`: only a writer that removes superseded
     /// files has anything to keep.
@@ -271,6 +295,16 @@ impl AgentAdapter for Box<dyn AgentAdapter> {
     }
     fn remove_flat_skill_copies(&self, folders: &[String], dry_run: bool) -> Result<WriteReport> {
         (**self).remove_flat_skill_copies(folders, dry_run)
+    }
+    fn remove_legacy_skill_folders(
+        &self,
+        skills: &[(String, String)],
+        dry_run: bool,
+    ) -> Result<WriteReport> {
+        (**self).remove_legacy_skill_folders(skills, dry_run)
+    }
+    fn remove_legacy_agent_copies(&self, agents: &[String], dry_run: bool) -> Result<WriteReport> {
+        (**self).remove_legacy_agent_copies(agents, dry_run)
     }
     fn preview_plugin_assets(&self, assets: &[PluginAsset]) -> Result<WriteReport> {
         (**self).preview_plugin_assets(assets)

@@ -183,6 +183,27 @@ impl AgentAdapter for CursorAdapter {
         Ok(skills::remove_flat_copies(&self.root, folders, dry_run))
     }
 
+    /// The default byte compare, plus the skills Cursor will not load, so a
+    /// dry run names them before anything is written.
+    fn preview_skills(&self, skills: &[Command]) -> Result<WriteReport> {
+        let mut report = crate::orchestrator::preview_skill_items(skills, || self.read_skills());
+        report.action_needed.extend(skills.iter().filter_map(|s| {
+            crate::adapters::shared_skills::missing_description_notice(s, "Cursor")
+        }));
+        Ok(report)
+    }
+
+    fn remove_legacy_skill_folders(
+        &self,
+        skills: &[(String, String)],
+        dry_run: bool,
+    ) -> Result<WriteReport> {
+        if !dry_run {
+            crate::adapters::utils::ensure_not_engaged(self.kill_switch.as_ref())?;
+        }
+        Ok(skills::remove_legacy_folders(&self.root, skills, dry_run))
+    }
+
     fn write_hooks(&self, hooks: &[Command]) -> Result<WriteReport> {
         crate::adapters::utils::ensure_not_engaged(self.kill_switch.as_ref())?;
         hooks::write_hooks(&self.root, hooks)
