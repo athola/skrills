@@ -424,13 +424,16 @@ impl AgentAdapter for CursorAdapter {
             }
         }
 
+        let mut unhooked = Vec::new();
         if !plan.imported.is_empty() {
             report.warnings.push(not_mirrored_notice(&plan.imported));
             if !options.keep_versions {
                 let (marked, warnings) = marked_mirror_dirs(&local_dir);
                 report.warnings.extend(warnings);
                 for name in marked.iter().filter(|name| plan.imported.contains(*name)) {
-                    prune_mirror(&local_dir, name, IMPORTED_PLUGIN, &mut report);
+                    if prune_mirror(&local_dir, name, IMPORTED_PLUGIN, &mut report) {
+                        unhooked.push(name.clone());
+                    }
                 }
             }
             // Checked on every sync, not only the one that prunes: the prune
@@ -448,8 +451,9 @@ impl AgentAdapter for CursorAdapter {
         // A batch with no complete plugin in it says nothing about which plugins
         // are still installed, so it must not prune anything.
         if !plan.authoritative.is_empty() {
-            prune_stale_mirrors(&local_dir, &plan.present, &mut report);
+            prune_stale_mirrors(&local_dir, &plan.present, &mut unhooked, &mut report);
         }
+        report.action_needed.extend(restart_notice(&unhooked));
 
         Ok(report)
     }
@@ -464,6 +468,7 @@ impl AgentAdapter for CursorAdapter {
         let plan = plan_mirror(&local_dir, assets, &self.imported_plugin_ids());
         report.warnings.extend(plan.refusals);
         report.written = plan.accepted.values().map(Vec::len).sum();
+        let mut unhooked = Vec::new();
         report
             .action_needed
             .extend(cursor_marketplace_duplicates(&self.root, assets));
@@ -476,6 +481,9 @@ impl AgentAdapter for CursorAdapter {
                 report
                     .warnings
                     .push(format!("Would prune {IMPORTED_PLUGIN}: {name}"));
+                if prune_would_take_hooks(&local_dir.join(name)) {
+                    unhooked.push(name.clone());
+                }
             }
             for name in &plan.imported {
                 let plugin_dir = local_dir.join(name);
@@ -511,6 +519,9 @@ impl AgentAdapter for CursorAdapter {
                         report
                             .warnings
                             .push(format!("Would prune stale plugin mirror: {name}"));
+                        if prune_would_take_hooks(&local_dir.join(&name)) {
+                            unhooked.push(name.clone());
+                        }
                         if let Some(listed) = listed {
                             report
                                 .action_needed
@@ -525,6 +536,7 @@ impl AgentAdapter for CursorAdapter {
                 }
             }
         }
+        report.action_needed.extend(restart_notice(&unhooked));
 
         Ok(report)
     }
@@ -1382,6 +1394,7 @@ fn marked_mirror_dirs(local_dir: &std::path::Path) -> (Vec<String>, Vec<String>)
 fn prune_stale_mirrors(
     local_dir: &std::path::Path,
     touched: &std::collections::HashSet<String>,
+    unhooked: &mut Vec<String>,
     report: &mut WriteReport,
 ) {
     let (marked, warnings) = marked_mirror_dirs(local_dir);
@@ -1391,16 +1404,59 @@ fn prune_stale_mirrors(
         if touched.contains(&name) {
             continue;
         }
-        prune_mirror(local_dir, &name, "stale plugin", report);
+        if prune_mirror(local_dir, &name, "stale plugin", report) {
+            unhooked.push(name);
+        }
     }
+}
+
+/// The action item for pruned mirrors whose hooks went with them. A Cursor
+/// window or agent session keeps the hooks it registered when it started, so
+/// until it restarts each of those hooks runs a script that is gone and fails
+/// the tool call it guards.
+fn restart_notice(unhooked: &[String]) -> Option<String> {
+    (!unhooked.is_empty()).then(|| {
+        format!(
+            "Restart open Cursor windows and agent sessions: they still run the hooks of the \
+             pruned plugin mirror(s) {}, whose scripts are gone, so those hooks fail until \
+             the session restarts.",
+            unhooked.join(", ")
+        )
+    })
+}
+
+/// Whether pruning the marked mirror `plugin_dir` would remove its
+/// `hooks/hooks.json`: a mirror without a ledger goes whole, one with a
+/// ledger loses only the files listed.
+fn prune_would_take_hooks(plugin_dir: &std::path::Path) -> bool {
+    let hooks = std::path::Path::new("hooks").join("hooks.json");
+    plugin_dir.join(&hooks).is_file()
+        && match read_ledger(plugin_dir) {
+            Ok(None) => true,
+            Ok(Some(listed)) => listed.contains(&hooks),
+            Err(_) => false,
+        }
 }
 
 /// Removes one marked mirror, `what` naming why in the report: only the files
 /// its ledger lists, and the directory once nothing else is left in it. A
-/// mirror from before the ledger is removed whole.
-fn prune_mirror(local_dir: &std::path::Path, name: &str, what: &str, report: &mut WriteReport) {
+/// mirror from before the ledger is removed whole. Returns whether the
+/// mirror's `hooks/hooks.json` was removed.
+fn prune_mirror(
+    local_dir: &std::path::Path,
+    name: &str,
+    what: &str,
+    report: &mut WriteReport,
+) -> bool {
     let path = local_dir.join(name);
-    let ledger = match read_ledger(&path) {
+    let hooks = path.join("hooks").join("hooks.json");
+    let had_hooks = hooks.is_file();
+    prune_mirror_files(&path, name, what, report);
+    had_hooks && !hooks.exists()
+}
+
+fn prune_mirror_files(path: &std::path::Path, name: &str, what: &str, report: &mut WriteReport) {
+    let ledger = match read_ledger(path) {
         Ok(ledger) => ledger,
         Err(e) => {
             report.warnings.push(unreadable_marker(
@@ -1413,7 +1469,7 @@ fn prune_mirror(local_dir: &std::path::Path, name: &str, what: &str, report: &mu
     };
     if let Some(listed) = ledger {
         let none_kept = std::collections::HashSet::new();
-        sweep_ledger(&path, name, &listed, &none_kept, false, report);
+        sweep_ledger(path, name, &listed, &none_kept, false, report);
         if let Err(e) = crate::adapters::utils::remove_file(&path.join(MIRROR_MARKER)) {
             report.warnings.push(format!(
                 "Pruned {what} {name}, but could not remove {MIRROR_MARKER}: {e}; \
@@ -1421,7 +1477,7 @@ fn prune_mirror(local_dir: &std::path::Path, name: &str, what: &str, report: &mu
             ));
             return;
         }
-        if crate::adapters::utils::remove_dir(&path).is_ok() {
+        if crate::adapters::utils::remove_dir(path).is_ok() {
             report.warnings.push(format!("Pruned {what}: {name}"));
         } else {
             report.warnings.push(format!(
@@ -1431,7 +1487,7 @@ fn prune_mirror(local_dir: &std::path::Path, name: &str, what: &str, report: &mu
         }
         return;
     }
-    match crate::adapters::utils::remove_tree(&path) {
+    match crate::adapters::utils::remove_tree(path) {
         Ok(()) => {
             tracing::info!(plugin = %name, reason = what, "Pruned local plugin mirror");
             report.warnings.push(format!("Pruned {what}: {name}"));
