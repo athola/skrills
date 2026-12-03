@@ -4057,3 +4057,53 @@ fn the_not_mirrored_notice_names_the_variable_that_copies_them_anyway() {
 
     assert!(not_mirrored_notice(&imported).contains("SKRILLS_CURSOR_COPY_CLAUDE_PLUGINS=1"));
 }
+
+/// Only a folder holding a SKILL.md shows in Cursor's list, and a copy sync
+/// wrote is removed rather than named.
+#[test]
+fn flat_copy_removal_names_only_hand_written_skills_cursor_lists() {
+    let tmp = TempDir::new().unwrap();
+    let skills = tmp.path().join("skills");
+    for (folder, body) in [
+        (
+            "mine",
+            Some("---\nname: mine\ndescription: Mine\n---\nBody\n"),
+        ),
+        ("legacy", Some("Old description\nBody\n")),
+        ("empty", None),
+    ] {
+        std::fs::create_dir_all(skills.join(folder)).unwrap();
+        if let Some(body) = body {
+            std::fs::write(skills.join(folder).join("SKILL.md"), body).unwrap();
+        }
+    }
+    let folders = ["mine", "legacy", "empty"].map(String::from);
+
+    let report = skills::remove_flat_copies(tmp.path(), &folders, false);
+
+    assert!(skills.join("mine/SKILL.md").exists());
+    assert!(!skills.join("legacy").exists());
+    assert_eq!(report.action_needed.len(), 1, "{:?}", report.action_needed);
+    let item = &report.action_needed[0];
+    assert!(item.contains("skills/mine"), "{item}");
+    assert!(
+        !item.contains("legacy") && !item.contains("empty"),
+        "{item}"
+    );
+}
+
+#[test]
+fn flat_copy_removal_names_nothing_when_every_copy_is_its_own() {
+    let tmp = TempDir::new().unwrap();
+    let legacy = tmp.path().join("skills/legacy");
+    std::fs::create_dir_all(&legacy).unwrap();
+    std::fs::write(legacy.join("SKILL.md"), "Old description\nBody\n").unwrap();
+
+    let report = skills::remove_flat_copies(tmp.path(), &["legacy".to_string()], true);
+
+    assert!(
+        report.action_needed.is_empty(),
+        "{:?}",
+        report.action_needed
+    );
+}

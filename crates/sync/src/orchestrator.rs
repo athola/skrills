@@ -792,6 +792,7 @@ impl<S: AgentAdapter, T: AgentAdapter> SyncOrchestrator<S, T> {
                             params.dry_run || gate.is_collecting(),
                         )?;
                         slot.warnings.extend(removed.warnings);
+                        slot.action_needed.extend(removed.action_needed);
                     }
                     if !params.keep_versions {
                         let removed = self.target.remove_legacy_skill_folders(
@@ -2822,6 +2823,26 @@ mod tests {
         let mine = "---\nname: deep-work\ndescription: Mine\n---\n# Mine\n";
         let (exists, report) = sync_over_flat_copy(mine, false, false);
         assert!(exists, "{:?}", report.skills.warnings);
+    }
+
+    /// Cursor lists the user's flat skill beside the plugin's skill of the
+    /// same name. Sync did not write it, so it stays, and the user is told.
+    #[test]
+    fn full_mirror_sync_names_a_flat_skill_the_user_wrote_beside_the_plugin_skill() {
+        let mine = "---\nname: deep-work\ndescription: Mine\n---\n# Mine\n";
+        for dry_run in [false, true] {
+            let (exists, report) = sync_over_flat_copy(mine, false, dry_run);
+            assert!(exists, "{:?}", report.skills);
+            assert!(
+                report
+                    .skills
+                    .action_needed
+                    .iter()
+                    .any(|item| item.contains("skills/deep-work")),
+                "dry_run={dry_run}: {:?}",
+                report.skills.action_needed
+            );
+        }
     }
 
     #[test]

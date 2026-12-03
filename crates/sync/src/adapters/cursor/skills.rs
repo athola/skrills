@@ -259,13 +259,14 @@ pub fn read_skills(root: &Path) -> Result<Vec<Command>> {
 /// Removes `skills/<folder>` for each of `folders` that sync wrote: it carries
 /// the `.skrills-synced` marker, or its SKILL.md has no frontmatter, the shape
 /// builds before 0.9.1 wrote and that Cursor cannot load. Anything else is the
-/// user's and stays. With `dry_run` the folders are only named.
+/// user's and stays, named under Action needed when Cursor lists it beside
+/// the plugin skill. With `dry_run` the folders are only named.
 pub(super) fn remove_flat_copies(root: &Path, folders: &[String], dry_run: bool) -> WriteReport {
     use crate::adapters::utils::{symlink_below, SYNCED_MARKER};
 
     let flat_dir = skills_dir(root);
     let mut report = WriteReport::default();
-    let mut removed = Vec::new();
+    let (mut removed, mut hand_written) = (Vec::new(), Vec::new());
     for folder in folders {
         let dir = flat_dir.join(folder);
         if folder.is_empty()
@@ -277,6 +278,9 @@ pub(super) fn remove_flat_copies(root: &Path, folders: &[String], dry_run: bool)
         let ours = dir.join(SYNCED_MARKER).is_file()
             || fs::read(dir.join("SKILL.md")).is_ok_and(|body| !body.starts_with(b"---"));
         if !ours {
+            if dir.join("SKILL.md").is_file() {
+                hand_written.push(dir.display().to_string());
+            }
             continue;
         }
         if dry_run {
@@ -297,6 +301,14 @@ pub(super) fn remove_flat_copies(root: &Path, folders: &[String], dry_run: bool)
             "{verb} {} flat skill cop(ies) the plugin mirror now carries: {}",
             removed.len(),
             removed.join(", ")
+        ));
+    }
+    if !hand_written.is_empty() {
+        report.action_needed.push(format!(
+            "Cursor lists each of these skills twice, since a plugin skill Cursor also loads \
+             has the same name, and sync did not write them, so they stay: {}. Delete or \
+             rename each one you no longer need.",
+            hand_written.join(", ")
         ));
     }
     report
