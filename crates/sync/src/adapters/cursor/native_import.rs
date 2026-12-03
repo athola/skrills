@@ -230,6 +230,55 @@ mod tests {
         assert!(imported_plugin_ids(garbled.path()).is_empty());
     }
 
+    /// Cursor reads only the `plugins` object; a file without one names no
+    /// plugin, even when settings enable some.
+    #[test]
+    fn an_install_record_file_without_a_plugins_object_imports_nothing() {
+        let home = claude_home(&[("p@m", "user")], r#"{"p@m": true}"#);
+        std::fs::write(
+            home.path().join("plugins/installed_plugins.json"),
+            r#"{"version": 2, "plugins": ["p@m"]}"#,
+        )
+        .unwrap();
+
+        assert!(imported_plugin_ids(home.path()).is_empty());
+    }
+
+    /// A copy sync wrote but cannot delete is named, not counted as removed.
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_that_cannot_be_removed_is_named_in_a_warning() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = TempDir::new().unwrap();
+        let commands = tmp.path().join("commands");
+        std::fs::create_dir_all(&commands).unwrap();
+        std::fs::write(commands.join("p-cmd.md"), "body").unwrap();
+        let cmd = crate::adapters::utils::test_helpers::make_command("p-cmd", "body");
+        let render = |cmd: &crate::common::Command, _: &mut crate::report::WriteReport| {
+            Some(cmd.content.clone())
+        };
+        std::fs::set_permissions(&commands, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+        let report =
+            remove_matching_copies(tmp.path(), &commands, &[cmd], render, "command", false);
+
+        std::fs::set_permissions(&commands, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(commands.join("p-cmd.md").exists());
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|w| w.starts_with("Could not remove") && w.contains("p-cmd.md")),
+            "{:?}",
+            report.warnings
+        );
+        assert!(
+            !report.warnings.iter().any(|w| w.starts_with("Removed")),
+            "{:?}",
+            report.warnings
+        );
+    }
+
     /// `p@m` installed and enabled at `recorded`, with `others` beside it in
     /// the cache.
     fn versioned_home(recorded: &str, others: &[&str]) -> TempDir {

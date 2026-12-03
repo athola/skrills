@@ -3012,7 +3012,7 @@ mod tests {
 
     fn sync_commands_and_agents(
         src: &std::path::Path,
-        target: crate::adapters::CursorAdapter,
+        target: impl AgentAdapter,
         keep_versions: bool,
         dry_run: bool,
     ) -> SyncReport {
@@ -3045,6 +3045,25 @@ mod tests {
 
         let importing = cursor().with_claude_dir(src.path().to_path_buf());
         let report = sync_commands_and_agents(src.path(), importing, false, false);
+
+        assert!(!tgt.path().join("commands/p-cmd.md").exists(), "{report:?}");
+        assert!(!tgt.path().join("agents/p-agent.md").exists(), "{report:?}");
+        assert!(tgt.path().join("commands/q-cmd.md").exists());
+    }
+
+    /// The CLI hands the orchestrator a `Box<dyn AgentAdapter>`. The box has to
+    /// pass the native-import calls through to Cursor's adapter; its default
+    /// methods would copy the plugin's command and agent again.
+    #[test]
+    fn a_boxed_cursor_target_still_leaves_natively_loaded_plugins_to_cursor() {
+        let src = claude_home_with_an_imported_plugin();
+        let tgt = tempdir().unwrap();
+        let cursor = || crate::adapters::CursorAdapter::with_root(tgt.path().to_path_buf());
+        let _ = sync_commands_and_agents(src.path(), cursor(), false, false);
+
+        let boxed: Box<dyn AgentAdapter> =
+            Box::new(cursor().with_claude_dir(src.path().to_path_buf()));
+        let report = sync_commands_and_agents(src.path(), boxed, false, false);
 
         assert!(!tgt.path().join("commands/p-cmd.md").exists(), "{report:?}");
         assert!(!tgt.path().join("agents/p-agent.md").exists(), "{report:?}");

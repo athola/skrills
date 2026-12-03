@@ -1587,6 +1587,44 @@ fn plugin_assets_writes_script_to_local_plugin_dir() {
     );
 }
 
+/// A file the mirror cannot write (here: a read-only plugin directory) is
+/// skipped with a warning naming it, and the sync itself does not fail.
+#[cfg(unix)]
+#[test]
+fn plugin_assets_skip_an_asset_that_cannot_be_written() {
+    use crate::common::PluginAsset;
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = TempDir::new().unwrap();
+    let adapter = CursorAdapter::with_root(tmp.path().to_path_buf());
+    adapter
+        .write_plugin_assets(&[plugin_manifest("my-plugin")])
+        .unwrap();
+    let plugin_dir = tmp.path().join("plugins/local/my-plugin");
+    let script = PluginAsset::new(
+        "my-plugin".to_string(),
+        "market".to_string(),
+        "1.0.0".to_string(),
+        std::path::PathBuf::from("scripts/helper.py"),
+        b"# helper\n".to_vec(),
+        false,
+    );
+    std::fs::set_permissions(&plugin_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+    let outcome = adapter.write_plugin_assets(&[plugin_manifest("my-plugin"), script]);
+
+    std::fs::set_permissions(&plugin_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let report = outcome.unwrap();
+    assert!(
+        report.warnings.iter().any(|w| w
+            .starts_with("Skipped plugin asset my-plugin/scripts/helper.py: ")
+            && !w.contains("conflicting")),
+        "{:?}",
+        report.warnings
+    );
+    assert!(!plugin_dir.join("scripts/helper.py").exists());
+}
+
 /// Skill bodies reach Cursor through the plugin mirror. The orchestrator drops
 /// the plugin skills from the flat `~/.cursor/skills` copy when the batch is a
 /// full mirror, so this is the path that carries them then.

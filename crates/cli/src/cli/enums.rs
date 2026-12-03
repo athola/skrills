@@ -143,3 +143,23 @@ impl OutputFormat {
         matches!(self, Self::Json)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `create-skill` sends `method.to_string()` to the server's tool, which
+    /// parses it as `CreationMethod`. Each value a user can type must reach
+    /// the server as a method it knows, under the name clap accepted.
+    #[test]
+    fn every_create_skill_method_reaches_the_server_under_its_cli_name() {
+        for method in CreateSkillMethod::value_variants() {
+            let cli_name = method.to_possible_value().unwrap().get_name().to_string();
+            assert_eq!(method.to_string(), cli_name);
+            let parsed: skrills_intelligence::CreationMethod = cli_name
+                .parse()
+                .unwrap_or_else(|e| panic!("server rejects {cli_name}: {e}"));
+            assert_eq!(parsed.to_string(), cli_name);
+        }
+    }
+}
