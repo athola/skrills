@@ -90,7 +90,7 @@ Full-mirror sync copies each plugin's tree into `~/.cursor/plugins/local/<plugin
 
 Each sync mirrors the newest cached version of a plugin (`1.10.0` beats `1.9.21`) over the previous one. The `.skrills-mirror` marker in each mirrored plugin lists the files sync wrote, and only those are ever removed: a file the new version no longer ships goes, while files the plugin creates at runtime stay. A flat `~/.cursor/skills/<name>` copy of a skill the mirror now carries is removed when sync wrote it. Pass `--keep-versions` to keep both; `--dry-run` lists what would be removed. Plugin hook matchers are renamed to Cursor's tool names (`Bash` to `Shell`, `Edit` and `MultiEdit` to `Write`).
 
-Cursor also runs Claude plugin hooks from `~/.claude/plugins` itself when **Include Third-Party Plugins, Skills, and Other Configs** is on, so each hook then runs twice, once from the Claude install and once from the mirror. Turn that setting off to run only the mirrored, newest version.
+Cursor loads the Claude Code plugins enabled in `~/.claude/settings.json` itself when **Include Third-Party Plugins, Skills, and Other Configs** is on, at the version `~/.claude/plugins/installed_plugins.json` records. Sync therefore does not mirror those plugins, or copy their commands and agents, and removes its earlier copies, so Cursor lists each skill once. If you turn that setting off, or your Cursor does not import Claude plugins, set `SKRILLS_CURSOR_COPY_CLAUDE_PLUGINS=1` so sync copies every plugin again.
 
 When a Claude plugin ships without `.claude-plugin/plugin.json` (some upstream plugins, including `typescript-lsp` and `pyright-lsp` from `claude-plugins-official`, ship only a README and source tree), full-mirror sync now synthesizes a minimal manifest instead of dropping the plugin from the target. Synthesis follows a fixed contract:
 
@@ -242,6 +242,7 @@ When running as an MCP server, these sync tools are available:
 ## Environment Variables
 
 - `SKRILLS_MIRROR_SOURCE`: Override mirror source root (default `~/.claude`)
+- `SKRILLS_CURSOR_COPY_CLAUDE_PLUGINS`: `1` or `true` copies every plugin to Cursor, including the ones Cursor loads from Claude Code itself (default off)
 
 ## Best Practices
 

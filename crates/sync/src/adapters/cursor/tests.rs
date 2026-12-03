@@ -4036,3 +4036,24 @@ fn plugin_sync_names_an_imported_plugin_whose_recorded_version_is_old() {
         );
     }
 }
+
+/// Cursor reads the Claude Code home beside its own root unless the user
+/// asks sync to copy every plugin, for a Cursor whose server flag turns
+/// Claude plugin import off.
+#[test]
+fn the_claude_home_is_read_unless_copying_claude_plugins_is_asked_for() {
+    let root = std::path::Path::new("/home/u/.cursor");
+    let home = Some(std::path::PathBuf::from("/home/u/.claude"));
+
+    assert_eq!(native_import_home(root, None), home);
+    assert_eq!(native_import_home(root, Some("0")), home);
+    assert_eq!(native_import_home(root, Some("1")), None);
+    assert_eq!(native_import_home(root, Some("TRUE")), None);
+}
+
+#[test]
+fn the_not_mirrored_notice_names_the_variable_that_copies_them_anyway() {
+    let imported = std::collections::BTreeSet::from(["p@m".to_string()]);
+
+    assert!(not_mirrored_notice(&imported).contains("SKRILLS_CURSOR_COPY_CLAUDE_PLUGINS=1"));
+}

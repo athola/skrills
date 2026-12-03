@@ -54,8 +54,8 @@ impl CursorAdapter {
     /// Creates a new CursorAdapter with the default root (~/.cursor).
     pub fn new() -> Result<Self> {
         let root = paths::resolve_config_root()?;
-        // Cursor reads `$HOME/.claude`, the directory beside its own root.
-        let claude_dir = root.parent().map(|home| home.join(".claude"));
+        let copy_all = std::env::var(COPY_CLAUDE_PLUGINS_ENV).ok();
+        let claude_dir = native_import_home(&root, copy_all.as_deref());
         Ok(Self {
             root,
             kill_switch: None,
@@ -575,9 +575,24 @@ const IMPORTED_PLUGIN: &str = "plugin Cursor loads from Claude Code";
 /// The warning naming the plugins left to Cursor's own import.
 fn not_mirrored_notice(imported: &std::collections::BTreeSet<String>) -> String {
     format!(
-        "Not mirrored, since Cursor loads them from Claude Code itself: {}",
+        "Not mirrored, since Cursor loads them from Claude Code itself: {}. If your Cursor \
+         does not list them, set {COPY_CLAUDE_PLUGINS_ENV}=1 to copy them anyway.",
         imported.iter().cloned().collect::<Vec<_>>().join(", ")
     )
+}
+
+/// Set to `1` or `true` when Cursor does not load Claude Code plugins (its
+/// server can turn that import off), so sync copies every plugin itself.
+const COPY_CLAUDE_PLUGINS_ENV: &str = "SKRILLS_CURSOR_COPY_CLAUDE_PLUGINS";
+
+/// The Claude Code home Cursor imports plugins from: `$HOME/.claude`, beside
+/// Cursor's own root. `None` when `copy_all` (the value of
+/// [`COPY_CLAUDE_PLUGINS_ENV`]) asks sync to copy every plugin.
+fn native_import_home(root: &std::path::Path, copy_all: Option<&str>) -> Option<PathBuf> {
+    if copy_all.is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true")) {
+        return None;
+    }
+    root.parent().map(|home| home.join(".claude"))
 }
 
 /// One item per plugin in the batch that Cursor's own marketplace also
