@@ -20,7 +20,7 @@ resolver = "2"
 
 [workspace.package]
 edition = "2021"
-# 1.89: std `File::lock` (crates/sync/src/orchestrator.rs); runtime deps need 1.88.
+# 1.89: std `File::lock` (crates/sync/src/orchestrator/items.rs); runtime deps need 1.88.
 rust-version = "1.89"
 
 [workspace.dependencies]

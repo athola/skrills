@@ -51,7 +51,7 @@ const ALLOWED_FUNCTIONS: &[(&str, &str)] = &[
     // The lock file coordinates concurrent syncs of one target. It is not
     // user content, and rolling it back would delete a lock another sync may
     // hold, so it must never be recorded.
-    ("orchestrator.rs", "lock_target"),
+    ("orchestrator/items.rs", "lock_target"),
     // The snapshot's own manifest; recording it would snapshot the snapshot.
     ("write_session.rs", "open_manifest"),
     // The snapshot's own directories, made private with `DirBuilder`.
@@ -340,7 +340,7 @@ fn scanner_ignores_the_open_options_extension_trait_import() {
 #[test]
 fn allowed_functions_are_scoped_to_their_file() {
     assert_eq!(
-        allowed_fns_for(Path::new("/x/src/orchestrator.rs")),
+        allowed_fns_for(Path::new("/x/src/orchestrator/items.rs")),
         ["lock_target"]
     );
     assert!(allowed_fns_for(Path::new("/x/src/adapters/codex.rs")).is_empty());
