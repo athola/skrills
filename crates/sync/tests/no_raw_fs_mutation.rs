@@ -181,12 +181,18 @@ fn allowed_fns_for(path: &Path) -> Vec<&'static str> {
         .collect()
 }
 
+/// A `tests.rs` module, or any file of a `tests/` module directory, which
+/// its parent declares under `#[cfg(test)]`.
 fn is_test_file(path: &Path) -> bool {
     let name = path
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or_default();
-    name == "tests.rs" || name == "tests_common.rs"
+    name == "tests.rs"
+        || name == "tests_common.rs"
+        || path
+            .parent()
+            .is_some_and(|dir| dir.file_name() == Some(std::ffi::OsStr::new("tests")))
 }
 
 fn is_allowlisted(path: &Path) -> bool {
@@ -338,4 +344,15 @@ fn allowed_functions_are_scoped_to_their_file() {
         ["lock_target"]
     );
     assert!(allowed_fns_for(Path::new("/x/src/adapters/codex.rs")).is_empty());
+}
+
+#[test]
+fn files_of_a_tests_module_directory_are_test_files() {
+    assert!(is_test_file(Path::new(
+        "src/adapters/cursor/tests/skill_writes.rs"
+    )));
+    assert!(is_test_file(Path::new("src/adapters/cursor/tests/mod.rs")));
+    assert!(is_test_file(Path::new("src/adapters/cursor/tests.rs")));
+    assert!(!is_test_file(Path::new("src/adapters/cursor/skills.rs")));
+    assert!(!is_test_file(Path::new("src/tests_helper/live.rs")));
 }
