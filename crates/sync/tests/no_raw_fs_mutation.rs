@@ -56,7 +56,7 @@ const ALLOWED_FUNCTIONS: &[(&str, &str)] = &[
     ("write_session.rs", "open_manifest"),
     // The snapshot's own directories, made private with `DirBuilder`.
     ("write_session.rs", "create_private_dir"),
-    ("snapshot.rs", "begin_at"),
+    ("snapshot/mod.rs", "begin_at"),
 ];
 
 /// Returns `(line number, line)` for each raw mutation in non-test code
