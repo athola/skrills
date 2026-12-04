@@ -1,6 +1,6 @@
 [package]
 name = "skrills-tome"
-version = "0.9.1"
+version = "0.10.0"
 edition = "2021"
 rust-version.workspace = true
 description = "Research API orchestration, caching, and knowledge graph for skrills."
@@ -17,10 +17,10 @@ dirs.workspace = true
 time.workspace = true
 thiserror.workspace = true
 parking_lot.workspace = true
-skrills-snapshot = { path = "../snapshot", version = "0.9.1" }
+skrills-snapshot = { path = "../snapshot", version = "0.10.0" }
 
 # Tome-specific deps
-rusqlite = { version = "0.41", features = ["bundled"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
 strum = { version = "0.28", features = ["derive"] }
 url = "2"
 

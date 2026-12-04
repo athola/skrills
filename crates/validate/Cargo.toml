@@ -1,6 +1,6 @@
 [package]
 name = "skrills-validate"
-version = "0.9.1"
+version = "0.10.0"
 edition.workspace = true
 rust-version.workspace = true
 description = "Skill validation for Claude Code and Codex CLI"
@@ -19,7 +19,7 @@ anyhow = { workspace = true }
 walkdir = { workspace = true }
 semver = { workspace = true }
 tracing = { workspace = true }
-notify = { version = "8", optional = true }
+notify = { version = "9", optional = true }
 libc = { workspace = true, optional = true }
 clap = { workspace = true, optional = true }
 

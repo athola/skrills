@@ -90,7 +90,7 @@ Sleep 5s
 Type "# Step 5 done: the same skills landed in Codex and Copilot"
 Enter
 Sleep 500ms
-Type "find ~/.codex/skills ~/.copilot/skills -name 'SKILL.md' 2>/dev/null | head -5"
+Type "find ~/.agents/skills ~/.copilot/skills -name 'SKILL.md' 2>/dev/null | head -5"
 Enter
 Sleep 3500ms
 
