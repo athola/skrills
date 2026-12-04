@@ -149,6 +149,49 @@ pub trait AgentAdapter: Send + Sync {
         Ok(WriteReport::default())
     }
 
+    /// Removes the folders an older skrills release wrote for `skills`, given
+    /// as `(skill name, folder it is written to now)`, under the names that
+    /// release used. With `dry_run` only names them in warnings. Only a target
+    /// whose folder naming changed overrides this.
+    fn remove_legacy_skill_folders(
+        &self,
+        _skills: &[(String, String)],
+        _dry_run: bool,
+    ) -> Result<WriteReport> {
+        Ok(WriteReport::default())
+    }
+
+    /// Removes the copies an older skrills release made of the agents named
+    /// in `agents` in a location this target no longer writes. With `dry_run`
+    /// only names them in warnings. Only a target whose agent location moved
+    /// overrides this.
+    fn remove_legacy_agent_copies(
+        &self,
+        _agents: &[String],
+        _dry_run: bool,
+    ) -> Result<WriteReport> {
+        Ok(WriteReport::default())
+    }
+
+    /// The `plugin@marketplace` ids of the Claude Code plugins this target
+    /// loads on its own. Syncing their items as well makes a second copy.
+    fn plugins_loaded_natively(&self) -> std::collections::HashSet<String> {
+        std::collections::HashSet::new()
+    }
+
+    /// Removes the earlier flat copy of each of `items` (commands or agents
+    /// of a plugin the target loads on its own) whose file still holds what
+    /// the writer would write for it now; anything else is kept. With
+    /// `dry_run` only names them in warnings.
+    fn remove_copies_loaded_natively(
+        &self,
+        _kind: crate::decision::ItemKind,
+        _items: &[Command],
+        _dry_run: bool,
+    ) -> Result<WriteReport> {
+        Ok(WriteReport::default())
+    }
+
     /// [`write_plugin_assets`](Self::write_plugin_assets) with removal policy.
     /// The default ignores `options`: only a writer that removes superseded
     /// files has anything to keep.
@@ -183,6 +226,19 @@ pub trait AgentAdapter: Send + Sync {
         Ok(crate::orchestrator::preview_skill_items(skills, || {
             self.read_skills()
         }))
+    }
+
+    /// Whether an interactive sync may ask about `kind` one item at a time.
+    ///
+    /// Rejecting a changed item hands the writer the target's own read-back
+    /// copy, which is only safe when writing it back leaves the file as it
+    /// was. A target that rewrites on write (names, frontmatter, merged
+    /// blocks) keeps the default: one question for the whole category, and a
+    /// rejection skips the category's writer entirely. An adapter opts a
+    /// category in only after `tests/interactive_round_trip.rs` shows
+    /// byte-identical round trips for it.
+    fn decision_scope(&self, _kind: crate::decision::ItemKind) -> crate::decision::DecisionScope {
+        crate::decision::DecisionScope::WholeCategory
     }
 }
 
@@ -259,10 +315,34 @@ impl AgentAdapter for Box<dyn AgentAdapter> {
     fn remove_flat_skill_copies(&self, folders: &[String], dry_run: bool) -> Result<WriteReport> {
         (**self).remove_flat_skill_copies(folders, dry_run)
     }
+    fn remove_legacy_skill_folders(
+        &self,
+        skills: &[(String, String)],
+        dry_run: bool,
+    ) -> Result<WriteReport> {
+        (**self).remove_legacy_skill_folders(skills, dry_run)
+    }
+    fn remove_legacy_agent_copies(&self, agents: &[String], dry_run: bool) -> Result<WriteReport> {
+        (**self).remove_legacy_agent_copies(agents, dry_run)
+    }
+    fn plugins_loaded_natively(&self) -> std::collections::HashSet<String> {
+        (**self).plugins_loaded_natively()
+    }
+    fn remove_copies_loaded_natively(
+        &self,
+        kind: crate::decision::ItemKind,
+        items: &[Command],
+        dry_run: bool,
+    ) -> Result<WriteReport> {
+        (**self).remove_copies_loaded_natively(kind, items, dry_run)
+    }
     fn preview_plugin_assets(&self, assets: &[PluginAsset]) -> Result<WriteReport> {
         (**self).preview_plugin_assets(assets)
     }
     fn preview_skills(&self, skills: &[Command]) -> Result<WriteReport> {
         (**self).preview_skills(skills)
+    }
+    fn decision_scope(&self, kind: crate::decision::ItemKind) -> crate::decision::DecisionScope {
+        (**self).decision_scope(kind)
     }
 }

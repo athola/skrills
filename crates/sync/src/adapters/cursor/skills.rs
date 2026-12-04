@@ -132,7 +132,7 @@ fn claude_cache_manifest_path(
 /// whether it was written.
 fn write_manifest_file(path: &std::path::Path, content: &str, plugin_name: &str) -> bool {
     if let Some(parent) = path.parent() {
-        if let Err(e) = fs::create_dir_all(parent) {
+        if let Err(e) = crate::adapters::utils::create_dir_all(parent) {
             tracing::warn!(
                 plugin = %plugin_name,
                 path = %parent.display(),
@@ -259,13 +259,14 @@ pub fn read_skills(root: &Path) -> Result<Vec<Command>> {
 /// Removes `skills/<folder>` for each of `folders` that sync wrote: it carries
 /// the `.skrills-synced` marker, or its SKILL.md has no frontmatter, the shape
 /// builds before 0.9.1 wrote and that Cursor cannot load. Anything else is the
-/// user's and stays. With `dry_run` the folders are only named.
+/// user's and stays, named under Action needed when Cursor lists it beside
+/// the plugin skill. With `dry_run` the folders are only named.
 pub(super) fn remove_flat_copies(root: &Path, folders: &[String], dry_run: bool) -> WriteReport {
     use crate::adapters::utils::{symlink_below, SYNCED_MARKER};
 
     let flat_dir = skills_dir(root);
     let mut report = WriteReport::default();
-    let mut removed = Vec::new();
+    let (mut removed, mut hand_written) = (Vec::new(), Vec::new());
     for folder in folders {
         let dir = flat_dir.join(folder);
         if folder.is_empty()
@@ -277,13 +278,16 @@ pub(super) fn remove_flat_copies(root: &Path, folders: &[String], dry_run: bool)
         let ours = dir.join(SYNCED_MARKER).is_file()
             || fs::read(dir.join("SKILL.md")).is_ok_and(|body| !body.starts_with(b"---"));
         if !ours {
+            if dir.join("SKILL.md").is_file() {
+                hand_written.push(dir.display().to_string());
+            }
             continue;
         }
         if dry_run {
             removed.push(folder.as_str());
             continue;
         }
-        match fs::remove_dir_all(&dir) {
+        match crate::adapters::utils::remove_tree(&dir) {
             Ok(()) => removed.push(folder.as_str()),
             Err(e) => report.warnings.push(format!(
                 "Could not remove the flat copy {} of a plugin skill: {e}",
@@ -295,6 +299,93 @@ pub(super) fn remove_flat_copies(root: &Path, folders: &[String], dry_run: bool)
         let verb = if dry_run { "Would remove" } else { "Removed" };
         report.warnings.push(format!(
             "{verb} {} flat skill cop(ies) the plugin mirror now carries: {}",
+            removed.len(),
+            removed.join(", ")
+        ));
+    }
+    if !hand_written.is_empty() {
+        report.action_needed.push(format!(
+            "Cursor lists each of these skills twice, since a plugin skill Cursor also loads \
+             has the same name, and sync did not write them, so they stay: {}. Delete or \
+             rename each one you no longer need.",
+            hand_written.join(", ")
+        ));
+    }
+    report
+}
+
+/// Removes `skills/<legacy>` for each `(skill name, current folder)`, where
+/// `<legacy>` is the folder v0.8.2 (`sanitize_name`) or v0.9.0
+/// (`sanitize_name_kebab`) wrote: the whole name with its `/` dropped, so
+/// `synced/<id>/docs` sat in a folder Cursor flags as over 64 characters.
+///
+/// A folder goes only when nothing else can claim it: its name is not a
+/// folder written now, it has no sync marker (a current sync of some other
+/// skill made it), its SKILL.md has no frontmatter or a `name` equal to the
+/// folder, and the current copy is in place to replace it.
+pub(super) fn remove_legacy_folders(
+    root: &Path,
+    skills: &[(String, String)],
+    dry_run: bool,
+) -> WriteReport {
+    use crate::adapters::utils::{
+        sanitize_name, sanitize_name_kebab, symlink_below, SYNCED_MARKER,
+    };
+
+    let flat_dir = skills_dir(root);
+    let current: std::collections::HashSet<&str> =
+        skills.iter().map(|(_, folder)| folder.as_str()).collect();
+    let mut report = WriteReport::default();
+    let mut removed = Vec::new();
+    for (name, folder) in skills {
+        // A preview runs before the write, so it names what the write enables.
+        let twin = flat_dir.join(folder);
+        if !dry_run && !(twin.join("SKILL.md").is_file() && twin.join(SYNCED_MARKER).is_file()) {
+            continue;
+        }
+        let mut legacy_names = vec![sanitize_name(name), sanitize_name_kebab(name)];
+        legacy_names.dedup();
+        for legacy in legacy_names {
+            let dir = flat_dir.join(&legacy);
+            if legacy.is_empty()
+                || current.contains(legacy.as_str())
+                || symlink_below(root, &dir).is_some()
+                || !fs::symlink_metadata(&dir).is_ok_and(|meta| meta.is_dir())
+                || dir.join(SYNCED_MARKER).exists()
+            {
+                continue;
+            }
+            let Ok(content) = fs::read_to_string(dir.join("SKILL.md")) else {
+                continue;
+            };
+            let (fields, _) = parse_frontmatter(&content);
+            // A user's skill also has `name` equal to its folder; only the
+            // stash a skrills copy carries tells the two apart.
+            let ours = match fields.get("name") {
+                Some(own) => {
+                    strip_yaml_quotes(own) == legacy && super::utils::take_stash(&content).is_some()
+                }
+                None => !content.starts_with("---"),
+            };
+            if !ours {
+                continue;
+            }
+            if !dry_run {
+                if let Err(e) = crate::adapters::utils::remove_tree(&dir) {
+                    report.warnings.push(format!(
+                        "Could not remove {}, a skill folder an older skrills wrote: {e}",
+                        dir.display()
+                    ));
+                    continue;
+                }
+            }
+            removed.push(legacy);
+        }
+    }
+    if !removed.is_empty() {
+        let verb = if dry_run { "Would remove" } else { "Removed" };
+        report.warnings.push(format!(
+            "{verb} {} skill folder(s) an older skrills wrote under the full skill path: {}",
             removed.len(),
             removed.join(", ")
         ));
@@ -316,7 +407,7 @@ pub fn write_skills(root: &Path, skills: &[Command]) -> Result<WriteReport> {
         return Ok(report);
     }
 
-    fs::create_dir_all(&flat_dir)?;
+    crate::adapters::utils::create_dir_all(&flat_dir)?;
 
     // Track which plugins we've written so we can create their manifests once
     let mut seen_plugins: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -342,7 +433,9 @@ pub fn write_skills(root: &Path, skills: &[Command]) -> Result<WriteReport> {
         let (fields, raw_body) = parse_frontmatter(content_str);
         let (raw_yaml, _, _) = skrills_validate::frontmatter::split_frontmatter(content_str);
 
-        let description = fields.get("description").map(|d| strip_yaml_quotes(d));
+        let description = fields
+            .get("description")
+            .map(|d| crate::adapters::shared_skills::loadable_description(&strip_yaml_quotes(d)));
         let model_hint = fields.get("model_hint").cloned();
 
         // Trim non-essential sections from the body
@@ -354,12 +447,11 @@ pub fn write_skills(root: &Path, skills: &[Command]) -> Result<WriteReport> {
         };
         // Cursor loads a skill only with `name` (its folder) and a
         // description, so a source with no frontmatter gets the name too.
-        if description.is_none() {
-            report.warnings.push(format!(
-                "Skill {}: no `description`, which Cursor requires to load a skill",
-                skill.name
+        report
+            .action_needed
+            .extend(crate::adapters::shared_skills::missing_description_notice(
+                skill, "Cursor",
             ));
-        }
         let disable_model_invocation = fields
             .get("disable-model-invocation")
             .is_some_and(|v| strip_yaml_quotes(v) == "true");

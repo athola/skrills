@@ -105,66 +105,65 @@ pub fn write_agents(root: &Path, agents: &[Command]) -> Result<WriteReport> {
         return Ok(report);
     }
 
-    fs::create_dir_all(&dir)?;
+    crate::adapters::utils::create_dir_all(&dir)?;
 
     let mut writer = crate::adapters::utils::BatchWriter::new(&dir);
     for agent in agents {
         let name = sanitize_name_kebab(&agent.name);
-
-        // Translate frontmatter fields
-        let content_str = match std::str::from_utf8(&agent.content) {
-            Ok(s) => s,
-            Err(e) => {
-                report.skipped.push(SkipReason::ParseError {
-                    item: agent.name.clone(),
-                    error: format!("not valid UTF-8: {e}"),
-                });
-                continue;
-            }
+        let Some(translated) = render_agent(agent, &mut report) else {
+            continue;
         };
-        let (translated, dropped) = translate_agent_frontmatter(content_str);
-        let tools = claude_tools(&dropped);
-        // `readonly` is the only restriction a Cursor agent has, so an agent
-        // Claude kept from writing gets it in place of its tool list.
-        let can_write = tools
-            .as_ref()
-            .map(|names| names.iter().any(|n| WRITE_TOOLS.contains(&tool_base(n))));
-        let translated = match can_write {
-            Some(false) if !has_frontmatter_key(&translated, "readonly") => {
-                with_readonly(&translated)
-            }
-            _ => translated,
-        };
-        let translated = if dropped.is_empty() {
-            translated
-        } else {
-            stash_frontmatter(&translated, &dropped).unwrap_or(translated)
-        };
-        if dropped.lines().any(|l| l.starts_with("isolation:")) {
-            report.warnings.push(format!(
-                "Agent {} sets `isolation` in Claude; Cursor agents have no such field, so \
-                 the Cursor copy runs without it.",
-                agent.name
-            ));
-        }
-        if can_write == Some(true) {
-            report.warnings.push(format!(
-                "Agent {} limits its tools in Claude; Cursor agents have no tool list, so it \
-                 can use every tool there.",
-                agent.name
-            ));
-        }
-
-        writer.write_single(
-            &agent.name,
-            &name,
-            ".md",
-            translated.as_bytes(),
-            &mut report,
-        )?;
+        writer.write_single(&agent.name, &name, ".md", &translated, &mut report)?;
     }
 
     Ok(report)
+}
+
+/// The bytes [`write_agents`] writes for `agent`, or `None` (with the reason
+/// in `report`) when it writes nothing.
+pub(super) fn render_agent(agent: &Command, report: &mut WriteReport) -> Option<Vec<u8>> {
+    // Translate frontmatter fields
+    let content_str = match std::str::from_utf8(&agent.content) {
+        Ok(s) => s,
+        Err(e) => {
+            report.skipped.push(SkipReason::ParseError {
+                item: agent.name.clone(),
+                error: format!("not valid UTF-8: {e}"),
+            });
+            return None;
+        }
+    };
+    let (translated, dropped) = translate_agent_frontmatter(content_str);
+    let tools = claude_tools(&dropped);
+    // `readonly` is the only restriction a Cursor agent has, so an agent
+    // Claude kept from writing gets it in place of its tool list.
+    let can_write = tools
+        .as_ref()
+        .map(|names| names.iter().any(|n| WRITE_TOOLS.contains(&tool_base(n))));
+    let translated = match can_write {
+        Some(false) if !has_frontmatter_key(&translated, "readonly") => with_readonly(&translated),
+        _ => translated,
+    };
+    let translated = if dropped.is_empty() {
+        translated
+    } else {
+        stash_frontmatter(&translated, &dropped).unwrap_or(translated)
+    };
+    if dropped.lines().any(|l| l.starts_with("isolation:")) {
+        report.warnings.push(format!(
+            "Agent {} sets `isolation` in Claude; Cursor agents have no such field, so \
+             the Cursor copy runs without it.",
+            agent.name
+        ));
+    }
+    if can_write == Some(true) {
+        report.warnings.push(format!(
+            "Agent {} limits its tools in Claude; Cursor agents have no tool list, so it \
+             can use every tool there.",
+            agent.name
+        ));
+    }
+    Some(translated.into_bytes())
 }
 
 /// Claude tools that change files or run commands; an agent allowed none of

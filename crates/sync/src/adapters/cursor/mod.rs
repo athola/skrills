@@ -24,6 +24,7 @@ mod agents;
 mod commands;
 mod hooks;
 mod mcp;
+mod native_import;
 mod paths;
 mod rules;
 mod skills;
@@ -44,15 +45,21 @@ use std::path::PathBuf;
 pub struct CursorAdapter {
     root: PathBuf,
     kill_switch: Option<skrills_snapshot::KillSwitch>,
+    /// The Claude Code home Cursor imports plugins from. `None` reads none,
+    /// so a custom root never consults the real home.
+    claude_dir: Option<PathBuf>,
 }
 
 impl CursorAdapter {
     /// Creates a new CursorAdapter with the default root (~/.cursor).
     pub fn new() -> Result<Self> {
         let root = paths::resolve_config_root()?;
+        let copy_all = std::env::var(COPY_CLAUDE_PLUGINS_ENV).ok();
+        let claude_dir = native_import_home(&root, copy_all.as_deref());
         Ok(Self {
             root,
             kill_switch: None,
+            claude_dir,
         })
     }
 
@@ -61,7 +68,33 @@ impl CursorAdapter {
         Self {
             root,
             kill_switch: None,
+            claude_dir: None,
         }
+    }
+
+    /// The `plugin@marketplace` ids Cursor loads from Claude Code itself.
+    fn imported_plugin_ids(&self) -> std::collections::HashSet<String> {
+        self.claude_dir
+            .as_deref()
+            .map(native_import::imported_plugin_ids)
+            .unwrap_or_default()
+    }
+
+    /// Action items for imported plugins Cursor loads at an older version
+    /// than the plugin cache holds.
+    fn stale_install_notices(&self) -> Vec<String> {
+        self.claude_dir
+            .as_deref()
+            .map(native_import::stale_install_notices)
+            .unwrap_or_default()
+    }
+
+    /// Reads the plugins Cursor imports from `claude_dir` (for testing).
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn with_claude_dir(mut self, claude_dir: PathBuf) -> Self {
+        self.claude_dir = Some(claude_dir);
+        self
     }
 
     /// Attach a [`KillSwitch`](skrills_snapshot::KillSwitch) so that mutating
@@ -90,6 +123,14 @@ impl CursorAdapter {
 }
 
 impl AgentAdapter for CursorAdapter {
+    fn decision_scope(&self, kind: crate::decision::ItemKind) -> crate::decision::DecisionScope {
+        use crate::decision::{DecisionScope, ItemKind};
+        match kind {
+            ItemKind::Command | ItemKind::Agent | ItemKind::McpServer => DecisionScope::PerItem,
+            _ => DecisionScope::WholeCategory,
+        }
+    }
+
     fn name(&self) -> &str {
         "cursor"
     }
@@ -175,6 +216,62 @@ impl AgentAdapter for CursorAdapter {
         Ok(skills::remove_flat_copies(&self.root, folders, dry_run))
     }
 
+    /// The default byte compare, plus the skills Cursor will not load, so a
+    /// dry run names them before anything is written.
+    fn preview_skills(&self, skills: &[Command]) -> Result<WriteReport> {
+        let mut report = crate::orchestrator::preview_skill_items(skills, || self.read_skills());
+        report.action_needed.extend(skills.iter().filter_map(|s| {
+            crate::adapters::shared_skills::missing_description_notice(s, "Cursor")
+        }));
+        Ok(report)
+    }
+
+    fn remove_legacy_skill_folders(
+        &self,
+        skills: &[(String, String)],
+        dry_run: bool,
+    ) -> Result<WriteReport> {
+        if !dry_run {
+            crate::adapters::utils::ensure_not_engaged(self.kill_switch.as_ref())?;
+        }
+        Ok(skills::remove_legacy_folders(&self.root, skills, dry_run))
+    }
+
+    fn plugins_loaded_natively(&self) -> std::collections::HashSet<String> {
+        self.imported_plugin_ids()
+    }
+
+    fn remove_copies_loaded_natively(
+        &self,
+        kind: crate::decision::ItemKind,
+        items: &[Command],
+        dry_run: bool,
+    ) -> Result<WriteReport> {
+        use crate::decision::ItemKind;
+        if !dry_run {
+            crate::adapters::utils::ensure_not_engaged(self.kill_switch.as_ref())?;
+        }
+        Ok(match kind {
+            ItemKind::Command => native_import::remove_matching_copies(
+                &self.root,
+                &paths::commands_dir(&self.root),
+                items,
+                commands::render_command,
+                "command",
+                dry_run,
+            ),
+            ItemKind::Agent => native_import::remove_matching_copies(
+                &self.root,
+                &paths::agents_dir(&self.root),
+                items,
+                agents::render_agent,
+                "agent",
+                dry_run,
+            ),
+            _ => WriteReport::default(),
+        })
+    }
+
     fn write_hooks(&self, hooks: &[Command]) -> Result<WriteReport> {
         crate::adapters::utils::ensure_not_engaged(self.kill_switch.as_ref())?;
         hooks::write_hooks(&self.root, hooks)
@@ -214,7 +311,6 @@ impl AgentAdapter for CursorAdapter {
     ) -> Result<WriteReport> {
         crate::adapters::utils::ensure_not_engaged(self.kill_switch.as_ref())?;
         use std::collections::HashSet;
-        use std::fs;
         use std::path::PathBuf;
 
         let mut report = WriteReport::default();
@@ -224,10 +320,14 @@ impl AgentAdapter for CursorAdapter {
         }
 
         let local_dir = self.root.join("plugins").join("local");
-        fs::create_dir_all(&local_dir)?;
+        crate::adapters::utils::create_dir_all(&local_dir)?;
 
-        let plan = plan_mirror(&local_dir, assets);
+        let plan = plan_mirror(&local_dir, assets, &self.imported_plugin_ids());
         report.warnings.extend(plan.refusals);
+        report
+            .action_needed
+            .extend(cursor_marketplace_duplicates(&self.root, assets));
+        report.action_needed.extend(self.stale_install_notices());
 
         for (dir_name, batch) in &plan.accepted {
             let plugin_dir = local_dir.join(dir_name);
@@ -239,7 +339,10 @@ impl AgentAdapter for CursorAdapter {
             // Read before this run writes anything: only a directory skrills
             // already owned may have files swept out of it.
             let already_marked = has_mirror_marker(&plugin_dir);
-            let ledger = already_marked.then(|| read_ledger(&plugin_dir)).flatten();
+            let ledger = match already_marked.then(|| read_ledger(&plugin_dir)) {
+                None => Ok(None),
+                Some(read) => read,
+            };
 
             // Ownership is settled before the first write. An unmarked
             // directory that holds files this plugin does not ship belongs to
@@ -273,6 +376,19 @@ impl AgentAdapter for CursorAdapter {
             // plugin, so only then can an absent file be read as "upstream
             // dropped it" rather than "this batch did not include it".
             if plan.authoritative.contains(dir_name) {
+                let ledger = match ledger {
+                    Ok(ledger) => ledger,
+                    Err(e) => {
+                        // Without the ledger nothing says which files sync
+                        // wrote, and rewriting the marker would forget them.
+                        report.warnings.push(unreadable_marker(
+                            dir_name,
+                            &e,
+                            "no stale file was removed and the marker was left as it is",
+                        ));
+                        continue;
+                    }
+                };
                 let carried = match &ledger {
                     Some(listed) => sweep_ledger(
                         &plugin_dir,
@@ -308,11 +424,36 @@ impl AgentAdapter for CursorAdapter {
             }
         }
 
+        let mut unhooked = Vec::new();
+        if !plan.imported.is_empty() {
+            report.warnings.push(not_mirrored_notice(&plan.imported));
+            if !options.keep_versions {
+                let (marked, warnings) = marked_mirror_dirs(&local_dir);
+                report.warnings.extend(warnings);
+                for name in marked.iter().filter(|name| plan.imported.contains(*name)) {
+                    if prune_mirror(&local_dir, name, IMPORTED_PLUGIN, &mut report) {
+                        unhooked.push(name.clone());
+                    }
+                }
+            }
+            // Checked on every sync, not only the one that prunes: the prune
+            // drops the marker, and Cursor keeps loading what is left.
+            for name in &plan.imported {
+                let plugin_dir = local_dir.join(name);
+                if is_real_dir(&plugin_dir) && !has_mirror_marker(&plugin_dir) {
+                    report
+                        .action_needed
+                        .extend(leftover_skills_notice(&plugin_dir, &[]));
+                }
+            }
+        }
+
         // A batch with no complete plugin in it says nothing about which plugins
         // are still installed, so it must not prune anything.
         if !plan.authoritative.is_empty() {
-            prune_stale_mirrors(&local_dir, &plan.present, &mut report);
+            prune_stale_mirrors(&local_dir, &plan.present, &mut unhooked, &mut report);
         }
+        report.action_needed.extend(restart_notice(&unhooked));
 
         Ok(report)
     }
@@ -324,24 +465,172 @@ impl AgentAdapter for CursorAdapter {
         }
 
         let local_dir = self.root.join("plugins").join("local");
-        let plan = plan_mirror(&local_dir, assets);
+        let plan = plan_mirror(&local_dir, assets, &self.imported_plugin_ids());
         report.warnings.extend(plan.refusals);
         report.written = plan.accepted.values().map(Vec::len).sum();
+        let mut unhooked = Vec::new();
+        report
+            .action_needed
+            .extend(cursor_marketplace_duplicates(&self.root, assets));
+        report.action_needed.extend(self.stale_install_notices());
+        if !plan.imported.is_empty() {
+            report.warnings.push(not_mirrored_notice(&plan.imported));
+            let (marked, warnings) = marked_mirror_dirs(&local_dir);
+            report.warnings.extend(warnings);
+            for name in marked.iter().filter(|name| plan.imported.contains(*name)) {
+                report
+                    .warnings
+                    .push(format!("Would prune {IMPORTED_PLUGIN}: {name}"));
+                if prune_would_take_hooks(&local_dir.join(name)) {
+                    unhooked.push(name.clone());
+                }
+            }
+            for name in &plan.imported {
+                let plugin_dir = local_dir.join(name);
+                if !is_real_dir(&plugin_dir) {
+                    continue;
+                }
+                // A marked mirror keeps what its ledger lists until the prune
+                // removes it; an unmarked directory keeps everything.
+                let listed = if has_mirror_marker(&plugin_dir) {
+                    match read_ledger(&plugin_dir) {
+                        Ok(Some(listed)) => listed,
+                        // Removed whole, or not removed at all.
+                        Ok(None) | Err(_) => continue,
+                    }
+                } else {
+                    Vec::new()
+                };
+                report
+                    .action_needed
+                    .extend(leftover_skills_notice(&plugin_dir, &listed));
+            }
+        }
 
         if !plan.authoritative.is_empty() {
             let (marked, warnings) = marked_mirror_dirs(&local_dir);
             report.warnings.extend(warnings);
             for name in marked {
-                if !plan.present.contains(&name) {
-                    report
-                        .warnings
-                        .push(format!("Would prune stale plugin mirror: {name}"));
+                if plan.present.contains(&name) {
+                    continue;
+                }
+                match read_ledger(&local_dir.join(&name)) {
+                    Ok(listed) => {
+                        report
+                            .warnings
+                            .push(format!("Would prune stale plugin mirror: {name}"));
+                        if prune_would_take_hooks(&local_dir.join(&name)) {
+                            unhooked.push(name.clone());
+                        }
+                        if let Some(listed) = listed {
+                            report
+                                .action_needed
+                                .extend(leftover_skills_notice(&local_dir.join(&name), &listed));
+                        }
+                    }
+                    Err(e) => report.warnings.push(unreadable_marker(
+                        &name,
+                        &e,
+                        "the stale mirror would not be pruned",
+                    )),
                 }
             }
         }
+        report.action_needed.extend(restart_notice(&unhooked));
 
         Ok(report)
     }
+}
+
+/// The action item for skills in `plugin_dir` that its ledger does not list,
+/// so a prune leaves them. A mirror from before the ledger wrote them, sync
+/// cannot prove it did, and Cursor loads `skills/<s>/SKILL.md` from a
+/// `plugins/local` directory whether or not a manifest is left.
+fn leftover_skills_notice(
+    plugin_dir: &std::path::Path,
+    listed: &[std::path::PathBuf],
+) -> Option<String> {
+    let mut leftover: Vec<String> = std::fs::read_dir(plugin_dir.join("skills"))
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.ok())
+        .filter(|entry| entry.file_type().is_ok_and(|t| t.is_dir()))
+        .filter(|entry| entry.path().join("SKILL.md").is_file())
+        .filter(|entry| {
+            let rel = std::path::Path::new("skills")
+                .join(entry.file_name())
+                .join("SKILL.md");
+            !listed.contains(&rel)
+        })
+        .map(|entry| entry.path().display().to_string())
+        .collect();
+    if leftover.is_empty() {
+        return None;
+    }
+    leftover.sort();
+    Some(format!(
+        "{} holds skills sync has no record of writing, and Cursor loads them beside the \
+         plugin it imports from Claude Code: {}. Delete them if they duplicate it.",
+        plugin_dir.display(),
+        leftover.join(", ")
+    ))
+}
+
+/// Whether `path` is a directory itself rather than a link to one.
+fn is_real_dir(path: &std::path::Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir())
+}
+
+/// How a mirror removed for being loaded from Claude Code is named.
+const IMPORTED_PLUGIN: &str = "plugin Cursor loads from Claude Code";
+
+/// The warning naming the plugins left to Cursor's own import.
+fn not_mirrored_notice(imported: &std::collections::BTreeSet<String>) -> String {
+    format!(
+        "Not mirrored, since Cursor loads them from Claude Code itself: {}. If your Cursor \
+         does not list them, set {COPY_CLAUDE_PLUGINS_ENV}=1 to copy them anyway.",
+        imported.iter().cloned().collect::<Vec<_>>().join(", ")
+    )
+}
+
+/// Set to `1` or `true` when Cursor does not load Claude Code plugins (its
+/// server can turn that import off), so sync copies every plugin itself.
+const COPY_CLAUDE_PLUGINS_ENV: &str = "SKRILLS_CURSOR_COPY_CLAUDE_PLUGINS";
+
+/// The Claude Code home Cursor imports plugins from: `$HOME/.claude`, beside
+/// Cursor's own root. `None` when `copy_all` (the value of
+/// [`COPY_CLAUDE_PLUGINS_ENV`]) asks sync to copy every plugin.
+fn native_import_home(root: &std::path::Path, copy_all: Option<&str>) -> Option<PathBuf> {
+    if copy_all.is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true")) {
+        return None;
+    }
+    root.parent().map(|home| home.join(".claude"))
+}
+
+/// One item per plugin in the batch that Cursor's own marketplace also
+/// installed. Cursor then lists its skills twice, and only the user can
+/// uninstall either copy. Cursor loads `plugins/cache/cursor-public`; other
+/// marketplace caches there were not loaded by cursor-agent 2026.12.02.
+fn cursor_marketplace_duplicates(root: &std::path::Path, assets: &[PluginAsset]) -> Vec<String> {
+    let names: std::collections::BTreeSet<&str> = assets
+        .iter()
+        .map(|asset| asset.plugin_name.as_str())
+        .collect();
+    names
+        .into_iter()
+        .filter(|name| crate::adapters::utils::sanitize_name(name) == *name)
+        .filter_map(|name| {
+            let installed = root.join("plugins/cache/cursor-public").join(name);
+            installed.is_dir().then(|| {
+                format!(
+                    "{name} is installed from Cursor's marketplace ({}) and also reaches Cursor \
+                     from Claude Code, so Cursor lists its skills twice. Uninstall it in Cursor, \
+                     or disable it in Claude Code.",
+                    installed.display()
+                )
+            })
+        })
+        .collect()
 }
 
 /// Marker file stamped into every plugin directory this adapter mirrors.
@@ -369,17 +658,24 @@ const MIRROR_MARKER_BODY: &str =
 /// marker without this line predates the ledger.
 const LEDGER_HEADING: &str = "Files written by sync (only these are ever removed):";
 
-/// The ledger in `plugin_dir`'s marker, or `None` for a marker that predates it.
-fn read_ledger(plugin_dir: &std::path::Path) -> Option<Vec<std::path::PathBuf>> {
-    let body = std::fs::read_to_string(plugin_dir.join(MIRROR_MARKER)).ok()?;
+/// The ledger in `plugin_dir`'s marker, or `None` for a marker that predates
+/// it. A marker that cannot be read is an error, not a pre-ledger marker:
+/// read as one, it let the cleanup remove files sync never wrote.
+fn read_ledger(plugin_dir: &std::path::Path) -> std::io::Result<Option<Vec<std::path::PathBuf>>> {
+    let body = std::fs::read_to_string(plugin_dir.join(MIRROR_MARKER))?;
     let mut lines = body.lines();
     lines.next();
-    (lines.next() == Some(LEDGER_HEADING)).then(|| {
+    Ok((lines.next() == Some(LEDGER_HEADING)).then(|| {
         lines
             .filter(|line| !line.is_empty())
             .map(std::path::PathBuf::from)
             .collect()
-    })
+    }))
+}
+
+/// The warning for a marker [`read_ledger`] could not read.
+fn unreadable_marker(dir_name: &str, error: &std::io::Error, skipped: &str) -> String {
+    format!("Could not read plugins/local/{dir_name}/{MIRROR_MARKER} ({error}), so {skipped}")
 }
 
 /// Marker body listing `kept` (absolute) and `carried` (relative) paths.
@@ -430,6 +726,9 @@ struct MirrorPlan<'a> {
     /// Every directory some plugin in the batch maps to, refused or not. A
     /// refused plugin is still installed, so pruning must leave its mirror.
     present: std::collections::HashSet<String>,
+    /// Directories of plugins left out because Cursor loads them from Claude
+    /// Code itself.
+    imported: std::collections::BTreeSet<String>,
 }
 
 /// Groups a batch by destination directory and refuses every plugin that cannot
@@ -438,7 +737,11 @@ struct MirrorPlan<'a> {
 /// Refusals are per plugin and never an `Err`: plugin assets are the last step
 /// of a sync, so returning `Err` here would discard the report for the commands,
 /// MCP servers and preferences already written in the same run.
-fn plan_mirror<'a>(local_dir: &std::path::Path, assets: &'a [PluginAsset]) -> MirrorPlan<'a> {
+fn plan_mirror<'a>(
+    local_dir: &std::path::Path,
+    assets: &'a [PluginAsset],
+    imported_ids: &std::collections::HashSet<String>,
+) -> MirrorPlan<'a> {
     use crate::adapters::utils::sanitize_name;
     use std::collections::{BTreeMap, BTreeSet, HashSet};
 
@@ -451,7 +754,12 @@ fn plan_mirror<'a>(local_dir: &std::path::Path, assets: &'a [PluginAsset]) -> Mi
     let manifest_rel = std::path::Path::new(".claude-plugin").join("plugin.json");
 
     let mut grouped: BTreeMap<String, Grouped<'a>> = BTreeMap::new();
+    let mut imported = BTreeSet::new();
     for asset in assets {
+        if imported_ids.contains(&format!("{}@{}", asset.plugin_name, asset.publisher)) {
+            imported.insert(sanitize_name(&asset.plugin_name));
+            continue;
+        }
         let entry = grouped
             .entry(sanitize_name(&asset.plugin_name))
             .or_insert_with(|| Grouped {
@@ -467,7 +775,7 @@ fn plan_mirror<'a>(local_dir: &std::path::Path, assets: &'a [PluginAsset]) -> Mi
     let mut accepted = BTreeMap::new();
     let mut authoritative = HashSet::new();
     let mut refusals = Vec::new();
-    let present: HashSet<String> = grouped.keys().cloned().collect();
+    let present: HashSet<String> = grouped.keys().chain(&imported).cloned().collect();
 
     for (dir_name, group) in grouped {
         let identities = group
@@ -519,12 +827,15 @@ fn plan_mirror<'a>(local_dir: &std::path::Path, assets: &'a [PluginAsset]) -> Mi
 
         accepted.insert(dir_name, group.assets);
     }
+    // Another plugin mirrored into the same directory owns it now.
+    imported.retain(|dir_name| !accepted.contains_key(dir_name));
 
     MirrorPlan {
         accepted,
         authoritative,
         refusals,
         present,
+        imported,
     }
 }
 
@@ -551,7 +862,7 @@ fn prepare_plugin_dir(plugin_dir: &std::path::Path) -> std::result::Result<(), S
             plugin_dir.display()
         )),
         Ok(_) => Ok(()),
-        Err(_) => fs::create_dir_all(plugin_dir).map_err(|e| {
+        Err(_) => crate::adapters::utils::create_dir_all(plugin_dir).map_err(|e| {
             format!(
                 "Could not create plugin mirror {}: {e}",
                 plugin_dir.display()
@@ -673,7 +984,7 @@ fn write_one_asset(
 
     if !content_matches {
         if let Some(parent) = dest.parent() {
-            if let Err(e) = fs::create_dir_all(parent) {
+            if let Err(e) = crate::adapters::utils::create_dir_all(parent) {
                 tracing::warn!(plugin = %dir_name, error = %e, "Could not create asset parent");
                 report.warnings.push(format!(
                     "Skipped plugin asset {}/{}: {e}",
@@ -781,7 +1092,7 @@ fn clear_conflicting_path(
                 Ok(_) if !owned => return refuse(&walked),
                 // A file or a symlink: a symlinked parent would also steer the
                 // write out of the plugin directory.
-                Ok(_) => fs::remove_file(&walked)?,
+                Ok(_) => crate::adapters::utils::remove_file(&walked)?,
                 // Nothing here yet, so nothing deeper can exist either.
                 Err(_) => break,
             }
@@ -791,8 +1102,8 @@ fn clear_conflicting_path(
     match fs::symlink_metadata(dest) {
         Ok(meta) if meta.is_file() => Ok(()),
         Ok(_) if !owned => refuse(dest),
-        Ok(meta) if meta.is_dir() => fs::remove_dir_all(dest),
-        Ok(_) => fs::remove_file(dest),
+        Ok(meta) if meta.is_dir() => crate::adapters::utils::remove_tree(dest),
+        Ok(_) => crate::adapters::utils::remove_file(dest),
         Err(_) => Ok(()),
     }
 }
@@ -818,16 +1129,14 @@ fn exec_bit_matches(_dest: &std::path::Path, _executable: bool) -> bool {
 #[cfg(unix)]
 fn apply_exec_bit(dest: &std::path::Path, executable: bool) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
-    let mut permissions = std::fs::metadata(dest)?.permissions();
-    let current = permissions.mode();
+    let current = std::fs::metadata(dest)?.permissions().mode();
     let desired = if executable {
         current | 0o111
     } else {
         current & !0o111
     };
     if desired != current {
-        permissions.set_mode(desired);
-        std::fs::set_permissions(dest, permissions)?;
+        crate::adapters::utils::set_mode(dest, desired)?;
     }
     Ok(())
 }
@@ -848,7 +1157,6 @@ fn sweep_unreferenced(
     kept: &std::collections::HashSet<std::path::PathBuf>,
     report: &mut WriteReport,
 ) {
-    use std::fs;
     use walkdir::WalkDir;
 
     let marker = plugin_dir.join(MIRROR_MARKER);
@@ -877,13 +1185,13 @@ fn sweep_unreferenced(
         if entry.file_type().is_dir() {
             // `contents_first` means the directory is already empty if every file
             // under it went away with the upstream plugin.
-            let _ = fs::remove_dir(path);
+            let _ = crate::adapters::utils::remove_dir(path);
             continue;
         }
         if kept.contains(path) {
             continue;
         }
-        match fs::remove_file(path) {
+        match crate::adapters::utils::remove_file(path) {
             // A dropped skill's marker is not a file the plugin shipped.
             Ok(()) if entry.file_name() == crate::adapters::utils::SYNCED_MARKER => {}
             Ok(()) => removed += 1,
@@ -945,7 +1253,7 @@ fn sweep_ledger(
             carried.push(relative.clone());
             continue;
         }
-        match fs::remove_file(&path) {
+        match crate::adapters::utils::remove_file(&path) {
             Ok(()) => {
                 if path.file_name()
                     != Some(std::ffi::OsStr::new(crate::adapters::utils::SYNCED_MARKER))
@@ -957,7 +1265,7 @@ fn sweep_ledger(
                     .skip(1)
                     .take_while(|dir| *dir != plugin_dir)
                 {
-                    if fs::remove_dir(dir).is_err() {
+                    if crate::adapters::utils::remove_dir(dir).is_err() {
                         break;
                     }
                 }
@@ -1086,10 +1394,9 @@ fn marked_mirror_dirs(local_dir: &std::path::Path) -> (Vec<String>, Vec<String>)
 fn prune_stale_mirrors(
     local_dir: &std::path::Path,
     touched: &std::collections::HashSet<String>,
+    unhooked: &mut Vec<String>,
     report: &mut WriteReport,
 ) {
-    use std::fs;
-
     let (marked, warnings) = marked_mirror_dirs(local_dir);
     report.warnings.extend(warnings);
 
@@ -1097,32 +1404,366 @@ fn prune_stale_mirrors(
         if touched.contains(&name) {
             continue;
         }
-        let path = local_dir.join(&name);
-        if let Some(listed) = read_ledger(&path) {
-            let none_kept = std::collections::HashSet::new();
-            sweep_ledger(&path, &name, &listed, &none_kept, false, report);
-            let _ = fs::remove_file(path.join(MIRROR_MARKER));
-            if fs::remove_dir(&path).is_ok() {
-                report.warnings.push(format!("Pruned stale plugin: {name}"));
-            } else {
-                report.warnings.push(format!(
-                    "Pruned stale plugin {name}; plugins/local/{name} still holds files sync did \
-                     not write, so the directory was left"
-                ));
-            }
-            continue;
+        if prune_mirror(local_dir, &name, "stale plugin", report) {
+            unhooked.push(name);
         }
-        match fs::remove_dir_all(&path) {
-            Ok(()) => {
-                tracing::info!(plugin = %name, "Pruned stale local plugin");
-                report.warnings.push(format!("Pruned stale plugin: {name}"));
-            }
-            Err(e) => {
-                tracing::warn!(plugin = %name, error = %e, "Failed to prune stale local plugin");
-                report
-                    .warnings
-                    .push(format!("Failed to prune stale plugin {name}: {e}"));
-            }
+    }
+}
+
+/// The action item for pruned mirrors whose hooks went with them. A Cursor
+/// window or agent session keeps the hooks it registered when it started, so
+/// until it restarts each of those hooks runs a script that is gone and fails
+/// the tool call it guards.
+fn restart_notice(unhooked: &[String]) -> Option<String> {
+    (!unhooked.is_empty()).then(|| {
+        format!(
+            "Restart open Cursor windows and agent sessions: they still run the hooks of the \
+             pruned plugin mirror(s) {}, whose scripts are gone, so those hooks fail until \
+             the session restarts.",
+            unhooked.join(", ")
+        )
+    })
+}
+
+/// Whether pruning the marked mirror `plugin_dir` would remove its
+/// `hooks/hooks.json`: a mirror without a ledger goes whole, one with a
+/// ledger loses only the files listed.
+fn prune_would_take_hooks(plugin_dir: &std::path::Path) -> bool {
+    let hooks = std::path::Path::new("hooks").join("hooks.json");
+    plugin_dir.join(&hooks).is_file()
+        && match read_ledger(plugin_dir) {
+            Ok(None) => true,
+            Ok(Some(listed)) => listed.contains(&hooks),
+            Err(_) => false,
         }
+}
+
+/// Removes one marked mirror, `what` naming why in the report: only the files
+/// its ledger lists, and the directory once nothing else is left in it. A
+/// mirror from before the ledger is removed whole. Returns whether the
+/// mirror's `hooks/hooks.json` was removed.
+fn prune_mirror(
+    local_dir: &std::path::Path,
+    name: &str,
+    what: &str,
+    report: &mut WriteReport,
+) -> bool {
+    let path = local_dir.join(name);
+    let hooks = path.join("hooks").join("hooks.json");
+    let had_hooks = hooks.is_file();
+    prune_mirror_files(&path, name, what, report);
+    had_hooks && !hooks.exists()
+}
+
+fn prune_mirror_files(path: &std::path::Path, name: &str, what: &str, report: &mut WriteReport) {
+    let ledger = match read_ledger(path) {
+        Ok(ledger) => ledger,
+        Err(e) => {
+            report.warnings.push(unreadable_marker(
+                name,
+                &e,
+                &format!("the {what} was not pruned"),
+            ));
+            return;
+        }
+    };
+    if let Some(listed) = ledger {
+        let none_kept = std::collections::HashSet::new();
+        sweep_ledger(path, name, &listed, &none_kept, false, report);
+        if let Err(e) = crate::adapters::utils::remove_file(&path.join(MIRROR_MARKER)) {
+            report.warnings.push(format!(
+                "Pruned {what} {name}, but could not remove {MIRROR_MARKER}: {e}; \
+                 plugins/local/{name} was left"
+            ));
+            return;
+        }
+        if crate::adapters::utils::remove_dir(path).is_ok() {
+            report.warnings.push(format!("Pruned {what}: {name}"));
+        } else {
+            report.warnings.push(format!(
+                "Pruned {what} {name}; plugins/local/{name} still holds files sync did \
+                 not write, so the directory was left"
+            ));
+        }
+        return;
+    }
+    match crate::adapters::utils::remove_tree(path) {
+        Ok(()) => {
+            tracing::info!(plugin = %name, reason = what, "Pruned local plugin mirror");
+            report.warnings.push(format!("Pruned {what}: {name}"));
+        }
+        Err(e) => {
+            tracing::warn!(plugin = %name, reason = what, error = %e, "Failed to prune local plugin mirror");
+            report
+                .warnings
+                .push(format!("Failed to prune {what} {name}: {e}"));
+        }
+    }
+}
+
+/// Tests of what the mirror records for a snapshot and how it treats its
+/// marker. The adapter's behaviour tests are in `tests.rs`.
+#[cfg(test)]
+mod recorded_mirror_tests {
+    use super::*;
+    use crate::adapters::ClaudeAdapter;
+    use crate::{SyncOrchestrator, SyncParams};
+
+    fn put(path: &std::path::Path, body: &[u8]) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, body).unwrap();
+    }
+
+    fn manifest(plugin: &str) -> PluginAsset {
+        PluginAsset::new(
+            plugin.to_string(),
+            "market".to_string(),
+            "1.0.0".to_string(),
+            std::path::PathBuf::from(".claude-plugin/plugin.json"),
+            format!("{{\"name\": \"{plugin}\"}}").into_bytes(),
+            false,
+        )
+    }
+
+    fn runner(executable: bool) -> PluginAsset {
+        PluginAsset::new(
+            "my-plugin".to_string(),
+            "market".to_string(),
+            "1.0.0".to_string(),
+            std::path::PathBuf::from("bin/runner"),
+            b"#!/bin/sh\n".to_vec(),
+            executable,
+        )
+    }
+
+    /// The paths each snapshot under `root` recorded, newest first, for a
+    /// failure message that names the file rewritten on every run.
+    fn recorded_paths(root: &std::path::Path) -> Vec<Vec<std::path::PathBuf>> {
+        crate::snapshot::list(root)
+            .unwrap()
+            .iter()
+            .map(|info| {
+                crate::snapshot::read_manifest(&root.join(&info.name))
+                    .unwrap()
+                    .into_iter()
+                    .map(|entry| entry.path)
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_second_identical_sync_to_cursor_leaves_no_snapshot() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (source, target, snaps) = (
+            tmp.path().join("claude"),
+            tmp.path().join("cursor"),
+            tmp.path().join("snapshots"),
+        );
+        put(&source.join("commands/hello.md"), b"# Hello\n");
+        put(
+            &source.join("skills/alpha/SKILL.md"),
+            b"---\nname: alpha\ndescription: A\n---\nBody\n",
+        );
+        let version = source.join("plugins/cache/market/my-plugin/1.0.0");
+        put(
+            &version.join(".claude-plugin/plugin.json"),
+            b"{\"name\": \"my-plugin\"}",
+        );
+        put(&version.join("scripts/run.sh"), b"#!/bin/sh\n");
+        put(
+            &source.join("agents/rev.md"),
+            b"---\nname: rev\ndescription: R\ntools: Read\n---\nBody\n",
+        );
+        put(&source.join("CLAUDE.md"), b"# Rules\n");
+        put(
+            &source.join(".claude.json"),
+            b"{\"mcpServers\": {\"api\": {\"command\": \"/bin/api\", \"args\": [\"a\"]}}}",
+        );
+        put(
+            &source.join("settings.json"),
+            b"{\"model\": \"opus\", \"hooks\": {\"PreToolUse\": [{\"matcher\": \"Bash\", \
+              \"hooks\": [{\"type\": \"command\", \"command\": \"echo\"}]}]}}",
+        );
+        let sync_once = || {
+            let report = SyncOrchestrator::new(
+                ClaudeAdapter::with_root(source.clone()),
+                CursorAdapter::with_root(target.clone()),
+            )
+            .with_snapshot_root(Some(snaps.clone()))
+            .sync(&SyncParams {
+                full_plugin_mirror: true,
+                ..Default::default()
+            })
+            .unwrap();
+            assert!(report.success, "{report:?}");
+        };
+
+        sync_once();
+        assert!(
+            target
+                .join("plugins/local/my-plugin")
+                .join(MIRROR_MARKER)
+                .is_file(),
+            "the plugin must be mirrored for the marker to be stamped"
+        );
+        sync_once();
+
+        assert_eq!(
+            crate::snapshot::list(&snaps).unwrap().len(),
+            1,
+            "the second sync changed nothing, yet recorded {:?}",
+            recorded_paths(&snaps)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rollback_restores_an_exec_bit_a_mirror_sync_flipped_on_unchanged_content() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let snaps = tmp.path().join("snapshots");
+        let adapter = CursorAdapter::with_root(tmp.path().join("cursor"));
+        let dest = tmp.path().join("cursor/plugins/local/my-plugin/bin/runner");
+        adapter
+            .write_plugin_assets(&[manifest("my-plugin"), runner(true)])
+            .unwrap();
+        let mode =
+            |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let before = mode(&dest);
+        assert_ne!(before & 0o111, 0);
+
+        {
+            let _session = crate::snapshot::begin(&snaps).unwrap();
+            adapter
+                .write_plugin_assets(&[manifest("my-plugin"), runner(false)])
+                .unwrap();
+        }
+        assert_eq!(mode(&dest) & 0o111, 0, "the sync clears the bit");
+        crate::snapshot::rollback(&snaps, None).unwrap();
+
+        assert_eq!(mode(&dest), before);
+    }
+
+    /// A marker that exists but cannot be read was taken for one written
+    /// before the ledger, so the sweep removed every file the batch did not
+    /// carry, including what the plugin's hooks wrote at run time.
+    #[test]
+    fn an_unreadable_marker_skips_the_sweep_with_a_warning() {
+        let tmp = tempfile::tempdir().unwrap();
+        let adapter = CursorAdapter::with_root(tmp.path().to_path_buf());
+        let plugin_dir = tmp.path().join("plugins/local/my-plugin");
+        adapter
+            .write_plugin_assets(&[manifest("my-plugin"), runner(false)])
+            .unwrap();
+        let runtime = plugin_dir.join("data/session.json");
+        put(&runtime, b"{}");
+        // Not UTF-8, so `read_to_string` fails though the file is there.
+        std::fs::write(plugin_dir.join(MIRROR_MARKER), [0xff, 0xfe, 0x00]).unwrap();
+
+        let report = adapter
+            .write_plugin_assets(&[manifest("my-plugin"), runner(false)])
+            .unwrap();
+
+        assert!(runtime.exists(), "the sweep must not run: {report:?}");
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|w| w.contains(MIRROR_MARKER) && w.contains("my-plugin")),
+            "{:?}",
+            report.warnings
+        );
+    }
+
+    #[test]
+    fn an_unreadable_marker_keeps_a_stale_mirror_with_a_warning() {
+        let tmp = tempfile::tempdir().unwrap();
+        let adapter = CursorAdapter::with_root(tmp.path().to_path_buf());
+        let stale = tmp.path().join("plugins/local/gone");
+        put(&stale.join("data/session.json"), b"{}");
+        std::fs::write(stale.join(MIRROR_MARKER), [0xff, 0xfe, 0x00]).unwrap();
+
+        let report = adapter
+            .write_plugin_assets(&[manifest("my-plugin"), runner(false)])
+            .unwrap();
+
+        assert!(
+            stale.join("data/session.json").exists(),
+            "the stale mirror must not be pruned: {report:?}"
+        );
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|w| w.contains(MIRROR_MARKER) && w.contains("gone")),
+            "{:?}",
+            report.warnings
+        );
+    }
+
+    #[test]
+    fn a_preview_does_not_promise_to_prune_a_mirror_whose_marker_is_unreadable() {
+        let tmp = tempfile::tempdir().unwrap();
+        let adapter = CursorAdapter::with_root(tmp.path().to_path_buf());
+        let stale = tmp.path().join("plugins/local/gone");
+        std::fs::create_dir_all(&stale).unwrap();
+        std::fs::write(stale.join(MIRROR_MARKER), [0xff, 0xfe, 0x00]).unwrap();
+
+        let report = adapter
+            .preview_plugin_assets(&[manifest("my-plugin"), runner(false)])
+            .unwrap();
+
+        assert!(
+            !report.warnings.iter().any(|w| w.contains("Would prune")),
+            "{:?}",
+            report.warnings
+        );
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|w| w.contains("gone") && w.contains("would not be pruned")),
+            "{:?}",
+            report.warnings
+        );
+    }
+
+    /// The marker's removal error was dropped, and the warning that followed
+    /// blamed files sync did not write.
+    #[cfg(unix)]
+    #[test]
+    fn a_marker_that_cannot_be_removed_is_named_in_the_prune_warning() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let adapter = CursorAdapter::with_root(tmp.path().to_path_buf());
+        let stale = tmp.path().join("plugins/local/gone");
+        std::fs::create_dir_all(&stale).unwrap();
+        std::fs::write(
+            stale.join(MIRROR_MARKER),
+            format!("{MIRROR_MARKER_BODY}\n{LEDGER_HEADING}\n"),
+        )
+        .unwrap();
+        // A read-only directory refuses the unlink.
+        std::fs::set_permissions(&stale, std::fs::Permissions::from_mode(0o500)).unwrap();
+
+        let report = adapter
+            .write_plugin_assets(&[manifest("my-plugin"), runner(false)])
+            .unwrap();
+
+        std::fs::set_permissions(&stale, std::fs::Permissions::from_mode(0o700)).unwrap();
+        if !stale.join(MIRROR_MARKER).exists() {
+            // Running as root ignores directory permissions; nothing to assert.
+            return;
+        }
+        let expected = format!("could not remove {MIRROR_MARKER}");
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|w| w.contains("gone") && w.contains(&expected)),
+            "{:?}",
+            report.warnings
+        );
     }
 }

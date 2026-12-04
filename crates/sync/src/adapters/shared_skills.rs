@@ -16,7 +16,7 @@
 //! and Codex and Cursor require a `description`. Every other frontmatter field
 //! is kept as written.
 
-use super::cursor::utils::parse_frontmatter;
+use super::cursor::utils::{parse_frontmatter, stash_frontmatter, take_stash};
 use super::utils::{skill_folder_name, BatchWriter};
 use crate::common::Command;
 use crate::report::{SkipReason, WriteReport};
@@ -28,30 +28,73 @@ pub(crate) fn shared_skills_dir(home: &Path) -> PathBuf {
     home.join(".agents").join("skills")
 }
 
-/// `content` with its frontmatter `name` set to `folder`, plus a warning when
-/// there is no `description` for the tools that require one. Only the `name`
-/// line changes; every other byte is kept, so an already-valid skill is
-/// copied unchanged.
-pub(crate) fn with_folder_name(content: &str, folder: &str) -> (String, Option<String>) {
+/// The action-needed notice for a skill `tools` will not load because its
+/// source has no `description`, or `None` when it has one. The copy is still
+/// written; the notice says which file to fix before syncing again.
+pub(crate) fn missing_description_notice(skill: &Command, tools: &str) -> Option<String> {
+    let content = std::str::from_utf8(&skill.content).ok()?;
     let (fields, _) = parse_frontmatter(content);
     let has_description = fields
         .get("description")
         .is_some_and(|d| !d.trim().is_empty());
-    let warning = (!has_description).then(|| {
-        format!("Skill {folder}: no `description`, which Codex and Cursor require to load a skill")
-    });
+    (!has_description).then(|| {
+        format!(
+            "{}: add a `description` to its frontmatter, then sync again. {tools} will not \
+             load skill `{}` without one.",
+            skill.source_path.display(),
+            skill.name
+        )
+    })
+}
+
+/// `content` with its frontmatter `name` set to `folder`. Only the `name`
+/// line changes, and the description when Cursor or Codex would reject it;
+/// every other byte is kept, so an already-valid skill is copied unchanged.
+/// The warning says when a rewritten description could not be kept for a
+/// sync back.
+pub(crate) fn with_folder_name(content: &str, folder: &str) -> (String, Option<String>) {
+    let (fields, _) = parse_frontmatter(content);
+    let warning = None;
 
     let (raw_yaml, _, _) = skrills_validate::frontmatter::split_frontmatter(content);
-    if raw_yaml.is_none() {
+    let Some(raw_yaml) = raw_yaml else {
         return (format!("---\nname: {folder}\n---\n\n{content}"), warning);
-    }
+    };
+    // Claude loads an unquoted `description: ... Context: x` and any length;
+    // Cursor and Codex reject both, so such a description is rewritten.
+    // Measured from the YAML itself when it parses: the line reader stops a
+    // block scalar at its first blank line.
+    let description = match serde_norway::from_str::<serde_norway::Value>(&raw_yaml) {
+        Ok(parsed) => parsed
+            .get("description")
+            .and_then(|d| d.as_str())
+            .filter(|d| d.chars().count() > MAX_DESCRIPTION_CHARS)
+            .map(loadable_description),
+        Err(_) => fields
+            .get("description")
+            .map(|d| loadable_description(&super::cursor::utils::strip_yaml_quotes(d))),
+    };
 
     let mut out = String::with_capacity(content.len() + folder.len() + 8);
     let mut fence_count = 0;
     let mut named = !fields.contains_key("name");
+    let mut in_description = false;
     for line in content.split_inclusive('\n') {
         let text = line.trim_end_matches(['\r', '\n']);
         let ending = &line[text.len()..];
+        if let (1, Some(description)) = (fence_count, &description) {
+            if text.starts_with("description:") {
+                let quoted = serde_json::to_string(description).expect("a string serializes");
+                out.push_str(&format!("description: {quoted}{ending}"));
+                in_description = true;
+                continue;
+            }
+            // An indented or blank line continues the description replaced.
+            if in_description && (text.trim().is_empty() || text.starts_with([' ', '\t'])) {
+                continue;
+            }
+            in_description = false;
+        }
         if fence_count == 1 && !named {
             if let Some(value) = text.strip_prefix("name:") {
                 named = true;
@@ -76,7 +119,51 @@ pub(crate) fn with_folder_name(content: &str, folder: &str) -> (String, Option<S
             }
         }
     }
-    (out, warning)
+    if description.is_none() {
+        return (out, warning);
+    }
+    // The rewritten description must not flow back on a reverse sync, so the
+    // source frontmatter rides along for `restore_source`.
+    match stash_frontmatter(&out, &raw_yaml) {
+        Some(stashed) => (stashed, warning),
+        None => (
+            out,
+            Some(format!(
+                "Skill {folder}: its full description could not be kept for a sync back \
+                 (the frontmatter contains `-->`)"
+            )),
+        ),
+    }
+}
+
+/// The source a [`with_folder_name`] copy was made from, when that copy had
+/// its description rewritten and so carries the source frontmatter in a stash.
+pub(crate) fn restore_source(content: &str) -> Option<String> {
+    let (copy, yaml) = take_stash(content)?;
+    let (_, body, _) = skrills_validate::frontmatter::split_frontmatter(copy);
+    Some(format!("---\n{yaml}\n---\n{body}\n"))
+}
+
+/// Longest `description` Cursor accepts; it reports a longer one and skips it.
+pub(crate) const MAX_DESCRIPTION_CHARS: usize = 1_024;
+
+/// `description` cut to [`MAX_DESCRIPTION_CHARS`]. Claude agent descriptions
+/// run long with `<example>` blocks, so those go first and the summary before
+/// them is kept; only what still exceeds the limit is cut at a char boundary.
+pub(crate) fn loadable_description(description: &str) -> String {
+    if description.chars().count() <= MAX_DESCRIPTION_CHARS {
+        return description.to_string();
+    }
+    let mut summary = description
+        .split("<example>")
+        .next()
+        .unwrap_or(description)
+        .trim_end();
+    // Agent descriptions carry `\n` as two literal characters.
+    while let Some(rest) = summary.strip_suffix("\\n") {
+        summary = rest.trim_end();
+    }
+    summary.chars().take(MAX_DESCRIPTION_CHARS).collect()
 }
 
 /// Writes `skills` under `dir` as `<folder>/SKILL.md` plus companion modules.
@@ -85,7 +172,7 @@ pub(crate) fn write_shared_skills(dir: &Path, skills: &[Command]) -> Result<Writ
     if skills.is_empty() {
         return Ok(report);
     }
-    std::fs::create_dir_all(dir)?;
+    crate::adapters::utils::create_dir_all(dir)?;
 
     let mut writer = BatchWriter::new(dir);
     for skill in skills {
@@ -102,6 +189,9 @@ pub(crate) fn write_shared_skills(dir: &Path, skills: &[Command]) -> Result<Writ
         let folder = skill_folder_name(skill);
         let (body, warning) = with_folder_name(content, &folder);
         report.warnings.extend(warning);
+        report
+            .action_needed
+            .extend(missing_description_notice(skill, "Codex and Cursor"));
         writer.write(
             &skill.name,
             &folder,
@@ -129,6 +219,9 @@ pub(crate) fn preview_shared_skills(dir: &Path, skills: &[Command]) -> WriteRepo
         };
         let folder = skill_folder_name(skill);
         let (body, _) = with_folder_name(content, &folder);
+        report
+            .action_needed
+            .extend(missing_description_notice(skill, "Codex and Cursor"));
         let skill_dir = dir.join(&folder);
         let same = |path: PathBuf, bytes: &[u8]| std::fs::read(path).is_ok_and(|b| b == bytes);
         let unchanged = same(skill_dir.join("SKILL.md"), body.as_bytes())
@@ -255,8 +348,10 @@ mod tests {
 
         let written = fs::read_to_string(dir.join("plain/SKILL.md")).unwrap();
         assert_eq!(written, "---\nname: plain\n---\n\n# Plain\n");
-        assert_eq!(report.warnings.len(), 1);
-        assert!(report.warnings[0].contains("no `description`"));
+        assert!(report.warnings.is_empty(), "{report:?}");
+        assert_eq!(report.action_needed.len(), 1);
+        assert!(report.action_needed[0].contains("/x/plain/SKILL.md"));
+        assert!(report.action_needed[0].contains("`description`"));
     }
 
     #[test]
@@ -339,5 +434,74 @@ mod tests {
             }
             other => panic!("expected ParseError, got {other:?}"),
         }
+    }
+
+    fn parsed_description(content: &str) -> String {
+        let (yaml, _, _) = skrills_validate::frontmatter::split_frontmatter(content);
+        let fields: serde_norway::Value = serde_norway::from_str(&yaml.unwrap()).unwrap();
+        fields["description"].as_str().unwrap().to_string()
+    }
+
+    /// Claude plugin agents write `description:` unquoted with `Context: x`
+    /// inside, which Claude tolerates and Cursor and Codex reject as YAML.
+    #[test]
+    fn unquoted_description_with_a_colon_is_rewritten_as_valid_yaml() {
+        let src = "---\nname: pr-test-analyzer\ndescription: Use this agent when x. Context: y\nmodel: inherit\n---\nBody\n";
+
+        let (out, _) = with_folder_name(src, "agent-pr-test-analyzer");
+
+        assert_eq!(
+            parsed_description(&out),
+            "Use this agent when x. Context: y"
+        );
+        assert!(out.contains("model: inherit\n---\nBody\n"), "{out}");
+    }
+
+    #[test]
+    fn long_description_is_cut_before_its_examples_and_kept_loadable() {
+        let src = format!(
+            "---\nname: a\ndescription: Use when z. Examples:\\n\\n<example>{}</example>\n---\nBody\n",
+            "x".repeat(2_000)
+        );
+
+        let (out, _) = with_folder_name(&src, "a");
+
+        assert_eq!(parsed_description(&out), "Use when z. Examples:");
+    }
+
+    #[test]
+    fn description_over_the_limit_without_examples_is_capped_at_1024_chars() {
+        let src = format!(
+            "---\nname: a\ndescription: {}\n---\nBody\n",
+            "é".repeat(2_000)
+        );
+
+        let (out, _) = with_folder_name(&src, "a");
+
+        assert_eq!(parsed_description(&out).chars().count(), 1_024);
+    }
+
+    /// A blank line inside a block scalar ended the skip, leaving the rest of
+    /// the old description as stray indented lines.
+    #[test]
+    fn long_block_scalar_description_with_a_paragraph_break_is_replaced_whole() {
+        let src = format!(
+            "---\nname: a\ndescription: |\n  First.\n\n  {}\nmodel: inherit\n---\nBody\n",
+            "y".repeat(1_100)
+        );
+
+        let (out, _) = with_folder_name(&src, "a");
+
+        let (yaml, _, _) = skrills_validate::frontmatter::split_frontmatter(&out);
+        let fields: serde_norway::Value = serde_norway::from_str(&yaml.unwrap()).unwrap();
+        assert_eq!(fields["model"].as_str(), Some("inherit"), "{out}");
+        assert!(parsed_description(&out).chars().count() <= MAX_DESCRIPTION_CHARS);
+    }
+
+    #[test]
+    fn valid_description_within_the_limit_is_left_as_written() {
+        let src = "---\nname: a\ndescription: 'Quoted: fine'\n---\nBody\n";
+
+        assert_eq!(with_folder_name(src, "a").0, src);
     }
 }
