@@ -1,6 +1,6 @@
 [package]
 name = "skrills-discovery"
-version = "0.9.1"
+version = "0.10.0"
 edition = "2021"
 rust-version.workspace = true
 description = "Filesystem discovery and hashing utilities used by the skrills MCP server."
@@ -15,8 +15,8 @@ categories = ["development-tools", "filesystem"]
 path = "src/lib.rs"
 
 [dependencies]
-skrills-validate = { path = "../validate", version = "0.9.1" }
-skrills-state = { path = "../state", version = "0.9.1" }
+skrills-validate = { path = "../validate", version = "0.10.0" }
+skrills-state = { path = "../state", version = "0.10.0" }
 anyhow.workspace = true
 thiserror.workspace = true
 dirs.workspace = true

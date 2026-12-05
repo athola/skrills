@@ -78,7 +78,7 @@ Enter
 Sleep 12s
 
 # List available MCP tools
-Type "# List available MCP tools (22 tools):"
+Type "# List available MCP tools:"
 Enter
 Sleep 500ms
 Type "skrills serve --list-tools | head -14"

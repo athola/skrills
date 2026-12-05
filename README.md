@@ -133,6 +133,10 @@ stale entries are pruned automatically. A sync in the other direction
 reports plugin assets as skipped. See the
 [sync guide](book/src/sync-guide.md) for details.
 
+A tool not listed here can be a sync source or target too: describe its
+layout in one TOML file under `~/.skrills/adapters/`
+([Custom Adapters](book/src/custom-adapters.md)).
+
 ## CI integration
 
 Validate skills on every pull request with the reusable GitHub Action:
@@ -161,6 +165,11 @@ project_roots = ["~/src"]                # project_dir a client may have analyze
 
 See [security docs](docs/security.md) for TLS setup and the
 [FAQ](docs/FAQ.md) for environment variables.
+
+Without network access, set `SKRILLS_OFFLINE=1` or pass `--offline`:
+research and GitHub search serve cached answers, and sync, `validate`
+and `analyze` never need the network
+([Offline Mode](book/src/runtime-tuning.md#offline-mode)).
 
 ## Documentation
 
@@ -192,7 +201,7 @@ See [security docs](docs/security.md) for TLS setup and the
 make fmt precommit   # every check the pre-commit hook runs
 ```
 
-Builds on Rust 1.89 or later; the test suite needs 1.93.1 or later. See the
+Builds on Rust 1.91 or later; the test suite needs 1.93.1 or later. See the
 [development guide](book/src/development.md) and
 [process guidelines](docs/process-guidelines.md). Update docs and tests
 with code. Report bugs with your OS, `skrills --version`, and logs

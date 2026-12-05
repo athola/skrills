@@ -1,6 +1,6 @@
 [package]
 name = "skrills-setup"
-version = "0.9.1"
+version = "0.10.0"
 edition.workspace = true
 rust-version.workspace = true
 description = "Installs, registers and uninstalls skrills for Claude Code, Codex, Copilot and Cursor."
@@ -19,7 +19,7 @@ serde_json.workspace = true
 shellexpand = "3"
 toml.workspace = true
 tracing.workspace = true
-skrills_sync = { path = "../sync", version = "0.9.1" }
+skrills_sync = { path = "../sync", version = "0.10.0" }
 
 [dev-dependencies]
 tempfile.workspace = true

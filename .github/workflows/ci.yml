@@ -30,12 +30,10 @@ jobs:
         with:
           filters: |
             rust:
-              - 'src/**'
               - 'crates/**'
               - 'Cargo.toml'
               - 'Cargo.lock'
               - 'scripts/**'
-              - 'build.rs'
               - '.github/actions/validate-skills/**'
               - '.github/workflows/ci.yml'
             book:

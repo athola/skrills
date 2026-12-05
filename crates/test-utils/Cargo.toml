@@ -1,6 +1,6 @@
 [package]
 name = "skrills-test-utils"
-version = "0.9.1"
+version = "0.10.0"
 edition = "2021"
 rust-version.workspace = true
 license = "Apache-2.0"
@@ -9,7 +9,7 @@ publish = false
 
 [dependencies]
 tempfile = "3"
-skrills-snapshot = { path = "../snapshot", version = "0.9.1" }
+skrills-snapshot = { path = "../snapshot", version = "0.10.0" }
 
 [dev-dependencies]
 serde_json = { workspace = true }

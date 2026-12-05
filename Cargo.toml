@@ -20,8 +20,8 @@ resolver = "2"
 
 [workspace.package]
 edition = "2021"
-# 1.89: std `File::lock` (crates/sync/src/orchestrator/items.rs); runtime deps need 1.88.
-rust-version = "1.89"
+# 1.91: `notify` 9 (watch feature); std `File::lock` (crates/sync/src/orchestrator/items.rs) needs 1.89.
+rust-version = "1.91"
 
 [workspace.dependencies]
 # rmcp >=1.4 closes RUSTSEC-2026-0189 (DNS rebinding in the Streamable HTTP
