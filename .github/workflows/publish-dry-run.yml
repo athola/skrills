@@ -8,6 +8,7 @@ on:
       - "crates/**/Cargo.toml"
       - ".github/workflows/publish-dry-run.yml"
       - ".github/workflows/release.yml"
+      - ".github/workflows/publish-crates.yml"
       - "scripts/publish_crates.sh"
 
 jobs:

@@ -164,66 +164,11 @@ jobs:
         run: gh release edit "$TAG" --repo "$REPO" --draft=false
 
   publish-crates:
-    name: Publish crates.io packages
-    runs-on: ubuntu-latest
     needs:
       - create-release
       - publish-release
     if: needs.create-release.outputs.is-draft == 'true'
-    env:
-      CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-      # Disable HTTP/2 multiplexing and raise retries: cargo's parallel
-      # crates.io downloads intermittently fail with "[16] Error in the
-      # HTTP2 framing layer" on the CDN. HTTP/1.1 plus retries is resilient.
-      CARGO_HTTP_MULTIPLEXING: "false"
-      CARGO_NET_RETRY: "5"
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, resolved 2026-10-02
-        with:
-          toolchain: stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - name: Preflight token and package/build (no upload)
-        run: |
-          set -euo pipefail
-          if [ -z "${CARGO_REGISTRY_TOKEN:-}" ]; then
-            echo "CARGO_REGISTRY_TOKEN is not set; cannot publish." >&2
-            exit 1
-          fi
-          scripts/verify_publish_order.sh
-
-          pkg() {
-            crate="$1"
-            echo "::group::package $crate"
-            cargo package -p "$crate"
-            echo "::endgroup::"
-          }
-
-          # Package only crates with no in-workspace dependency: `cargo package`
-          # resolves dependencies from crates.io, where the new workspace
-          # version is not published yet. The old hardcoded list went stale
-          # when skrills-discovery gained skrills-state/skrills-validate in
-          # 0.9.0, so this step failed before any upload. Same filter as
-          # publish-dry-run.yml. Dependents are built below instead.
-          leaf_crates="$(cargo metadata --no-deps --format-version 1 \
-            | jq -r '.packages[]
-                | select(.publish == null)
-                | select([.dependencies[] | select(.kind != "dev") | select(.path != null)] | length == 0)
-                | .name')"
-          if [ -z "${leaf_crates}" ]; then
-            echo "ERROR: no leaf crates found; the jq filter is broken" >&2
-            exit 1
-          fi
-          for crate in ${leaf_crates}; do
-            pkg "$crate"
-          done
-
-          echo "::group::check skrills-server"
-          cargo check -p skrills-server
-          echo "::endgroup::"
-
-          echo "::group::check skrills (cli)"
-          cargo check -p skrills
-          echo "::endgroup::"
-      - name: Publish crates in dependency order
-        run: scripts/publish_crates.sh
+    uses: ./.github/workflows/publish-crates.yml
+    with:
+      tag: ${{ github.ref_name }}
+    secrets: inherit
