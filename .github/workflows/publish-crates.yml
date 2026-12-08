@@ -1,0 +1,73 @@
+name: Publish crates.io packages
+
+# Called by release.yml after a tag's GitHub release is published. Also
+# dispatchable by hand to publish an existing tag whose crates.io step
+# failed: the tag's own workflow file is what failed, so re-running that
+# run cannot fix it.
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: Tag to publish (v-prefixed)
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to publish (v-prefixed, e.g. v0.9.1)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+# One publish at a time: `cargo publish -p` verifies each crate against
+# its siblings on the registry, so two tags interleaving can resolve a
+# dependent against the other tag's versions.
+concurrency:
+  group: publish-crates
+  cancel-in-progress: false
+
+jobs:
+  publish-crates:
+    name: Publish crates.io packages
+    runs-on: ubuntu-latest
+    env:
+      CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+      TAG: ${{ inputs.tag }}
+      # Disable HTTP/2 multiplexing and raise retries: cargo's parallel
+      # crates.io downloads intermittently fail with "[16] Error in the
+      # HTTP2 framing layer" on the CDN. HTTP/1.1 plus retries is resilient.
+      CARGO_HTTP_MULTIPLEXING: "false"
+      CARGO_NET_RETRY: "5"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master, resolved 2026-10-02
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Preflight token, version and packaging (no upload)
+        run: |
+          set -euo pipefail
+          if [ -z "${CARGO_REGISTRY_TOKEN:-}" ]; then
+            echo "CARGO_REGISTRY_TOKEN is not set; cannot publish." >&2
+            exit 1
+          fi
+
+          version="$(cargo metadata --no-deps --format-version 1 \
+            | jq -r 'first(.packages[] | select(.name == "skrills") | .version)')"
+          if [ "v${version}" != "${TAG}" ]; then
+            echo "Tag ${TAG} checks out skrills ${version}; refusing to publish." >&2
+            exit 1
+          fi
+
+          scripts/verify_publish_order.sh
+
+          # Packages and build-verifies every publishable crate. Cargo
+          # resolves unpublished workspace siblings from the packages it
+          # just built, so no crate needs to be on crates.io yet.
+          cargo package --workspace
+      - name: Publish crates in dependency order
+        run: scripts/publish_crates.sh
