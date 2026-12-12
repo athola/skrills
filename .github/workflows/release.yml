@@ -199,9 +199,24 @@ jobs:
             echo "::endgroup::"
           }
 
-          # Package leaf crates; build dependents to avoid registry lookup before deps are published.
-          pkg skrills-state
-          pkg skrills-discovery
+          # Package only crates with no in-workspace dependency: `cargo package`
+          # resolves dependencies from crates.io, where the new workspace
+          # version is not published yet. The old hardcoded list went stale
+          # when skrills-discovery gained skrills-state/skrills-validate in
+          # 0.9.0, so this step failed before any upload. Same filter as
+          # publish-dry-run.yml. Dependents are built below instead.
+          leaf_crates="$(cargo metadata --no-deps --format-version 1 \
+            | jq -r '.packages[]
+                | select(.publish == null)
+                | select([.dependencies[] | select(.kind != "dev") | select(.path != null)] | length == 0)
+                | .name')"
+          if [ -z "${leaf_crates}" ]; then
+            echo "ERROR: no leaf crates found; the jq filter is broken" >&2
+            exit 1
+          fi
+          for crate in ${leaf_crates}; do
+            pkg "$crate"
+          done
 
           echo "::group::check skrills-server"
           cargo check -p skrills-server
