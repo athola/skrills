@@ -35,7 +35,7 @@ GitHub Actions are configured to build and upload release assets when `v*` tags 
 
 If a tag's crates.io step failed, re-running that run uses the tag's own broken workflow. Start `publish-crates.yml` by hand instead (Actions, "Publish crates.io packages", Run workflow) with the tag, for example `v0.9.1`. It checks out the tag and runs that tag's publish script.
 
-Publish one tag at a time, oldest first, and wait for each run to finish. The workflow's concurrency group holds only one pending run, so a third run started while one is pending cancels the pending one. The v0.9.0 publish script detects published versions with `cargo search`, which only shows the newest version. Finish v0.9.0 before publishing v0.9.1, or a v0.9.0 retry fails on "already exists".
+Publish tags oldest first. Runs wait for each other in start order (the workflow's concurrency group uses `queue: max`). The v0.9.0 publish script detects published versions with `cargo search`, which only shows the newest version. Start v0.9.1 only after v0.9.0 succeeded. If v0.9.0 fails and v0.9.1 publishes first, a v0.9.0 retry fails on "already exists".
 
 ## Documentation
 

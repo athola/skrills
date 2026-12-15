@@ -26,12 +26,13 @@ permissions:
 
 # One publish at a time: `cargo publish -p` verifies each crate against
 # its siblings on the registry, so two tags interleaving can resolve a
-# dependent against the other tag's versions. The group does not queue:
-# it holds one running and one pending run, and a newer run cancels the
-# pending one. Start a backfill only after the previous run finished.
+# dependent against the other tag's versions. `queue: max` makes later
+# runs wait in start order; by default a newer run cancels the pending
+# one, which would drop the middle tag of a back-to-back backfill.
 concurrency:
   group: publish-crates
   cancel-in-progress: false
+  queue: max
 
 jobs:
   publish-crates:

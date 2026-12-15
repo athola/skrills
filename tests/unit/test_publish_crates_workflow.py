@@ -101,3 +101,20 @@ def test_publish_uses_the_same_toolchain_pin_as_release():
     assert set(pin_re.findall(PUBLISH.read_text())) == set(
         pin_re.findall(RELEASE.read_text())
     )
+
+
+def test_publish_runs_queue_instead_of_replacing_each_other():
+    # Without `queue: max` a group holds one pending run, and a newer run
+    # cancels it: back-to-back backfill dispatches would drop the middle tag.
+    block = re.search(r"^concurrency:\n((?:  .*\n)+)", PUBLISH.read_text(), re.MULTILINE)
+    assert block, "no workflow-level concurrency block"
+    assert re.search(r"^  queue: max$", block.group(1), re.MULTILINE)
+    assert re.search(r"^  cancel-in-progress: false$", block.group(1), re.MULTILINE)
+
+
+def test_script_tests_run_when_publish_workflows_change():
+    ci = (WORKFLOWS / "ci.yml").read_text()
+    scripts_filter = re.search(r"^ {12}scripts:\n((?: {14}- .*\n)+)", ci, re.MULTILINE)
+    assert scripts_filter, "scripts paths filter not found in ci.yml"
+    for workflow in (PUBLISH, DRY_RUN, RELEASE):
+        assert f"'.github/workflows/{workflow.name}'" in scripts_filter.group(1)
