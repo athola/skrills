@@ -171,4 +171,5 @@ jobs:
     uses: ./.github/workflows/publish-crates.yml
     with:
       tag: ${{ github.ref_name }}
-    secrets: inherit
+    secrets:
+      CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
