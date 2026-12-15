@@ -26,9 +26,16 @@ The provided `curl` (for macOS/Linux) and `PowerShell` (for Windows) installatio
 GitHub Actions are configured to build and upload release assets when `v*` tags are pushed. At the same time, the `mdBook` documentation is automatically deployed to GitHub Pages in the CI pipeline.
 
 ### crates.io Publishing
-- Crates are published to `crates.io` in a defined dependency order: `skrills-state`, `skrills-discovery`, `skrills-server`, and `skrills`.
-- Releases require the `CARGO_REGISTRY_TOKEN` to be configured in repository secrets. The release workflow validates this token and runs `cargo publish --dry-run` for all crates before actual publication.
-- Pull requests that modify Cargo or workflow files automatically trigger a dry-run publish job. This helps catch potential publishing failures early.
+- `publish-crates.yml` publishes the crates. `release.yml` calls it after a tag's GitHub release is published.
+- `scripts/publish_crates.sh` publishes every crate in dependency order and skips versions crates.io already has. `scripts/verify_publish_order.sh` checks that order against the workspace manifests.
+- Before uploading, the workflow checks that `CARGO_REGISTRY_TOKEN` is set and that the tag matches the `skrills` crate version. It then runs `cargo package --workspace`, which builds every publishable crate against its unpublished siblings.
+- Pull requests that change Cargo manifests, the publish scripts or these workflows run the same packaging check in `publish-dry-run.yml`.
+
+#### Publishing an existing tag
+
+If a tag's crates.io step failed, re-running that run uses the tag's own broken workflow. Start `publish-crates.yml` by hand instead (Actions, "Publish crates.io packages", Run workflow) with the tag, for example `v0.9.1`. It checks out the tag and runs that tag's publish script.
+
+Publish tags oldest first. Runs wait for each other in start order (the workflow's concurrency group uses `queue: max`). The v0.9.0 publish script detects published versions with `cargo search`, which only shows the newest version. Start v0.9.1 only after v0.9.0 succeeded. If v0.9.0 fails and v0.9.1 publishes first, a v0.9.0 retry fails on "already exists".
 
 ## Documentation
 

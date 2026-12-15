@@ -41,6 +41,7 @@ jobs:
               - '.github/workflows/ci.yml'
             # The hygiene lints read crate sources and markdown, and the pytest
             # suite covers the scripts under scripts/, so all three trigger it.
+            # It also checks the publish workflows (test_publish_crates_workflow).
             scripts:
               - 'scripts/**'
               - 'githooks/**'
@@ -49,6 +50,9 @@ jobs:
               - 'crates/**'
               - '**/*.md'
               - '.github/workflows/ci.yml'
+              - '.github/workflows/publish-crates.yml'
+              - '.github/workflows/publish-dry-run.yml'
+              - '.github/workflows/release.yml'
 
   lint-and-test:
     needs: changes
