@@ -23,6 +23,9 @@ TEST_THREADS_FLAG = $(if $(TEST_THREADS),--test-threads=$(TEST_THREADS))
 # Point the suite's syncs at a kill-switch marker of their own, so a running
 # `skrills cold-window` with its switch engaged does not fail every test.
 TEST_ENV = SKRILLS_KILL_SWITCH_FILE=$(abspath $(TARGET_DIR))/test-kill-switch.pid
+# Git sets these when it runs a hook from a linked worktree. Passed on to the
+# tests, they point git at this repository instead of a test's temporary one.
+unexport GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE GIT_PREFIX GIT_COMMON_DIR
 CARGO_CMD = CARGO_HOME=$(CARGO_HOME) $(CARGO)
 DEMO_RUN = HOME=$(HOME_DIR) CARGO_HOME=$(CARGO_HOME) $(BIN_PATH)
 
