@@ -1,5 +1,9 @@
 # Changelog Highlights
 
+## Unreleased
+
+- **Skill usage in the dashboard**: `serve --http` imports skill loads from Claude Code and Codex transcripts and shows loads and sessions per skill and CLI. The page is redesigned, fits a phone, and suggests skills to clean up. See [CLI Reference](cli.md).
+
 ## 0.10.0 (2026-12-04)
 
 - **Rollback**: `sync-all`, `mirror`, `sync-agents`, `prune --apply` and the MCP sync tools snapshot what they overwrite or delete, and `skrills sync-rollback` restores the latest snapshot (`--list` shows them).

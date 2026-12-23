@@ -29,6 +29,7 @@
 #![deny(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod cleanup;
 mod error;
 
 /// Structured error type for discovery operations (T2.7).

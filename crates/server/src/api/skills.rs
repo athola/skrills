@@ -146,6 +146,8 @@ pub struct PaginatedResponse<T> {
 pub struct SkillResponse {
     /// Skill name (directory name).
     pub name: String,
+    /// Name its loads are recorded under, such as `plugin:skill`.
+    pub usage_name: String,
     /// Absolute path to the skill file.
     pub path: String,
     /// Source identifier (e.g., "Claude", "Codex", "Copilot").
@@ -159,6 +161,7 @@ pub struct SkillResponse {
 impl From<SkillMeta> for SkillResponse {
     fn from(meta: SkillMeta) -> Self {
         Self {
+            usage_name: skrills_intelligence::skill_identity(&meta.path.to_string_lossy()),
             name: meta.name,
             path: super::strip_home_prefix(&meta.path),
             source: meta.source.to_string(),
@@ -223,7 +226,7 @@ async fn list_skills(
 /// A rescan walks the skill directories, so it runs on the blocking pool
 /// rather than stalling an async worker; the write lock is taken there too,
 /// which keeps concurrent misses from scanning twice.
-async fn load_skills(state: &Arc<ApiState>) -> Result<Vec<SkillMeta>, StatusCode> {
+pub(crate) async fn load_skills(state: &Arc<ApiState>) -> Result<Vec<SkillMeta>, StatusCode> {
     if let Some(cached) = state.cache.read().get_cached() {
         return Ok(cached);
     }

@@ -1,8 +1,11 @@
 use anyhow::{anyhow, bail, Context, Result};
 use serde::Serialize;
-use skrills_discovery::{discover_skills, SkillMeta, SkillSource};
-use skrills_intelligence::{load_or_build_analytics, UsageAnalytics};
-use std::collections::HashMap;
+use skrills_discovery::cleanup::{dir_refusal, removal_refusal, LastUse, LastUses};
+use skrills_discovery::{discover_skills, SkillMeta};
+use skrills_intelligence::{
+    load_or_build_analytics, Harness, LoadScanner, SkillLoad, UsageAnalytics,
+};
+use std::collections::BTreeMap;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 
@@ -47,6 +50,8 @@ struct SuggestReport<'a> {
     /// RFC 3339 time of the oldest mined event, so a reader can judge whether
     /// "never used" covers the whole threshold window.
     history_start: Option<String>,
+    /// The same per CLI: one CLI's old logs say nothing about another's use.
+    history_starts: BTreeMap<&'static str, String>,
     candidates: &'a [Candidate],
     skipped: &'a [Skipped],
 }
@@ -71,15 +76,14 @@ pub(crate) fn handle_prune_command(
 
     let roots = crate::commands::skill_roots_for(&skill_dirs)?;
     let skills = discover_skills(&roots, None)?;
-    let analytics = load_usage()?;
+    let (analytics, starts) = load_usage()?;
     let now = now_secs();
     let plan = plan(&skills, &analytics, now, older_than_days);
-    let history_start = history_start(&analytics);
 
     if !apply {
-        return print_suggestions(&plan, history_start, now, older_than_days, format);
+        return print_suggestions(&plan, &starts, now, older_than_days, format);
     }
-    let caveat = short_history_caveat(history_start, now, older_than_days);
+    let caveat = short_history_caveat(&starts, now, older_than_days);
     if let Some(caveat) = &caveat {
         if !plan.candidates.is_empty() && !ignore_short_history {
             bail!(
@@ -96,25 +100,28 @@ pub(crate) fn handle_prune_command(
     apply_plan(&plan, yes, caveat.as_deref(), &snapshot_root)
 }
 
-/// The oldest mined event, when one has a known time.
-fn history_start(analytics: &UsageAnalytics) -> Option<u64> {
-    analytics
-        .time_range
-        .as_ref()
-        .map(|range| range.start)
-        .filter(|&start| start > 0)
-}
+/// Unix time each CLI's recorded history starts, by the CLI's display name.
+type HistoryStarts = BTreeMap<&'static str, u64>;
 
-/// The warning that mined history starts after the cutoff, or `None` when it
-/// covers the whole window (or its start is unknown).
-fn short_history_caveat(history_start: Option<u64>, now: u64, days: u32) -> Option<String> {
+/// The warning that a CLI's history starts after the cutoff, or `None` when
+/// every CLI's covers the whole window (or its start is unknown).
+fn short_history_caveat(starts: &HistoryStarts, now: u64, days: u32) -> Option<String> {
     let cutoff = now.saturating_sub(u64::from(days) * SECONDS_PER_DAY);
-    let start = history_start.filter(|&start| start > cutoff)?;
-    Some(format!(
-        "Mined session history only starts {}, which is less than {days} days ago; \
-         \"never used\" may just mean the skill predates it.",
-        rfc3339(start).map_or_else(|| start.to_string(), |t| t[..10].to_string())
-    ))
+    let short: Vec<String> = starts
+        .iter()
+        .filter(|(_, &start)| start > cutoff)
+        .map(|(cli, &start)| {
+            let date = rfc3339(start).map_or_else(|| start.to_string(), |t| t[..10].to_string());
+            format!("{cli} history only starts {date}")
+        })
+        .collect();
+    (!short.is_empty()).then(|| {
+        format!(
+            "{}, which is less than {days} days ago; \"never used\" may just mean the use \
+             predates it.",
+            short.join(" and ")
+        )
+    })
 }
 
 fn is_interactive() -> bool {
@@ -125,16 +132,60 @@ fn is_interactive() -> bool {
 /// unused, so this fails rather than return an empty analysis.
 ///
 /// The cache is not written: `--suggest` must leave the machine unchanged.
-fn load_usage() -> Result<UsageAnalytics> {
-    let analytics = load_or_build_analytics(false, false)
+fn load_usage() -> Result<(UsageAnalytics, HistoryStarts)> {
+    let mut analytics = load_or_build_analytics(false, false)
         .context("Failed to read session history for skill usage")?;
+    let mut starts = HistoryStarts::new();
+    if let Some(home) = dirs::home_dir() {
+        LoadScanner::default().scan(&home, |loads| {
+            add_loads(&mut analytics, &mut starts, loads);
+            Ok(())
+        })?;
+    }
     if analytics.recency.is_empty() {
         bail!(
             "no skill usage found in session history (~/.claude/projects, ~/.codex/sessions); \
              without it every skill would look stale, so nothing is suggested"
         );
     }
-    Ok(analytics)
+    // The analytics do not say which CLI a use came from, so their range only
+    // helps when no load does.
+    if starts.is_empty() {
+        let start = analytics.time_range.as_ref().map(|range| range.start);
+        starts.extend(start.filter(|&at| at > 0).map(|at| ("Session", at)));
+    }
+    Ok((analytics, starts))
+}
+
+/// Adds uses the analytics miss, such as slash commands and `SKILL.md` files
+/// Codex read through a shell, so a skill used only that way is not stale.
+fn add_loads(analytics: &mut UsageAnalytics, starts: &mut HistoryStarts, loads: &[SkillLoad]) {
+    for load in loads {
+        let name = load.skill.rsplit(':').next().unwrap_or(&load.skill);
+        let time = load.loaded_at.unwrap_or(0);
+        analytics
+            .recency
+            .entry(name.to_string())
+            // 0 is an unknown time, which outranks any known one: see `plan`.
+            .and_modify(|last| {
+                *last = if *last == 0 || time == 0 {
+                    0
+                } else {
+                    time.max(*last)
+                }
+            })
+            .or_insert(time);
+        let cli = match load.harness {
+            Harness::Claude => "Claude Code",
+            Harness::Codex => "Codex",
+        };
+        if let Some(at) = load.loaded_at {
+            starts
+                .entry(cli)
+                .and_modify(|start| *start = at.min(*start))
+                .or_insert(at);
+        }
+    }
 }
 
 /// Splits the discovered skills into prune candidates and skills that are
@@ -153,27 +204,17 @@ fn plan(
     now: u64,
     older_than_days: u32,
 ) -> PrunePlan {
-    let last_use: HashMap<String, u64> = analytics
-        .recency
-        .iter()
-        .map(|(key, &time)| (key.to_ascii_lowercase(), time))
-        .collect();
+    let mut last_uses = LastUses::default();
+    for (name, &time) in &analytics.recency {
+        last_uses.record(name, Some(time).filter(|&time| time > 0));
+    }
     let cutoff = now.saturating_sub(u64::from(older_than_days) * SECONDS_PER_DAY);
     let all_dirs: Vec<&Path> = skills.iter().filter_map(|s| s.path.parent()).collect();
 
     let mut plan = PrunePlan::default();
     for skill in skills {
-        let uses: Vec<u64> = [Some(skill_dir_name(skill)), skill.frontmatter_name.clone()]
-            .into_iter()
-            .flatten()
-            .filter_map(|name| last_use.get(&name.to_ascii_lowercase()).copied())
-            .collect();
-        let latest = uses.iter().copied().max();
-        let stale = match latest {
-            None => true,
-            Some(time) => !uses.contains(&0) && time < cutoff,
-        };
-        if !stale {
+        let last_use = last_uses.of(skill);
+        if !last_use.is_stale(cutoff) {
             continue;
         }
         let path = skill
@@ -181,13 +222,16 @@ fn plan(
             .parent()
             .map_or_else(|| skill.path.clone(), Path::to_path_buf);
         let name = skill_dir_name(skill);
-        match refusal(skill, &all_dirs) {
+        match removal_refusal(skill, &all_dirs) {
             Some(reason) => plan.skipped.push(Skipped { name, path, reason }),
             None => plan.candidates.push(Candidate {
                 name,
                 path,
                 root: skill.root.clone(),
-                last_used: latest.and_then(rfc3339),
+                last_used: match last_use {
+                    LastUse::At(time) => rfc3339(time),
+                    LastUse::Never | LastUse::Undated => None,
+                },
             }),
         }
     }
@@ -196,92 +240,9 @@ fn plan(
     plan
 }
 
-const PLUGIN_REASON: &str = "managed by a plugin; the next plugin update would restore it";
-const MIRROR_REASON: &str = "a sync mirror; the next sync would recreate it";
-
-/// The refusal for a path inside a plugin cache, a plugin marketplace or a
-/// skills mirror, judged by its components.
-fn managed_path_refusal(path: &Path) -> Option<&'static str> {
-    let names: Vec<&str> = path
-        .components()
-        .filter_map(|c| c.as_os_str().to_str())
-        .collect();
-    let is = |name: &str, wanted: &str| name.eq_ignore_ascii_case(wanted);
-    if names
-        .windows(2)
-        .any(|w| is(w[0], "plugins") && (is(w[1], "cache") || is(w[1], "marketplaces")))
-    {
-        return Some(PLUGIN_REASON);
-    }
-    names
-        .iter()
-        .any(|name| is(name, "skills-mirror"))
-        .then_some(MIRROR_REASON)
-}
-
-/// Why `skill`'s directory must not be deleted, or `None` when it may be.
-///
-/// Plugin and mirror skills are recognized by the root's label and by the
-/// skill's own path, as given and resolved: `--skill-dir ~/.claude/plugins`
-/// labels its root as a plain Claude root, and `--skill-dir .` or a symlinked
-/// root hides the path, yet the plugin cache sits below them.
-fn refusal(skill: &SkillMeta, all_dirs: &[&Path]) -> Option<&'static str> {
-    if matches!(skill.source, SkillSource::Cache | SkillSource::Marketplace) {
-        return Some(PLUGIN_REASON);
-    }
-    if matches!(skill.source, SkillSource::Mirror) {
-        return Some(MIRROR_REASON);
-    }
-    if let Some(reason) = managed_path_refusal(&skill.path) {
-        return Some(reason);
-    }
-    let dir = skill.path.parent()?;
-    if let Some(reason) = dir
-        .canonicalize()
-        .ok()
-        .and_then(|real| managed_path_refusal(&real))
-    {
-        return Some(reason);
-    }
-    if skill.path.file_name().is_none_or(|f| f != "SKILL.md") {
-        return Some("not a SKILL.md in its own directory under a skill root");
-    }
-    if let Some(reason) = dir_refusal(dir, &skill.root) {
-        return Some(reason);
-    }
-    if all_dirs
-        .iter()
-        .any(|other| *other != dir && other.starts_with(dir))
-    {
-        return Some("contains another skill, which deleting it would also remove");
-    }
-    None
-}
-
-/// Why the directory `dir` must not be removed as a skill under `root`.
-///
-/// Run again just before each deletion, so a directory swapped for a symlink
-/// between the report and the delete is still refused.
-fn dir_refusal(dir: &Path, root: &Path) -> Option<&'static str> {
-    if dir == root {
-        return Some("not a SKILL.md in its own directory under a skill root");
-    }
-    let Ok(meta) = std::fs::symlink_metadata(dir) else {
-        return Some("directory cannot be inspected");
-    };
-    if meta.file_type().is_symlink() {
-        return Some("symlinked directory; the link target is not skrills' to delete");
-    }
-    let inside_root = match (dir.canonicalize(), root.canonicalize()) {
-        (Ok(real_dir), Ok(real_root)) => real_dir.starts_with(real_root),
-        _ => false,
-    };
-    (!inside_root).then_some("resolves outside its skill root through a symlink")
-}
-
 fn print_suggestions(
     plan: &PrunePlan,
-    history_start: Option<u64>,
+    starts: &HistoryStarts,
     now: u64,
     older_than_days: u32,
     format: OutputFormat,
@@ -289,18 +250,22 @@ fn print_suggestions(
     if format.is_json() {
         let report = SuggestReport {
             older_than_days,
-            history_start: history_start.and_then(rfc3339),
+            history_start: starts.values().min().copied().and_then(rfc3339),
+            history_starts: starts
+                .iter()
+                .filter_map(|(&cli, &start)| Some((cli, rfc3339(start)?)))
+                .collect(),
             candidates: &plan.candidates,
             skipped: &plan.skipped,
         };
         println!("{}", serde_json::to_string_pretty(&report)?);
         return Ok(());
     }
-    print!("{}", render_text(plan, history_start, now, older_than_days));
+    print!("{}", render_text(plan, starts, now, older_than_days));
     Ok(())
 }
 
-fn render_text(plan: &PrunePlan, history_start: Option<u64>, now: u64, days: u32) -> String {
+fn render_text(plan: &PrunePlan, starts: &HistoryStarts, now: u64, days: u32) -> String {
     let mut text = String::new();
     if plan.candidates.is_empty() {
         text.push_str(&format!("No skills unused for more than {days} days.\n"));
@@ -322,7 +287,7 @@ fn render_text(plan: &PrunePlan, history_start: Option<u64>, now: u64, days: u32
             ));
         }
     }
-    if let Some(caveat) = short_history_caveat(history_start, now, days) {
+    if let Some(caveat) = short_history_caveat(starts, now, days) {
         text.push_str(&format!("\nNote: {caveat}\n"));
     }
     text
@@ -422,6 +387,8 @@ fn snapshot_names(root: &Path) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use skrills_discovery::cleanup::PLUGIN_REASON;
+    use skrills_discovery::SkillSource;
 
     /// 2027-01-15 UTC.
     const NOW: u64 = 1_800_000_000;
@@ -497,6 +464,36 @@ mod tests {
             .unwrap()
             .starts_with("2023-11-14"));
         assert!(render_candidates(&plan.candidates).contains("last used 2023-11-14"));
+    }
+
+    #[test]
+    fn a_load_the_analytics_missed_keeps_the_skill() {
+        let root = tempfile::tempdir().unwrap();
+        let skills = [skill_in(root.path(), "slash", SkillSource::Extra(0), None)];
+        let mut analytics = used(&[("slash", 1_700_000_000)]);
+        assert_eq!(names(&plan(&skills, &analytics, NOW, 90)), ["slash"]);
+
+        let load = |loaded_at| SkillLoad {
+            event_key: "k".into(),
+            harness: Harness::Claude,
+            session_id: "s".into(),
+            skill: "plugin:slash".into(),
+            loaded_at,
+        };
+        add_loads(
+            &mut analytics,
+            &mut HistoryStarts::new(),
+            &[load(Some(NOW))],
+        );
+        assert!(plan(&skills, &analytics, NOW, 90).candidates.is_empty());
+
+        let mut undated = used(&[("slash", 1_700_000_000)]);
+        add_loads(
+            &mut undated,
+            &mut HistoryStarts::new(),
+            &[load(None), load(Some(1))],
+        );
+        assert!(plan(&skills, &undated, NOW, 90).candidates.is_empty());
     }
 
     #[test]
@@ -656,7 +653,7 @@ mod tests {
         assert_eq!(plan.skipped.len(), 3);
         assert!(plan.skipped.iter().any(|s| s.reason.contains("plugin")));
         assert!(plan.skipped.iter().any(|s| s.reason.contains("mirror")));
-        assert!(render_text(&plan, None, NOW, 90).contains("Stale but protected"));
+        assert!(render_text(&plan, &HistoryStarts::new(), NOW, 90).contains("Stale but protected"));
     }
 
     #[test]
@@ -762,10 +759,17 @@ mod tests {
     fn history_shorter_than_the_threshold_adds_a_caveat() {
         let plan = PrunePlan::default();
 
-        let short = render_text(&plan, Some(NOW - 10 * SECONDS_PER_DAY), NOW, 90);
-        let long = render_text(&plan, Some(NOW - 400 * SECONDS_PER_DAY), NOW, 90);
+        let starts = |days| {
+            HistoryStarts::from([
+                ("Claude Code", NOW - days * SECONDS_PER_DAY),
+                ("Codex", NOW - 400 * SECONDS_PER_DAY),
+            ])
+        };
+        let short = render_text(&plan, &starts(10), NOW, 90);
+        let long = render_text(&plan, &starts(400), NOW, 90);
 
-        assert!(short.contains("only starts"), "{short}");
+        assert!(short.contains("Claude Code history only starts"), "{short}");
+        assert!(!short.contains("Codex"), "{short}");
         assert!(!long.contains("only starts"), "{long}");
         assert!(long.contains("No skills unused for more than 90 days"));
     }

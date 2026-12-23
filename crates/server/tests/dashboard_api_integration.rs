@@ -96,8 +96,8 @@ async fn dashboard_returns_html() {
         "Should contain activity list element"
     );
     assert!(
-        body.contains("metrics-content"),
-        "Should contain metrics content element"
+        body.contains("loads-content"),
+        "Should contain skill loads element"
     );
 }
 
@@ -154,7 +154,7 @@ async fn dashboard_html_has_panel_structure() {
         body.contains("activity-panel"),
         "Should have activity panel"
     );
-    assert!(body.contains("metrics-panel"), "Should have metrics panel");
+    assert!(body.contains("loads-panel"), "Should have loads panel");
     assert!(body.contains("<header>"), "Should have header");
     assert!(body.contains("<footer>"), "Should have footer");
 }
@@ -441,10 +441,7 @@ async fn static_css_is_served() {
     assert_eq!(content_type, "text/css", "Content-Type should be text/css");
 
     let body = body_string(response.into_body()).await;
-    assert!(
-        body.contains("--bg-deep"),
-        "CSS should contain CSS variables"
-    );
+    assert!(body.contains("--ink"), "CSS should contain CSS variables");
     assert!(body.contains(".skill-item"), "CSS should style skill items");
     assert!(body.contains(".panel"), "CSS should style panels");
 }
@@ -1026,8 +1023,8 @@ async fn dashboard_html_includes_mcp_panel() {
         "Dashboard HTML should contain MCP servers list element"
     );
     assert!(
-        body.contains("MCP Servers"),
-        "Dashboard HTML should contain MCP Servers heading"
+        body.contains("MCP servers"),
+        "Dashboard HTML should contain MCP servers heading"
     );
     assert!(
         body.contains("mcp-count"),

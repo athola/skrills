@@ -81,7 +81,7 @@ fn seed_sessions(home: &Path, uses: &[(&str, u64)]) {
         .iter()
         .map(|(skill, age_days)| {
             format!(
-                r#"{{"timestamp":"{}","message":{{"role":"assistant","content":[{{"type":"tool_use","name":"Skill","input":{{"skill":"{skill}"}}}}]}}}}"#,
+                r#"{{"type":"assistant","timestamp":"{}","message":{{"role":"assistant","content":[{{"type":"tool_use","name":"Skill","input":{{"skill":"{skill}"}}}}]}}}}"#,
                 rfc3339(now() - age_days * DAY)
             )
         })
@@ -352,6 +352,34 @@ fn apply_refuses_when_session_history_is_shorter_than_the_cutoff() {
     assert!(err.contains("--ignore-short-history"), "{err}");
     assert!(unused.join("SKILL.md").exists());
     assert!(snapshot_names(home.path()).is_empty());
+}
+
+/// Old Codex logs say nothing about what Claude Code used before its own
+/// history starts, so they must not vouch for it.
+#[test]
+fn apply_refuses_when_one_clis_history_is_short_and_anothers_is_long() {
+    let home = tempfile::tempdir().unwrap();
+    let unused = seed_skill(home.path(), "unused");
+    seed_sessions(home.path(), &[("recent", 5)]);
+    let codex = home.path().join(".codex/sessions/2020/01/01");
+    fs::create_dir_all(&codex).unwrap();
+    fs::write(
+        codex.join("old.jsonl"),
+        format!(
+            r#"{{"type":"response_item","timestamp":"{}","payload":{{"type":"function_call","name":"exec_command","call_id":"c","arguments":"{{\"cmd\":\"cat ~/.codex/skills/other/SKILL.md\"}}"}}}}"#,
+            rfc3339(now() - 400 * DAY)
+        ),
+    )
+    .unwrap();
+
+    let output = prune(home.path(), &["--apply", "--yes"]);
+
+    assert!(!output.status.success(), "{}", stdout(&output));
+    let err = stderr(&output);
+    assert!(err.contains("Claude Code"), "{err}");
+    assert!(err.contains(&date(now() - 5 * DAY)), "{err}");
+    assert!(!err.contains("Codex"), "{err}");
+    assert!(unused.exists());
 }
 
 #[test]

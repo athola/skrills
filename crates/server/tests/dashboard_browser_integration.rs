@@ -232,7 +232,7 @@ async fn browser_loads_dashboard_page() {
         .unwrap()
         .into_value()
         .unwrap_or_default();
-    assert_eq!(header_text, "Skrills Dashboard");
+    assert_eq!(header_text, "Skrills");
 
     server_handle.abort();
     browser_handle.abort();
@@ -240,7 +240,7 @@ async fn browser_loads_dashboard_page() {
 
 #[tokio::test]
 #[serial]
-async fn browser_renders_three_panels() {
+async fn browser_renders_panels() {
     skip_without_chrome!();
     let tmp = tempfile::TempDir::new().unwrap();
     create_test_skills(tmp.path());
@@ -269,13 +269,13 @@ async fn browser_renders_three_panels() {
         .unwrap();
     assert!(activity_panel, "Activity panel should exist");
 
-    let metrics_panel: bool = page
-        .evaluate("document.querySelector('.metrics-panel') !== null")
+    let loads_panel: bool = page
+        .evaluate("document.querySelector('.loads-panel') !== null")
         .await
         .unwrap()
         .into_value()
         .unwrap();
-    assert!(metrics_panel, "Metrics panel should exist");
+    assert!(loads_panel, "Loads panel should exist");
 
     server_handle.abort();
     browser_handle.abort();
@@ -406,40 +406,39 @@ async fn browser_click_skill_shows_details() {
         .await
         .expect("at least one skill item should appear before clicking");
 
-    // Click the first skill item
-    page.evaluate("document.querySelector('.skill-item')?.click()")
+    // Open the second skill, then the first: details follow the last one opened.
+    for index in [1, 0] {
+        page.evaluate(format!(
+            "document.querySelectorAll('.skill-item button')[{index}].click()"
+        ))
         .await
         .unwrap();
-
-    // Wait for the metrics panel to update after the click
-    wait_for_condition(
-        &page,
-        "!(document.getElementById('metrics-content')?.textContent || '').includes('Select a skill')",
-        "metrics panel to show skill details after click",
-        Duration::from_secs(5),
-    )
-    .await
-    .expect("metrics panel should update after clicking a skill");
-
-    // Check that metrics panel now shows skill details
-    let metrics_content: String = page
-        .evaluate("document.getElementById('metrics-content')?.textContent || ''")
+    }
+    let open: Vec<String> = page
+        .evaluate(
+            "Array.from(document.querySelectorAll('.skill-details')).map(d => d.parentElement.textContent)",
+        )
         .await
         .unwrap()
         .into_value()
-        .unwrap_or_default();
-
+        .unwrap();
+    assert_eq!(open.len(), 1, "one skill is open at a time: {open:?}");
     assert!(
-        !metrics_content.contains("Select a skill to view details"),
-        "Metrics panel should no longer show placeholder after clicking a skill"
+        open[0].contains("A test skill called alpha-skill") && open[0].contains("Path"),
+        "details should open under the clicked skill, got: {open:?}"
     );
 
-    // Should show some skill detail (name, path, source)
-    assert!(
-        metrics_content.contains("Path") || metrics_content.contains("Source"),
-        "Metrics panel should show skill details, got: {}",
-        metrics_content
-    );
+    // Clicking it again closes it.
+    page.evaluate("document.querySelector('.skill-item button').click()")
+        .await
+        .unwrap();
+    let still_open: bool = page
+        .evaluate("document.querySelector('.skill-details') !== null")
+        .await
+        .unwrap()
+        .into_value()
+        .unwrap();
+    assert!(!still_open, "a second click should close the details");
 
     server_handle.abort();
     browser_handle.abort();
@@ -476,7 +475,6 @@ async fn browser_css_loaded_and_applied() {
         .into_value()
         .unwrap_or_default();
 
-    // CSS sets --bg-primary: #1a1a2e which renders as rgb(26, 26, 46)
     assert!(
         !bg_color.is_empty() && bg_color != "rgba(0, 0, 0, 0)",
         "Body should have a non-transparent background color (CSS loaded). Got: {}",
@@ -510,16 +508,16 @@ async fn browser_panels_have_correct_layout() {
     let page = browser.new_page(&base_url).await.unwrap();
     wait_for_condition(
         &page,
-        "document.querySelectorAll('.panel').length === 4",
+        "document.querySelectorAll('.panel:not([hidden])').length === 4",
         "4 panel elements to be present",
         Duration::from_secs(5),
     )
     .await
     .expect("all 4 panel elements should appear");
 
-    // Check that all 4 panels are visible (skills, activity, metrics, MCP servers)
+    // Check that all 4 panels are visible (loads, recent, MCP servers, installed skills)
     let panel_count: i64 = page
-        .evaluate("document.querySelectorAll('.panel').length")
+        .evaluate("document.querySelectorAll('.panel:not([hidden])').length")
         .await
         .unwrap()
         .into_value()
@@ -529,7 +527,7 @@ async fn browser_panels_have_correct_layout() {
     // Check panels have non-zero dimensions
     let panels_visible: bool = page
         .evaluate(
-            "Array.from(document.querySelectorAll('.panel')).every(p => p.offsetWidth > 0 && p.offsetHeight > 0)",
+            "Array.from(document.querySelectorAll('.panel:not([hidden])')).every(p => p.offsetWidth > 0 && p.offsetHeight > 0)",
         )
         .await
         .unwrap()
@@ -592,7 +590,7 @@ async fn browser_empty_skills_shows_no_skills_found() {
 
 #[tokio::test]
 #[serial]
-async fn browser_header_shows_stats() {
+async fn browser_header_says_when_nothing_is_recorded() {
     skip_without_chrome!();
     let tmp = tempfile::TempDir::new().unwrap();
     create_test_skills(tmp.path());
@@ -601,25 +599,16 @@ async fn browser_header_shows_stats() {
     let (browser, browser_handle) = launch_browser().await;
 
     let page = browser.new_page(&base_url).await.unwrap();
-    wait_for_element(&page, ".stats", Duration::from_secs(5))
-        .await
-        .expect("stats element should appear in header");
-
-    let header_text: String = page
-        .evaluate("document.querySelector('.stats')?.textContent || ''")
-        .await
-        .unwrap()
-        .into_value()
-        .unwrap_or_default();
-
-    assert!(
-        header_text.contains("Skills:"),
-        "Header should show skills label"
-    );
-    assert!(
-        header_text.contains("Events:"),
-        "Header should show events label"
-    );
+    wait_for_condition(
+        &page,
+        "document.getElementById('headline')?.textContent === 'No skill loads recorded yet'
+            && document.querySelector('#loads-content .empty')?.textContent.startsWith('Use a skill')
+            && document.getElementById('filters').hidden",
+        "the header and ranking to say nothing is recorded, with nothing to filter",
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
 
     server_handle.abort();
     browser_handle.abort();
@@ -657,7 +646,7 @@ async fn browser_footer_exists() {
 
 #[tokio::test]
 #[serial]
-async fn browser_metrics_panel_shows_select_prompt() {
+async fn browser_filters_loads_by_harness() {
     skip_without_chrome!();
     let tmp = tempfile::TempDir::new().unwrap();
     create_test_skills(tmp.path());
@@ -665,22 +654,55 @@ async fn browser_metrics_panel_shows_select_prompt() {
     let (base_url, server_handle) = start_test_server(vec![tmp.path().to_path_buf()]).await;
     let (browser, browser_handle) = launch_browser().await;
 
-    let page = browser.new_page(&base_url).await.unwrap();
-    wait_for_element(&page, "#metrics-content", Duration::from_secs(5))
-        .await
-        .expect("metrics-content element should appear");
+    // Answer the loads request in the page, so no transcripts are needed.
+    let page = browser.new_page("about:blank").await.unwrap();
+    page.evaluate_on_new_document(
+        r#"const realFetch = window.fetch;
+        window.fetch = (url, options) => url !== '/api/metrics/loads' ? realFetch(url, options)
+            : Promise.resolve(new Response(JSON.stringify({
+                loads: 5, sessions: 3,
+                by_harness: { claude: { loads: 3, sessions: 2 }, codex: { loads: 2, sessions: 1 } },
+                skills: [
+                    { skill_name: 'plug:one', loads: 4, sessions: 3, by_harness: {
+                        claude: { loads: 3, sessions: 2 }, codex: { loads: 1, sessions: 1 } } },
+                    { skill_name: 'two', loads: 1, sessions: 1, by_harness: {
+                        codex: { loads: 1, sessions: 1 } } },
+                ],
+                recent: [
+                    { id: 2, skill_name: 'plug:one', harness: 'claude', created_at: '2026-01-02T10:00:00Z' },
+                    { id: 1, skill_name: 'two', harness: 'codex', created_at: '2026-01-01T10:00:00Z' },
+                ],
+            })));"#,
+    )
+    .await
+    .unwrap();
+    page.goto(&base_url).await.unwrap();
 
-    let metrics_text: String = page
-        .evaluate("document.getElementById('metrics-content')?.textContent || ''")
-        .await
-        .unwrap()
-        .into_value()
-        .unwrap_or_default();
-
-    assert!(
-        metrics_text.contains("Select a skill to view details"),
-        "Metrics panel should prompt user to select a skill"
+    let shows = |headline: &str, rows: &str, recent: &str| {
+        format!(
+            "document.getElementById('headline').textContent === '{headline}'
+            && [...document.querySelectorAll('.loads tbody tr')]
+                .map(r => [...r.children].map(c => c.textContent).join(' ')).join('|') === '{rows}'
+            && [...document.querySelectorAll('.activity-name')]
+                .map(n => n.textContent).join('|') === '{recent}'"
+        )
+    };
+    let everything = shows(
+        "5 skill loads in 3 sessions",
+        "plug:one 4 3|two 1 1",
+        "plug:one|two",
     );
+    wait_for_condition(&page, &everything, "all loads", Duration::from_secs(5))
+        .await
+        .unwrap();
+
+    page.evaluate("document.querySelectorAll('#filters button')[1].click()")
+        .await
+        .unwrap();
+    let claude = shows("3 skill loads in 2 sessions", "plug:one 3 2", "plug:one");
+    wait_for_condition(&page, &claude, "Claude loads", Duration::from_secs(5))
+        .await
+        .unwrap();
 
     server_handle.abort();
     browser_handle.abort();
@@ -833,33 +855,214 @@ async fn browser_sort_button_toggles_order() {
     browser_handle.abort();
 }
 
-// ── Infinite Scroll Sentinel Tests ──
+// ── Long List and Narrow Screen Tests ──
 
 #[tokio::test]
 #[serial]
-async fn browser_has_scroll_sentinel() {
+async fn browser_pages_and_sorts_more_skills_than_one_request_returns() {
+    skip_without_chrome!();
+    let tmp = tempfile::TempDir::new().unwrap();
+    // More than the 200 the API returns at once.
+    for n in 0..230 {
+        let dir = tmp.path().join(format!("skill-{n:03}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("SKILL.md"),
+            format!("---\nname: skill-{n:03}\ndescription: d\n---\n"),
+        )
+        .unwrap();
+    }
+
+    let (base_url, server_handle) = start_test_server(vec![tmp.path().to_path_buf()]).await;
+    let (browser, browser_handle) = launch_browser().await;
+    let page = browser.new_page(&base_url).await.unwrap();
+
+    for shown in [50, 100, 150, 200, 230] {
+        wait_for_condition(
+            &page,
+            &format!("document.querySelectorAll('.skill-item').length === {shown}"),
+            &format!("{shown} skills to be shown"),
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+        page.evaluate("document.getElementById('skills-more').click()")
+            .await
+            .unwrap();
+    }
+    let done: bool = page
+        .evaluate("document.getElementById('skills-more').hidden")
+        .await
+        .unwrap()
+        .into_value()
+        .unwrap();
+    assert!(done, "nothing is left to show");
+
+    page.evaluate("document.getElementById('sort-btn').click()")
+        .await
+        .unwrap();
+    wait_for_condition(
+        &page,
+        "document.getElementById('sort-btn').textContent === 'Sort: A-Z'
+            && document.querySelector('.skill-name').textContent === 'skill-000'
+            && [...document.querySelectorAll('.skill-name')].pop().textContent === 'skill-229'",
+        "every skill to be sorted, not only the first request's",
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+
+    server_handle.abort();
+    browser_handle.abort();
+}
+
+/// The page once said it refreshed while only the count changed.
+#[tokio::test]
+#[serial]
+async fn browser_refresh_keeps_open_details_and_drops_removed_skills() {
     skip_without_chrome!();
     let tmp = tempfile::TempDir::new().unwrap();
     create_test_skills(tmp.path());
 
     let (base_url, server_handle) = start_test_server(vec![tmp.path().to_path_buf()]).await;
     let (browser, browser_handle) = launch_browser().await;
+    let page = browser.new_page("about:blank").await.unwrap();
+    // Run the timed refresh on demand, and hide skills past `keep`.
+    page.evaluate_on_new_document(
+        r#"window.setInterval = refresh => { window.refreshNow = refresh; };
+        window.keep = 3;
+        const realFetch = window.fetch;
+        window.fetch = async (url, options) => {
+            const res = await realFetch(url, options);
+            if (!url.startsWith('/api/skills?')) return res;
+            const data = await res.json();
+            const items = data.items.slice(0, window.keep);
+            return new Response(JSON.stringify({ ...data, items, total: items.length }));
+        };"#,
+    )
+    .await
+    .unwrap();
+    page.goto(&base_url).await.unwrap();
+    wait_for_condition(
+        &page,
+        "document.querySelectorAll('.skill-item').length === 3",
+        "3 skills",
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
 
-    let page = browser.new_page(&base_url).await.unwrap();
-    wait_for_element(&page, "#skill-sentinel", Duration::from_secs(5))
-        .await
-        .expect("scroll sentinel element should appear after skills load");
-
-    let sentinel_exists: bool = page
-        .evaluate("document.getElementById('skill-sentinel') !== null")
+    let after: (bool, bool, usize) = page
+        .evaluate(
+            "(async () => {
+                document.querySelector('.skill-item button').click();
+                const open = document.querySelector('.skill-details');
+                await window.refreshNow();
+                const untouched = open.isConnected;
+                window.keep = 1;
+                await window.refreshNow();
+                return [untouched, document.querySelector('.skill-details') !== null,
+                    document.querySelectorAll('.skill-item').length];
+            })()",
+        )
         .await
         .unwrap()
         .into_value()
-        .unwrap_or(false);
-    assert!(
-        sentinel_exists,
-        "Skill list should contain an IntersectionObserver sentinel element"
+        .unwrap();
+    assert_eq!(
+        after,
+        (true, true, 1),
+        "(details untouched by an unchanged refresh, still open after the list changed, skills left)"
     );
+
+    server_handle.abort();
+    browser_handle.abort();
+}
+
+#[tokio::test]
+#[serial]
+async fn browser_suggests_cleanup_and_says_why() {
+    skip_without_chrome!();
+    let tmp = tempfile::TempDir::new().unwrap();
+    create_test_skills(tmp.path());
+    std::fs::create_dir_all(tmp.path().join("notes")).unwrap();
+    std::fs::write(tmp.path().join("notes/SKILL.md"), "# Only notes\n").unwrap();
+
+    let (base_url, server_handle) = start_test_server(vec![tmp.path().to_path_buf()]).await;
+    let (browser, browser_handle) = launch_browser().await;
+    let page = browser.new_page(&base_url).await.unwrap();
+
+    wait_for_condition(
+        &page,
+        "document.getElementById('cleanup-count').textContent === '1'
+            && document.querySelectorAll('.cleanup-group').length === 1
+            && document.querySelector('.cleanup-item') === null",
+        "one closed suggestion",
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+    page.evaluate("document.querySelector('.cleanup-group button').click()")
+        .await
+        .unwrap();
+    let group: String = page
+        .evaluate("document.querySelector('.cleanup-group').textContent")
+        .await
+        .unwrap()
+        .into_value()
+        .unwrap();
+    assert!(
+        group.contains("Agents choose a skill by its description")
+            && group.contains("notes/SKILL.md"),
+        "{group}"
+    );
+
+    server_handle.abort();
+    browser_handle.abort();
+}
+
+#[tokio::test]
+#[serial]
+async fn browser_fits_a_narrow_screen() {
+    skip_without_chrome!();
+    let tmp = tempfile::TempDir::new().unwrap();
+    create_test_skills(tmp.path());
+    std::fs::create_dir_all(tmp.path().join("w".repeat(90))).unwrap();
+    std::fs::write(
+        tmp.path().join("w".repeat(90)).join("SKILL.md"),
+        "---\nname: wide\ndescription: d\n---\n",
+    )
+    .unwrap();
+
+    let (base_url, server_handle) = start_test_server(vec![tmp.path().to_path_buf()]).await;
+    let (browser, browser_handle) = launch_browser().await;
+    let page = browser.new_page(&base_url).await.unwrap();
+    page.execute(
+        chromiumoxide::cdp::browser_protocol::emulation::SetDeviceMetricsOverrideParams::new(
+            320, 640, 1.0, true,
+        ),
+    )
+    .await
+    .unwrap();
+    wait_for_condition(
+        &page,
+        "document.querySelectorAll('.skill-item').length === 4",
+        "4 skills",
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+    page.evaluate("document.querySelectorAll('.skill-item button')[3].click()")
+        .await
+        .unwrap();
+
+    let widths: (i64, i64) = page
+        .evaluate("[document.documentElement.scrollWidth, document.documentElement.clientWidth]")
+        .await
+        .unwrap()
+        .into_value()
+        .unwrap();
+    assert_eq!(widths, (320, 320), "the page should not scroll sideways");
 
     server_handle.abort();
     browser_handle.abort();

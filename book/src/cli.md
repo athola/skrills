@@ -300,6 +300,21 @@ the token, but every API call needs it. Open the dashboard as
 browser), or enter the token when the page prompts after its first
 rejected request.
 
+To open the dashboard from a phone, keep the server on loopback with a token
+and let a private network carry it. With [Tailscale](https://tailscale.com),
+on both the machine and the phone:
+
+```bash
+skrills serve --http 127.0.0.1:3002 --auth-token <TOKEN>
+sudo tailscale serve --bg --https=8443 http://127.0.0.1:3002
+```
+
+Then open `https://<machine>.<tailnet>.ts.net:8443/#token=<TOKEN>`. Tailscale
+Serve is reachable only from your tailnet; do not use `tailscale funnel`, which
+puts the page on the public internet. Any other private network or HTTPS
+reverse proxy works the same way. MCP clients that connect through it also need
+the public hostname in `--allowed-hosts`.
+
 The MCP transport validates the inbound `Host` header and accepts only
 `localhost`, `127.0.0.1` and `::1` unless told otherwise. That is what stops a
 page on an attacker's domain from resolving to your loopback address and
@@ -333,7 +348,18 @@ non-loopback address logs a warning at startup. The check applies only to a
 `project_dir` the client passes; when it passes none, the tools use the
 server's working directory.
 
-The MCP server exposes 36 core tools (48 with the default subagent and gateway features) for validation, analysis, sync, intelligence, and research directly to your AI assistant. The HTTP mode serves a browser dashboard with skills explorer, metrics, and activity feed.
+The MCP server exposes 36 core tools (48 with the default subagent and gateway features) for validation, analysis, sync, intelligence, and research directly to your AI assistant. The HTTP mode serves a browser dashboard with skill usage, recent activity, MCP servers and installed skills.
+
+While it runs, `serve --http` reads new Claude Code (`~/.claude/projects`) and
+Codex (`~/.codex/sessions`) transcripts every minute and records each skill
+load. The dashboard and `GET /api/metrics/loads` report, per skill and per CLI:
+
+- **loads**: times the skill entered a context. Loading it again while it is
+  still there does not count; loading it after a compaction dropped it does.
+- **sessions**: distinct sessions with at least one load.
+
+Prompt text is not stored. Loads stay in `~/.skrills/metrics.db` after the
+transcripts are deleted.
 
 Skrills can generate a self-contained HTML portal (`skrills-portal.html`) via the `html-portal-generator` skill. It works offline without a running server and includes a skills browser, validator with autofix, token analyzer, cross-CLI converter, and full CLI/MCP reference. Open it directly in any browser or upload it into AI application portals. The file is git-ignored, so regenerate it as part of release prep.
 
@@ -706,7 +732,8 @@ and deletes them, then names the snapshot. `skrills sync-rollback` restores
 them. `--yes` skips the prompt; without `--yes` and without a terminal,
 `--apply` fails before deleting anything.
 
-When the mined session history starts later than the threshold (10 days of
+The history of each CLI is checked on its own, so old Codex logs do not vouch
+for Claude Code. When one starts later than the threshold (10 days of
 logs and `--older-than-days 90`), "never used" may only mean "older than the
 history", so `--apply` refuses, names the date the history starts and deletes
 nothing. `--ignore-short-history` deletes anyway and prints the warning.
@@ -716,6 +743,11 @@ nothing. `--ignore-short-history` deletes anyway and prints the warning.
 stale when its last use is more than that many days ago, so one used exactly
 `DAYS` days ago is kept. `--skill-dir` narrows the search, and `--format` is
 `text` or `json` (with `--suggest` only).
+
+The browser dashboard's Cleanup section, and `GET /api/cleanup`, suggest more
+than `prune` deletes: old plugin versions with a newer one installed, copies
+within one tool, and skills whose description is missing or does not parse.
+Those are for you to judge; the dashboard never deletes.
 
 Usage is matched to a skill by its directory name or frontmatter `name`,
 ignoring case, because the session logs record skills by name and not by

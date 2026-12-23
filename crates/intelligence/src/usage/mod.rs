@@ -4,6 +4,7 @@ mod analytics;
 pub mod behavioral;
 mod claude_parser;
 mod codex_parser;
+mod loads;
 
 pub use analytics::{build_analytics, get_cooccurring_skills, recency_score};
 pub(crate) use analytics::{recency_decay, skill_key};
@@ -16,6 +17,7 @@ pub use claude_parser::{parse_claude_command_history, parse_claude_sessions};
 pub use codex_parser::{
     parse_codex_command_history, parse_codex_sessions, parse_codex_skills_history,
 };
+pub use loads::{skill_identity, Harness, LoadScanner, SkillLoad};
 
 use crate::types::Confidence;
 use serde::{Deserialize, Serialize};

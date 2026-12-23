@@ -241,6 +241,11 @@ impl MetricsCollector {
         Ok(out)
     }
 
+    /// The locked connection, for queries defined outside this module.
+    pub(crate) fn connection(&self) -> parking_lot::MutexGuard<'_, Connection> {
+        self.conn.lock()
+    }
+
     /// Broadcast a metric event to all subscribers.
     ///
     /// A send fails only when no one is subscribed, which is the normal case
@@ -1038,6 +1043,8 @@ impl MetricsCollector {
     }
 
     /// Clean up data older than the specified number of days.
+    ///
+    /// Skill loads are kept: the transcripts they came from may be deleted.
     ///
     /// Returns the total number of rows deleted.
     pub fn cleanup_old_data(&self, days: u32) -> Result<usize> {

@@ -7,6 +7,7 @@
 //! | Method | Path | Description |
 //! |--------|------|-------------|
 //! | GET | `/api/metrics/events` | Get recent metric events (max 100) |
+//! | GET | `/api/metrics/loads` | Get skill loads read from agent transcripts |
 //! | GET | `/api/metrics/skills/:skill` | Get stats for a specific skill |
 //! | GET | `/api/metrics/analytics` | Get overall analytics summary |
 //! | GET | `/api/metrics/analytics/top` | Get top skills by invocation count |
@@ -28,7 +29,8 @@ use std::sync::Arc;
 
 use skrills_metrics::{
     AnalyticsSummary, MetricEvent, MetricsCollector, RuleAnalyticsSummary, RuleEffectiveness,
-    SkillStats, SyncDetail, SyncSummary, TopSkill, ValidationDetail, ValidationSummary,
+    SkillLoadReport, SkillStats, SyncDetail, SyncSummary, TopSkill, ValidationDetail,
+    ValidationSummary,
 };
 
 /// Metrics API state.
@@ -100,6 +102,15 @@ async fn get_recent_events(
 ) -> Result<Json<RecentEventsResponse>, StatusCode> {
     let events = blocking_query(&state.collector, |c| c.get_recent_events(100)).await?;
     Ok(Json(RecentEventsResponse { events }))
+}
+
+/// Get skill loads by skill and harness, with the latest 100.
+async fn get_skill_loads(
+    State(state): State<Arc<MetricsState>>,
+) -> Result<Json<SkillLoadReport>, StatusCode> {
+    blocking_query(&state.collector, |c| c.skill_load_report(100))
+        .await
+        .map(Json)
 }
 
 /// Get stats for a specific skill.
@@ -289,6 +300,7 @@ async fn get_rule_effectiveness(
 pub fn metrics_routes(state: Arc<MetricsState>) -> Router {
     Router::new()
         .route("/api/metrics/events", get(get_recent_events))
+        .route("/api/metrics/loads", get(get_skill_loads))
         .route("/api/metrics/skills/{skill}", get(get_skill_stats))
         .route("/api/metrics/analytics", get(get_analytics_summary))
         .route("/api/metrics/analytics/top", get(get_top_skills))

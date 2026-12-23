@@ -12,12 +12,14 @@
 //!   loopback names and the operator's allow-list, closing DNS rebinding
 
 use crate::api::{
+    cleanup::{cleanup_routes, CleanupState},
     dashboard_routes, mcp_servers_routes,
     metrics::{metrics_routes, MetricsState},
     rules::{rules_routes, RulesState},
     skills::{skills_routes, ApiState},
 };
 use crate::app::SkillService;
+use crate::load_import::import_loads_forever;
 use anyhow::{anyhow, Context, Result};
 use axum::http::uri::Authority;
 use axum::http::{header, HeaderValue, Method, StatusCode};
@@ -441,6 +443,7 @@ fn build_cors_layer(origins: &[String], has_auth: bool) -> CorsLayer {
 struct PreparedServer {
     app: axum::Router,
     tls: Option<(PathBuf, PathBuf)>,
+    metrics: Arc<skrills_metrics::MetricsCollector>,
 }
 
 /// Opens the shared on-disk metrics store (`~/.skrills/metrics.db`), which
@@ -568,7 +571,7 @@ where
     // Build dashboard and API routes
     let api_state = Arc::new(ApiState::new(skill_dirs));
     let metrics_state = Arc::new(MetricsState {
-        collector: metrics_collector,
+        collector: metrics_collector.clone(),
     });
 
     // Discover rules for rules API
@@ -585,23 +588,38 @@ where
         rules: Arc::new(rules),
     });
 
-    // Serve the dashboard stylesheet, embedded at compile time. It is a file
-    // rather than an inline block so the CSP needs no 'unsafe-inline'; the
-    // script is served the same way by `dashboard_routes`.
-    let static_router = axum::Router::new().route(
-        "/static/style.css",
-        axum::routing::get(|| async {
-            (
-                [(axum::http::header::CONTENT_TYPE, "text/css")],
-                include_str!("../static/style.css"),
-            )
-        }),
-    );
+    // Serve the dashboard stylesheet and picture, embedded at compile time.
+    // The stylesheet is a file rather than an inline block so the CSP needs no
+    // 'unsafe-inline'; the script is served the same way by `dashboard_routes`.
+    let static_router = axum::Router::new()
+        .route(
+            "/static/style.css",
+            axum::routing::get(|| async {
+                (
+                    [(axum::http::header::CONTENT_TYPE, "text/css")],
+                    include_str!("../static/style.css"),
+                )
+            }),
+        )
+        .route(
+            "/static/mascot.png",
+            axum::routing::get(|| async {
+                (
+                    [(axum::http::header::CONTENT_TYPE, "image/png")],
+                    include_bytes!("../static/mascot.png").as_slice(),
+                )
+            }),
+        );
 
     // Request ID layers: SetRequestIdLayer generates UUID, PropagateRequestIdLayer copies to response
     let request_id_header = axum::http::HeaderName::from_static(REQUEST_ID_HEADER);
+    let cleanup_state = Arc::new(CleanupState {
+        skills: api_state.clone(),
+        metrics: metrics_collector.clone(),
+    });
     let mut app = axum::Router::new()
         .merge(dashboard_routes())
+        .merge(cleanup_routes(cleanup_state))
         .merge(skills_routes(api_state))
         .merge(metrics_routes(metrics_state))
         .merge(rules_routes(rules_state))
@@ -631,7 +649,11 @@ where
         .layer(PropagateRequestIdLayer::new(request_id_header.clone()))
         .layer(SetRequestIdLayer::new(request_id_header, MakeRequestUuid));
 
-    Ok(PreparedServer { app, tls })
+    Ok(PreparedServer {
+        app,
+        tls,
+        metrics: metrics_collector,
+    })
 }
 
 /// Logs the startup line and the non-loopback warning for `addr`.
@@ -744,11 +766,25 @@ async fn run_prepared(
     listener: tokio::net::TcpListener,
     open_browser: bool,
 ) -> Result<()> {
-    match prepared.tls {
-        Some((cert_path, key_path)) => {
-            serve_with_tls(prepared.app, listener, &cert_path, &key_path, open_browser).await
+    let serve = async {
+        match prepared.tls {
+            Some((cert_path, key_path)) => {
+                serve_with_tls(prepared.app, listener, &cert_path, &key_path, open_browser).await
+            }
+            None => serve_without_tls(prepared.app, listener, open_browser).await,
         }
-        None => serve_without_tls(prepared.app, listener, open_browser).await,
+    };
+    let Some(home) = dirs::home_dir() else {
+        return serve.await;
+    };
+    // Runs beside the server and stops with it.
+    let import = async {
+        import_loads_forever(home, prepared.metrics).await;
+        std::future::pending::<std::convert::Infallible>().await
+    };
+    tokio::select! {
+        result = serve => result,
+        never = import => match never {},
     }
 }
 

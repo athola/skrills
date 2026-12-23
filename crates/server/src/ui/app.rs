@@ -12,6 +12,7 @@ pub fn App() -> impl IntoView {
                 <meta charset="UTF-8"/>
                 <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
                 <title>"Skrills Dashboard"</title>
+                <link rel="icon" type="image/png" href="/static/mascot.png"/>
                 <link rel="stylesheet" href="/static/style.css"/>
             </head>
             <body>
@@ -23,72 +24,65 @@ pub fn App() -> impl IntoView {
     }
 }
 
-/// Dashboard layout with skills panel, metrics panel, activity panel, and MCP servers panel.
+/// Dashboard layout. Source order is reading order on a phone; wide screens
+/// stack the ranking, cleanup and installed skills, with `.side` beside them.
 #[component]
 pub fn Dashboard() -> impl IntoView {
     view! {
         <header>
-            <h1>"Skrills Dashboard"</h1>
-            <div class="stats">
-                <span>"Skills: "<strong id="skill-count">"0"</strong></span>
-                <span>"MCP: "<strong id="mcp-count">"0"</strong></span>
-                <span>"Invocations: "<strong id="invocation-count">"0"</strong></span>
-                <span>"Events: "<strong id="event-count">"0"</strong></span>
-                <span id="last-update">"-"</span>
+            <div class="site">
+                <img src="/static/mascot.png" alt="" width="40" height="40"/>
+                <h1>"Skrills"</h1>
             </div>
+            <p class="headline" id="headline">"Reading skill loads"</p>
+            <p class="status">
+                <span id="skills-used"></span>
+                "Updated "<span id="last-update">"-"</span>
+            </p>
+            <p class="notice" id="notice" role="status" hidden></p>
+            <div class="filters" id="filters" role="group" aria-label="Show loads from" hidden></div>
         </header>
 
         <main>
+            <LoadsPanel/>
+            <div class="side">
+                <ActivityPanel/>
+                <McpServersPanel/>
+            </div>
+            <CleanupPanel/>
             <SkillsPanel/>
-            <MetricsPanel/>
-            <ActivityPanel/>
-            <McpServersPanel/>
         </main>
 
         <footer>
-            <span>"Auto-refreshes every 30s"</span>
+            <p>"A skill counts once while it stays in context, and again if it is loaded after dropping out. This page refreshes every 30 seconds."</p>
         </footer>
     }
 }
 
-/// Skills list panel.
+/// Skills ranked by how often they were loaded.
 #[component]
-pub fn SkillsPanel() -> impl IntoView {
+pub fn LoadsPanel() -> impl IntoView {
     view! {
-        <section class="panel skills-panel">
-            <div class="panel-header">
-                <h2>"Skills"</h2>
-                <button id="sort-btn" class="sort-btn" title="Toggle sort order">"Sort: Discovery"</button>
+        <section class="panel loads-panel">
+            <h2>"Most loaded"</h2>
+            <div id="loads-content">
+                <p class="empty">"Reading skill loads"</p>
             </div>
-            <div class="skill-list" id="skill-list">
-                <div class="empty">"Loading skills..."</div>
-            </div>
+            <button id="loads-more" class="more" type="button" hidden></button>
         </section>
     }
 }
 
-/// Activity feed panel.
+/// Loads and other events, newest first, grouped by day.
 #[component]
 pub fn ActivityPanel() -> impl IntoView {
     view! {
         <section class="panel activity-panel">
-            <h2>"Activity"</h2>
+            <h2>"Recent"</h2>
             <div class="activity-list" id="activity-list">
-                <div class="empty">"No recent activity"</div>
+                <p class="empty">"Nothing recorded yet"</p>
             </div>
-        </section>
-    }
-}
-
-/// Metrics/details panel.
-#[component]
-pub fn MetricsPanel() -> impl IntoView {
-    view! {
-        <section class="panel metrics-panel">
-            <h2>"Metrics"</h2>
-            <div id="metrics-content">
-                <div class="empty">"Select a skill to view details"</div>
-            </div>
+            <button id="activity-more" class="more" type="button" hidden>"Show more"</button>
         </section>
     }
 }
@@ -98,10 +92,46 @@ pub fn MetricsPanel() -> impl IntoView {
 pub fn McpServersPanel() -> impl IntoView {
     view! {
         <section class="panel mcp-panel">
-            <h2>"MCP Servers"</h2>
+            <h2>"MCP servers "<span class="count" id="mcp-count"></span></h2>
             <div id="mcp-list">
-                <div class="empty">"Loading MCP servers..."</div>
+                <p class="empty">"Reading MCP servers"</p>
             </div>
+        </section>
+    }
+}
+
+/// Skills that could be removed, by reason. Hidden when there are none.
+#[component]
+pub fn CleanupPanel() -> impl IntoView {
+    view! {
+        <section class="panel cleanup-panel" id="cleanup" hidden>
+            <h2>"Cleanup "<span class="count" id="cleanup-count"></span></h2>
+            <p class="intro" id="cleanup-intro"></p>
+            <ul id="cleanup-list"></ul>
+            <p class="intro">
+                "Nothing is removed from this page. On this machine, "
+                <code>"skrills prune --suggest"</code>
+                " lists the unused skills it can delete, and "
+                <code>"skrills prune --apply"</code>
+                " deletes them after taking a snapshot. Skills that belong to a plugin go when you update or uninstall the plugin."
+            </p>
+        </section>
+    }
+}
+
+/// Every discovered skill; selecting one opens its details in place.
+#[component]
+pub fn SkillsPanel() -> impl IntoView {
+    view! {
+        <section class="panel skills-panel">
+            <div class="panel-header">
+                <h2>"Installed skills "<span class="count" id="skill-count"></span></h2>
+                <button id="sort-btn" type="button">"Sort: Discovery"</button>
+            </div>
+            <ul class="skill-list" id="skill-list">
+                <li class="empty">"Reading skills"</li>
+            </ul>
+            <button id="skills-more" class="more" type="button" hidden></button>
         </section>
     }
 }
@@ -121,21 +151,22 @@ pub fn render_dashboard() -> String {
 mod tests {
     use super::render_dashboard;
 
-    /// The three desktop columns read Skills, Metrics, Activity: metrics sits
-    /// next to the skills it describes and the activity feed takes the far right.
+    /// A phone shows the panels in source order: usage first, and the list of
+    /// every installed skill, by far the longest, last.
     #[test]
-    fn dashboard_columns_are_skills_then_metrics_then_activity() {
+    fn dashboard_reads_usage_first_and_installed_skills_last() {
         let html = render_dashboard();
         let at = |class: &str| {
             html.find(class)
                 .unwrap_or_else(|| panic!("{class} missing from dashboard"))
         };
-        let skills = at("panel skills-panel");
-        let metrics = at("panel metrics-panel");
-        let activity = at("panel activity-panel");
-        assert!(
-            skills < metrics && metrics < activity,
-            "expected skills < metrics < activity, got {skills} {metrics} {activity}"
-        );
+        let order = [
+            at("panel loads-panel"),
+            at("panel activity-panel"),
+            at("panel mcp-panel"),
+            at("panel cleanup-panel"),
+            at("panel skills-panel"),
+        ];
+        assert!(order.is_sorted(), "unexpected panel order: {order:?}");
     }
 }

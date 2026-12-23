@@ -57,9 +57,28 @@ CREATE INDEX IF NOT EXISTS idx_rule_triggers_time ON rule_triggers(created_at);
 CREATE INDEX IF NOT EXISTS idx_rule_triggers_category ON rule_triggers(category);
 "#;
 
+/// SQL statements for the V3 migration (skill loads read from transcripts).
+///
+/// Kept apart from `skill_invocations`, which holds skills this server served
+/// and measured: a transcript says neither how long a load took nor whether
+/// the skill succeeded.
+const SCHEMA_V3: &str = r#"
+CREATE TABLE IF NOT EXISTS skill_loads (
+    id INTEGER PRIMARY KEY,
+    event_key TEXT NOT NULL UNIQUE,
+    harness TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    skill_name TEXT NOT NULL,
+    loaded_at INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_skill_loads_skill ON skill_loads(skill_name);
+CREATE INDEX IF NOT EXISTS idx_skill_loads_time ON skill_loads(loaded_at);
+"#;
+
 /// Migrations in order: entry `i` brings the schema to version `i + 1`.
 /// Append new migrations here; the current version follows from the length.
-const MIGRATIONS: &[&str] = &[SCHEMA_V1, SCHEMA_V2];
+const MIGRATIONS: &[&str] = &[SCHEMA_V1, SCHEMA_V2, SCHEMA_V3];
 
 /// Current schema version: the number of migrations.
 const SCHEMA_VERSION: i32 = MIGRATIONS.len() as i32;
@@ -136,7 +155,7 @@ mod tests {
                 row.get(0)
             })
             .unwrap();
-        assert_eq!(version, 2);
+        assert_eq!(version, 3);
     }
 
     #[test]

@@ -1,16 +1,46 @@
 // Skrills Dashboard Client-Side Logic
 (function() {
-    let skills = [];
-    let events = [];
-    let mcpServers = [];
-    let selectedSkill = null;
-    let skillsTotal = 0;
-    let loadingMore = false;
-    const PAGE_SIZE = 50;
+    const PAGE_SIZE = 50;     // installed skills shown at first, and per "Show more"
+    const MAX_PAGE = 200;     // the API clamps `limit` to this
+    const TOP_ROWS = 10;
+    const RECENT_ROWS = 10;
+    const HARNESS_LABELS = { claude: 'Claude Code', codex: 'Codex' };
 
-    let initialized = false;
+    let report = { loads: 0, sessions: 0, by_harness: {}, skills: [], recent: [] };
+    let events = [];          // everything but skill loads
+    let skills = [];
+    let skillsTotal = null;   // unknown until the first answer
+    let harness = null;       // null shows every harness
+    let allLoads = false;
+    let recentShown = RECENT_ROWS;
+    let skillsShown = PAGE_SIZE;
     let sortOrder = 'discovery'; // 'discovery' | 'alpha'
-    let skillInvocationCounts = {}; // skill_name -> total_invocations
+    let openSkill = null;     // path of the skill whose details are open
+    let skillRequest = 0;     // the newest skills request; older answers are dropped
+    let lastUpdate = null;
+    let cleanup = null;
+    const openGroups = new Map(); // cleanup reason -> rows shown
+
+    const CLEANUP_ROWS = 10;
+    const CLEANUP_GROUPS = {
+        old_version: {
+            title: 'Old plugin versions',
+            why: () => 'A newer version of the same plugin is installed beside these.',
+        },
+        copy: {
+            title: 'Copies',
+            why: () => 'Another skill for the same tool has the same name and description.',
+        },
+        no_description: {
+            title: 'No readable description',
+            why: () => 'Agents choose a skill by its description. These have none, or front matter that does not parse, '
+                + 'so fix it if you want the skill. Many are notes rather than skills.',
+        },
+        unused: {
+            title: 'Not used lately',
+            why: days => 'No load recorded in the last ' + days + ' days.',
+        },
+    };
 
     // With --auth-token the API answers 401 to requests without the token.
     // The token comes from the page URL (`/#token=...`, never sent to the
@@ -44,438 +74,537 @@
         return res;
     }
 
+    const byId = id => document.getElementById(id);
+
+    /** An element with a class and either text or child nodes. */
+    function el(tag, className, content) {
+        const node = document.createElement(tag);
+        if (className) node.className = className;
+        if (Array.isArray(content)) node.append(...content);
+        else if (content != null) node.textContent = content;
+        return node;
+    }
+
+    function countOf(n, noun) {
+        return n.toLocaleString() + ' ' + noun + (n === 1 ? '' : 's');
+    }
+
+    function harnessLabel(name) {
+        return HARNESS_LABELS[name] || name;
+    }
+
+    function swatch(name) {
+        const mark = el('span', 'swatch');
+        mark.dataset.harness = name;
+        return mark;
+    }
+
+    /** A skill name with its plugin prefix set back, breakable after the colon. */
+    function skillName(name) {
+        const cut = name.lastIndexOf(':') + 1;
+        if (!cut) return [name];
+        return [el('span', 'prefix', name.slice(0, cut)), document.createElement('wbr'), name.slice(cut)];
+    }
+
+    async function readJson(res) {
+        if (!res.ok) {
+            const error = new Error('HTTP ' + res.status);
+            error.status = res.status;
+            throw error;
+        }
+        return res.json();
+    }
+
+    // Replacing nodes drops focus and closes what the reader opened, so each
+    // list is rebuilt only when what it shows has changed.
+    const drawn = {};
+    function changed(list, state) {
+        const key = JSON.stringify(state);
+        if (drawn[list] === key) return false;
+        drawn[list] = key;
+        return true;
+    }
+
+    // ── Loading ──
+
     async function refresh() {
-        try {
-            // Re-fetch every page already shown, so added skills appear and
-            // deleted ones disappear while the scroll depth is kept.
-            const shown = Math.max(PAGE_SIZE, skills.length);
-            const res = await apiFetch('/api/skills?limit=' + shown);
-            const data = await res.json();
-            skillsTotal = data.total || 0;
-            document.getElementById('skill-count').textContent = skillsTotal;
-
-            skills = (data.items || []).map((s, i) => ({ ...s, _idx: i }));
-            if (sortOrder === 'alpha') {
-                skills.sort((a, b) => a.name.localeCompare(b.name));
-            }
-            renderSkills();
-            initialized = true;
-
-            // Clear selected skill if it no longer exists in the refreshed list
-            if (selectedSkill && !skills.find(s => s.name === selectedSkill.name)) {
-                selectedSkill = null;
-                renderMetrics();
-            }
-        } catch (e) {
-            console.error('Failed to fetch skills:', e);
-        }
-
-        try {
-            const res = await apiFetch('/api/metrics/events');
-            const data = await res.json();
-            events = data.events || [];
-            document.getElementById('event-count').textContent = events.length;
-            renderEvents();
-        } catch (e) {
-            console.error('Failed to fetch events:', e);
-        }
-
-        try {
-            const res = await apiFetch('/api/metrics/analytics');
-            const data = await res.json();
-            document.getElementById('invocation-count').textContent = data.total_invocations || 0;
-        } catch (e) {
-            console.error('Failed to fetch analytics:', e);
-        }
-
-        try {
-            const res = await apiFetch('/api/metrics/analytics/top');
-            const data = await res.json();
-            skillInvocationCounts = {};
-            (data.skills || []).forEach(s => {
-                skillInvocationCounts[s.skill_name] = s.total_invocations;
-            });
-            // Re-render skill list to show updated counts
-            if (initialized) renderSkills();
-        } catch (e) {
-            console.error('Failed to fetch top skills:', e);
-        }
-
-        try {
-            const res = await apiFetch('/api/mcp-servers');
-            const data = await res.json();
-            mcpServers = data.servers || [];
-            document.getElementById('mcp-count').textContent = res.ok ? (data.total || 0) : '-';
-            renderMcpServers(res.ok ? null : data.error);
-        } catch (e) {
-            console.error('Failed to fetch MCP servers:', e);
-        }
-
-        document.getElementById('last-update').textContent = new Date().toLocaleTimeString();
-    }
-
-    async function loadMoreSkills() {
-        if (loadingMore || skills.length >= skillsTotal) return;
-        loadingMore = true;
-        try {
-            const res = await apiFetch('/api/skills?limit=' + PAGE_SIZE + '&offset=' + skills.length);
-            const data = await res.json();
-            const baseIdx = skills.length;
-            const newItems = (data.items || []).map((s, i) => ({ ...s, _idx: baseIdx + i }));
-            if (newItems.length > 0) {
-                skills = skills.concat(newItems);
-                if (sortOrder === 'alpha') {
-                    skills.sort((a, b) => a.name.localeCompare(b.name));
-                    renderSkills();
-                } else {
-                    appendSkills(newItems);
-                }
-            }
-        } catch (e) {
-            console.error('Failed to load more skills:', e);
-        }
-        loadingMore = false;
-    }
-
-    function createSkillItem(skill) {
-        const div = document.createElement('div');
-        div.className = 'skill-item';
-        div.dataset.name = skill.name;
-
-        const topRow = document.createElement('div');
-        topRow.className = 'skill-top-row';
-
-        const nameSpan = document.createElement('span');
-        nameSpan.className = 'skill-name';
-        nameSpan.textContent = skill.name;
-
-        topRow.appendChild(nameSpan);
-
-        const count = skillInvocationCounts[skill.name];
-        if (count > 0) {
-            const badge = document.createElement('span');
-            badge.className = 'skill-invocations';
-            badge.textContent = count;
-            badge.title = count + ' invocation' + (count !== 1 ? 's' : '');
-            topRow.appendChild(badge);
-        }
-
-        const sourceSpan = document.createElement('span');
-        sourceSpan.className = 'skill-source';
-        sourceSpan.textContent = skill.source;
-
-        div.appendChild(topRow);
-        div.appendChild(sourceSpan);
-
-        div.addEventListener('click', () => {
-            selectedSkill = skill;
-            renderMetrics();
-        });
-
-        return div;
-    }
-
-    function renderSkills() {
-        const list = document.getElementById('skill-list');
-        // Preserve the sentinel if it exists
-        const sentinel = document.getElementById('skill-sentinel');
-        list.replaceChildren();
-
-        if (skills.length === 0) {
-            const empty = document.createElement('div');
-            empty.className = 'empty';
-            empty.textContent = 'No skills found';
-            list.appendChild(empty);
-        } else {
-            skills.forEach(skill => {
-                list.appendChild(createSkillItem(skill));
-            });
-        }
-
-        // Re-append sentinel so it stays at the bottom
-        if (sentinel) list.appendChild(sentinel);
-    }
-
-    function appendSkills(newSkills) {
-        const list = document.getElementById('skill-list');
-        // Remove "No skills found" placeholder if present
-        const empty = list.querySelector('.empty');
-        if (empty) empty.remove();
-        newSkills.forEach(skill => {
-            list.appendChild(createSkillItem(skill));
-        });
-    }
-
-    function eventDetail(event) {
-        // No escapeHtml needed; callers set this via .textContent which is XSS-safe
-        if (event.type === 'SkillInvocation') {
-            return (event.skill_name || '') + ' - ' + (event.success ? 'OK' : 'FAIL');
-        }
-        if (event.type === 'Validation') {
-            return (event.skill_name || '') + ' - ' + (event.checks_failed?.length ? 'FAIL' : 'PASS');
-        }
-        if (event.type === 'Sync') {
-            return (event.operation || '') + ' - ' + (event.status || '');
-        }
-        if (event.type === 'RuleTrigger') {
-            return (event.rule_name || '') + ' - ' + (event.outcome || '');
-        }
-        // Fallback: strip unique fields (id, created_at) so dedup keys match
-        var copy = Object.assign({}, event);
-        delete copy.id;
-        delete copy.created_at;
-        delete copy.type;
-        return JSON.stringify(copy).slice(0, 80);
-    }
-
-    /** Extract a short HH:MM:SS timestamp from the event's created_at field. */
-    function formatTimestamp(event) {
-        const raw = event.created_at;
-        if (!raw) return '';
-        try {
-            const d = new Date(raw);
-            if (isNaN(d.getTime())) return raw.slice(11, 19) || raw;
-            return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-        } catch (_) {
-            return raw;
+        const results = await Promise.allSettled([loadReport(), loadEvents(), loadSkills(), loadMcpServers(), loadCleanup()]);
+        const failures = results.filter(r => r.status === 'rejected').map(r => r.reason);
+        failures.forEach(e => console.error('Failed to refresh:', e));
+        renderActivity();
+        showNotice(failures);
+        if (failures.length < results.length) {
+            lastUpdate = new Date();
+            byId('last-update').textContent = lastUpdate.toLocaleTimeString();
         }
     }
 
-    function createEventItem(event, count) {
-        const div = document.createElement('div');
-        div.className = 'activity-item ' + (event.type || '');
-
-        const tsSpan = document.createElement('span');
-        tsSpan.className = 'event-timestamp';
-        tsSpan.textContent = formatTimestamp(event);
-
-        const typeSpan = document.createElement('span');
-        typeSpan.className = 'event-type';
-        typeSpan.textContent = event.type || 'Event';
-
-        const detailSpan = document.createElement('span');
-        detailSpan.className = 'event-detail';
-        detailSpan.textContent = eventDetail(event);
-
-        div.appendChild(tsSpan);
-        div.appendChild(typeSpan);
-        div.appendChild(detailSpan);
-
-        if (count > 1) {
-            const countBadge = document.createElement('span');
-            countBadge.className = 'event-count';
-            countBadge.textContent = '\u00d7' + count;
-            countBadge.title = count + ' identical events';
-            div.appendChild(countBadge);
+    function showNotice(failures) {
+        const notice = byId('notice');
+        let text = '';
+        if (failures.some(e => e.status === 401)) {
+            text = 'This server needs its auth token. Reload the page to enter it.';
+        } else if (failures.length) {
+            text = lastUpdate
+                ? 'Some of this page could not be refreshed. Check that skrills is still running.'
+                : 'Could not read from skrills. Check that it is still running, then reload.';
         }
-
-        return div;
+        if (notice.textContent !== text) notice.textContent = text;
+        notice.hidden = !text;
     }
 
-    /** Collapse ALL events with identical type+detail into groups.
-     *  Groups are ordered by the most recent event (latest timestamp wins). */
-    function deduplicateEvents(rawEvents) {
-        const map = new Map();   // key -> { event, count }
-        const order = [];        // insertion order of keys
-        for (const event of rawEvents) {
-            const key = (event.type || '') + ':' + eventDetail(event);
-            if (map.has(key)) {
-                const group = map.get(key);
-                group.count += 1;
-                // Keep the most recent event (last seen = latest timestamp)
-                group.event = event;
-            } else {
-                const group = { event, key, count: 1 };
-                map.set(key, group);
-                order.push(key);
-            }
-        }
-        return order.map(k => map.get(k));
-    }
-
-    function renderEvents() {
-        const list = document.getElementById('activity-list');
-        list.replaceChildren();
-
-        if (events.length === 0) {
-            const empty = document.createElement('div');
-            empty.className = 'empty';
-            empty.textContent = 'No recent activity';
-            list.appendChild(empty);
-            return;
-        }
-
-        const groups = deduplicateEvents(events);
-        groups.slice(0, 50).forEach(({ event, count }) => {
-            list.appendChild(createEventItem(event, count));
-        });
-    }
-
-    function addDlEntry(dl, label, value, className) {
-        const dt = document.createElement('dt');
-        dt.textContent = label;
-        const dd = document.createElement('dd');
-        dd.textContent = value;
-        if (className) dd.className = className;
-        dl.appendChild(dt);
-        dl.appendChild(dd);
-    }
-
-    function renderMetrics() {
-        const content = document.getElementById('metrics-content');
-        content.replaceChildren();
-
-        if (!selectedSkill) {
-            const empty = document.createElement('div');
-            empty.className = 'empty';
-            empty.textContent = 'Select a skill to view details';
-            content.appendChild(empty);
-            return;
-        }
-
-        const h3 = document.createElement('h3');
-        h3.textContent = selectedSkill.name;
-        content.appendChild(h3);
-
-        const dl = document.createElement('dl');
-        addDlEntry(dl, 'Path', selectedSkill.path);
-        addDlEntry(dl, 'Source', selectedSkill.source);
-        addDlEntry(dl, 'Description', selectedSkill.description || 'N/A');
-        content.appendChild(dl);
-
-        // Fetch and display invocation stats
-        apiFetch('/api/metrics/skills/' + encodeURIComponent(selectedSkill.name))
-            .then(res => res.json())
-            .then(data => {
-                // Guard: user may have clicked a different skill
-                if (!selectedSkill || selectedSkill.name !== data.skill) return;
-
-                const statsDl = document.createElement('dl');
-                statsDl.className = 'metrics-stats';
-                addDlEntry(statsDl, 'Invocations', data.total_invocations);
-                addDlEntry(statsDl, 'Successful', data.successful_invocations, 'stat-success');
-                addDlEntry(statsDl, 'Failed', data.failed_invocations, 'stat-error');
-                if (data.total_invocations > 0) {
-                    const rate = ((data.successful_invocations / data.total_invocations) * 100).toFixed(1);
-                    addDlEntry(statsDl, 'Success Rate', rate + '%');
-                    addDlEntry(statsDl, 'Avg Duration', data.avg_duration_ms.toFixed(1) + ' ms');
-                }
-                if (data.total_tokens > 0) {
-                    addDlEntry(statsDl, 'Total Tokens', data.total_tokens.toLocaleString());
-                }
-                content.appendChild(statsDl);
-            })
-            .catch(e => console.error('Failed to fetch skill stats:', e));
-    }
-
-    // Sentinel-based infinite scroll using IntersectionObserver.
-    // Works regardless of which ancestor container actually scrolls.
-    function setupInfiniteScroll() {
-        const list = document.getElementById('skill-list');
-        if (!list) return;
-
-        const sentinel = document.createElement('div');
-        sentinel.id = 'skill-sentinel';
-        sentinel.style.height = '1px';
-        list.appendChild(sentinel);
-
-        const observer = new IntersectionObserver((entries) => {
-            if (entries[0].isIntersecting && skills.length < skillsTotal) {
-                loadMoreSkills();
-            }
-        }, { threshold: 0 });
-
-        observer.observe(sentinel);
-    }
-
-    function toggleSort() {
-        sortOrder = sortOrder === 'discovery' ? 'alpha' : 'discovery';
-        if (sortOrder === 'alpha') {
-            skills.sort((a, b) => a.name.localeCompare(b.name));
-        } else {
-            // Restore discovery order by re-sorting on the original index
-            skills.sort((a, b) => (a._idx ?? 0) - (b._idx ?? 0));
-        }
-        const btn = document.getElementById('sort-btn');
-        if (btn) btn.textContent = sortOrder === 'alpha' ? 'Sort: A-Z' : 'Sort: Discovery';
+    async function loadReport() {
+        report = await readJson(await apiFetch('/api/metrics/loads'));
+        if (harness && !report.by_harness[harness]) harness = null;
+        renderSummary();
+        renderLoads();
         renderSkills();
     }
 
-    function renderMcpServers(unavailable) {
-        const list = document.getElementById('mcp-list');
-        if (!list) return;
-        list.replaceChildren();
+    async function loadEvents() {
+        const data = await readJson(await apiFetch('/api/metrics/events'));
+        events = data.events || [];
+    }
 
-        if (unavailable || mcpServers.length === 0) {
-            const empty = document.createElement('div');
-            empty.className = 'empty';
-            empty.textContent = unavailable || 'No MCP servers found';
-            list.appendChild(empty);
+    /** Reads as many skills as are shown. A to Z needs every skill, since the
+     *  API pages through them in discovery order. */
+    async function loadSkills() {
+        const request = ++skillRequest;
+        const order = sortOrder;
+        const wanted = order === 'alpha' ? Infinity : skillsShown;
+        const items = [];
+        let total = Infinity;
+        while (items.length < Math.min(wanted, total)) {
+            const limit = Math.min(MAX_PAGE, wanted - items.length);
+            const page = await readJson(await apiFetch('/api/skills?limit=' + limit + '&offset=' + items.length));
+            total = page.total || 0;
+            if (!page.items || page.items.length === 0) break;
+            items.push(...page.items);
+        }
+        if (request !== skillRequest) return;
+        if (order === 'alpha') items.sort((a, b) => displayName(a).localeCompare(displayName(b)));
+        skills = items;
+        skillsTotal = total;
+        renderSkills();
+    }
+
+    async function loadMcpServers() {
+        const res = await apiFetch('/api/mcp-servers');
+        const data = await res.json();
+        // Without --auth-token the list is withheld and `error` says why.
+        renderMcpServers(res.ok ? data.servers || [] : [], res.ok ? null : data.error);
+    }
+
+    async function loadCleanup() {
+        cleanup = await readJson(await apiFetch('/api/cleanup'));
+        renderCleanup();
+    }
+
+    // ── Summary and filter ──
+
+    function renderSummary() {
+        const shown = harness ? report.by_harness[harness] : report;
+        byId('headline').textContent = shown.loads
+            ? countOf(shown.loads, 'skill load') + ' in ' + countOf(shown.sessions, 'session')
+            : 'No skill loads recorded yet';
+        const used = rankedSkills().length;
+        byId('skills-used').textContent = used ? countOf(used, 'different skill') + '. ' : '';
+
+        const names = Object.keys(report.by_harness);
+        const filters = byId('filters');
+        filters.hidden = names.length === 0;
+        if (changed('filters', names)) {
+            filters.replaceChildren(...[null, ...names].map(name => {
+                const button = el('button', '', name ? [swatch(name), harnessLabel(name)] : 'All');
+                button.type = 'button';
+                button.append(' ', el('span', 'count'));
+                button.addEventListener('click', () => {
+                    harness = name;
+                    recentShown = RECENT_ROWS;
+                    renderSummary();
+                    renderLoads();
+                    renderActivity();
+                });
+                return button;
+            }));
+        }
+        [null, ...names].forEach((name, i) => {
+            const button = filters.children[i];
+            const loads = name ? report.by_harness[name].loads : report.loads;
+            button.setAttribute('aria-pressed', String(name === harness));
+            button.querySelector('.count').textContent = loads.toLocaleString();
+        });
+    }
+
+    // ── Ranking ──
+
+    /** Skills loaded in the chosen harness, most loaded first. */
+    function rankedSkills() {
+        if (!harness) return report.skills;
+        return report.skills
+            .filter(s => s.by_harness[harness])
+            .map(s => ({ ...s, ...s.by_harness[harness], by_harness: { [harness]: s.by_harness[harness] } }))
+            .sort((a, b) => b.loads - a.loads || b.sessions - a.sessions || a.skill_name.localeCompare(b.skill_name));
+    }
+
+    function renderLoads() {
+        const ranked = rankedSkills();
+        if (!changed('loads', [ranked, allLoads])) return;
+        const more = byId('loads-more');
+        more.hidden = ranked.length <= TOP_ROWS;
+        more.textContent = allLoads ? 'Show top ' + TOP_ROWS : 'Show all ' + ranked.length;
+
+        if (ranked.length === 0) {
+            byId('loads-content').replaceChildren(el('p', 'empty',
+                'Use a skill in Claude Code or Codex on this machine and it appears here within a minute.'));
             return;
         }
 
-        mcpServers.forEach(server => {
-            const div = document.createElement('div');
-            div.className = 'mcp-server-item';
-
-            const header = document.createElement('div');
-            header.className = 'mcp-server-header';
-
-            const nameSpan = document.createElement('span');
-            nameSpan.className = 'mcp-server-name';
-            nameSpan.textContent = server.name;
-
-            const sourceBadge = document.createElement('span');
-            sourceBadge.className = 'mcp-server-source';
-            sourceBadge.textContent = server.source;
-
-            const transportBadge = document.createElement('span');
-            transportBadge.className = 'mcp-server-transport';
-            transportBadge.textContent = server.transport;
-
-            header.appendChild(nameSpan);
-            header.appendChild(sourceBadge);
-            header.appendChild(transportBadge);
-
-            if (!server.enabled) {
-                const disabledBadge = document.createElement('span');
-                disabledBadge.className = 'mcp-server-disabled';
-                disabledBadge.textContent = 'disabled';
-                header.appendChild(disabledBadge);
-            }
-
-            div.appendChild(header);
-
-            const cmdDiv = document.createElement('div');
-            cmdDiv.className = 'mcp-server-cmd';
-            cmdDiv.textContent = server.command + (server.args.length ? ' ' + server.args.join(' ') : '');
-            div.appendChild(cmdDiv);
-
-            if (server.allowed_tools.length > 0) {
-                const allowed = document.createElement('div');
-                allowed.className = 'mcp-server-tools mcp-tools-allowed';
-                allowed.textContent = 'Allowed: ' + server.allowed_tools.join(', ');
-                div.appendChild(allowed);
-            }
-
-            if (server.disabled_tools.length > 0) {
-                const disabled = document.createElement('div');
-                disabled.className = 'mcp-server-tools mcp-tools-disabled';
-                disabled.textContent = 'Disabled: ' + server.disabled_tools.join(', ');
-                div.appendChild(disabled);
-            }
-
-            list.appendChild(div);
+        const head = el('tr', '', [el('th', '', 'Skill'), el('th', 'number', 'Loads'), el('th', 'number', 'Sessions')]);
+        [...head.children].forEach(th => { th.scope = 'col'; });
+        const most = ranked[0].loads;
+        const rows = ranked.slice(0, allLoads ? ranked.length : TOP_ROWS).map(s => {
+            const name = el('th', 'load-name', [el('span', '', skillName(s.skill_name)), loadBar(s, most)]);
+            name.scope = 'row';
+            return el('tr', '', [
+                name,
+                el('td', 'number', s.loads.toLocaleString()),
+                el('td', 'number sessions', s.sessions.toLocaleString()),
+            ]);
         });
+        byId('loads-content').replaceChildren(
+            el('table', 'loads', [el('thead', '', [head]), el('tbody', '', rows)]));
+    }
+
+    /** Loads per harness on a scale shared by every row. */
+    function loadBar(skill, most) {
+        const parts = Object.entries(skill.by_harness);
+        const bar = el('span', 'bar', parts.map(([name, count]) => {
+            const part = swatch(name);
+            part.style.width = (count.loads / most * 100) + '%';
+            return part;
+        }));
+        const split = parts.map(([name, count]) => harnessLabel(name) + ' ' + count.loads).join(', ');
+        bar.title = split;
+        bar.setAttribute('role', 'img');
+        bar.setAttribute('aria-label', split);
+        return bar;
+    }
+
+    // ── Recent ──
+
+    /** Milliseconds since the epoch, or 0 when unknown. SQLite writes UTC as
+     *  `YYYY-MM-DD HH:MM:SS`, which Date would read as local time. */
+    function eventTime(event) {
+        const raw = event.created_at || '';
+        return Date.parse(raw.includes('T') ? raw : raw.replace(' ', 'T') + 'Z') || 0;
+    }
+
+    /** What happened, to what: `{ name, note }`. */
+    function describeEvent(event) {
+        switch (event.type) {
+        case 'Load':
+            return { name: event.skill_name, note: '' };
+        case 'SkillInvocation':
+            return { name: event.skill_name || '', note: event.success ? 'Served over MCP' : 'Failed over MCP' };
+        case 'Validation':
+            return { name: event.skill_name || '', note: event.checks_failed?.length ? 'Validation failed' : 'Validation passed' };
+        case 'Sync':
+            return { name: 'Sync ' + (event.operation || ''), note: event.status || '' };
+        case 'RuleTrigger':
+            return { name: event.rule_name || '', note: 'Rule ' + (event.outcome || 'triggered') };
+        default: {
+            const { id, created_at, type, ...rest } = event;
+            return { name: type || 'Event', note: JSON.stringify(rest).slice(0, 80) };
+        }
+        }
+    }
+
+    function dayLabel(time) {
+        if (!time) return 'Undated';
+        const day = new Date(time);
+        const today = new Date();
+        const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
+        if (day.toDateString() === today.toDateString()) return 'Today';
+        if (day.toDateString() === yesterday.toDateString()) return 'Yesterday';
+        const year = day.getFullYear() === today.getFullYear() ? undefined : 'numeric';
+        return day.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric', year });
+    }
+
+    /** Newest first, with repeats on the same day folded into the latest one. */
+    function recentGroups() {
+        const loads = report.recent.map(load => ({ ...load, type: 'Load' }));
+        const all = harness ? loads.filter(l => l.harness === harness) : loads.concat(events);
+        all.sort((a, b) => eventTime(b) - eventTime(a));
+        const groups = new Map();
+        // The server sends the latest 100 of each kind; past 100 in the mix a
+        // busier kind would be missing.
+        all.slice(0, 100).forEach(event => {
+            const time = eventTime(event);
+            const day = dayLabel(time);
+            const { name, note } = describeEvent(event);
+            const key = [day, event.type, event.harness, name, note].join('\n');
+            const group = groups.get(key);
+            if (group) group.times += 1;
+            else groups.set(key, { day, time, name, note, harness: event.harness, times: 1 });
+        });
+        return [...groups.values()];
+    }
+
+    function renderActivity() {
+        const groups = recentGroups();
+        if (!changed('activity', [groups, recentShown])) return;
+        const list = byId('activity-list');
+        byId('activity-more').hidden = groups.length <= recentShown;
+        if (groups.length === 0) {
+            list.replaceChildren(el('p', 'empty', 'Nothing recorded yet'));
+            return;
+        }
+
+        const nodes = [];
+        let day = null;
+        let items = null;
+        groups.slice(0, recentShown).forEach(group => {
+            if (group.day !== day) {
+                day = group.day;
+                items = el('ul');
+                nodes.push(el('h3', '', day), items);
+            }
+            const clock = group.time
+                ? new Date(group.time).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+                : '';
+            const from = group.harness ? harnessLabel(group.harness) : group.note;
+            const note = el('span', 'note', group.harness ? [swatch(group.harness), from] : from);
+            if (group.times > 1) note.append(', ' + countOf(group.times, 'time'));
+            items.append(el('li', 'activity-item', [
+                el('span', 'activity-name', skillName(group.name)), el('span', 'time', clock), note,
+            ]));
+        });
+        list.replaceChildren(...nodes);
+    }
+
+    // ── Cleanup ──
+
+    function shortDate(seconds) {
+        return new Date(seconds * 1000).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' });
+    }
+
+    function renderCleanup() {
+        if (!changed('cleanup', [cleanup, [...openGroups]])) return;
+        byId('cleanup').hidden = cleanup.suggested === 0;
+        byId('cleanup-count').textContent = cleanup.suggested.toLocaleString();
+        const limits = Object.entries(cleanup.short_history).map(([name, start]) =>
+            ' ' + harnessLabel(name) + ' history here starts ' + shortDate(start) + ', so earlier use does not show.');
+        byId('cleanup-intro').textContent = 'Of ' + countOf(cleanup.installed, 'installed skill')
+            + ', these look redundant or out of use.' + limits.join('');
+
+        const list = byId('cleanup-list');
+        const focused = document.activeElement?.closest?.('.cleanup-group')?.dataset.reason;
+        list.replaceChildren(...cleanup.groups.map(cleanupGroup));
+        if (focused) list.querySelector('[data-reason="' + focused + '"] button')?.focus();
+    }
+
+    function cleanupGroup(group) {
+        const text = CLEANUP_GROUPS[group.reason];
+        const shown = openGroups.get(group.reason);
+        const toggle = el('button', 'row-toggle', [
+            el('span', '', text.title), el('span', 'number', group.total.toLocaleString()),
+        ]);
+        toggle.type = 'button';
+        toggle.setAttribute('aria-expanded', String(shown !== undefined));
+        toggle.addEventListener('click', () => {
+            if (shown === undefined) openGroups.set(group.reason, CLEANUP_ROWS);
+            else openGroups.delete(group.reason);
+            renderCleanup();
+        });
+        const item = el('li', 'cleanup-group', [toggle]);
+        item.dataset.reason = group.reason;
+        if (shown === undefined) return item;
+
+        const details = el('div', 'row-details', [
+            el('p', '', text.why(cleanup.unused_days)),
+            el('ul', '', group.items.slice(0, shown).map(entry => {
+                const row = el('li', 'cleanup-item', [
+                    el('span', '', skillName(entry.name)), el('span', 'note', entry.path),
+                ]);
+                if (group.reason === 'old_version') {
+                    row.append(el('span', 'note', countOf(entry.skills, 'skill') + ', replaced by '
+                        + entry.kept.split('/').pop()));
+                } else if (entry.kept) row.append(el('span', 'note', 'Same as ' + entry.kept));
+                else row.append(el('span', 'note', entry.last_used
+                    ? 'Last loaded ' + shortDate(entry.last_used) : 'No load recorded'));
+                return row;
+            })),
+        ]);
+        if (shown < group.items.length) {
+            const more = el('button', 'more', 'Show more');
+            more.type = 'button';
+            more.addEventListener('click', () => {
+                openGroups.set(group.reason, shown + 20);
+                renderCleanup();
+            });
+            details.append(more);
+        } else {
+            const listed = group.items.reduce((sum, entry) => sum + entry.skills, 0);
+            if (listed < group.total) {
+                details.append(el('p', 'note', 'These are the first ' + listed + ' of '
+                    + group.total.toLocaleString() + '.'));
+            }
+        }
+        item.append(details);
+        return item;
+    }
+
+    // ── Installed skills ──
+
+    /** Discovery names a skill by its file; the folder is the part people know. */
+    function displayName(skill) {
+        return skill.name.replace(/\/SKILL\.md$/i, '');
+    }
+
+    function loadsOf(skill) {
+        return report.skills.find(s => s.skill_name === skill.usage_name);
+    }
+
+    function renderSkills() {
+        const visible = skills.slice(0, skillsShown).map(skill => ({ ...skill, usage: loadsOf(skill) }));
+        if (skillsTotal === null || !changed('skills', [visible, skillsTotal])) return;
+        byId('skill-count').textContent = skillsTotal.toLocaleString();
+
+        const left = skillsTotal - visible.length;
+        const more = byId('skills-more');
+        more.hidden = left <= 0;
+        more.textContent = 'Show ' + Math.min(PAGE_SIZE, left) + ' more';
+
+        const list = byId('skill-list');
+        if (visible.length === 0) {
+            list.replaceChildren(el('li', 'empty', 'No skills found'));
+            return;
+        }
+        const focused = document.activeElement?.closest?.('.skill-item')?.dataset.path;
+        list.replaceChildren(...visible.map(skillItem));
+        if (focused) {
+            [...list.children].find(item => item.dataset.path === focused)?.querySelector('button').focus();
+        }
+    }
+
+    function skillItem(skill) {
+        const button = el('button', 'row-toggle', [
+            el('span', 'skill-name', displayName(skill)),
+            el('span', 'skill-loads', skill.usage ? countOf(skill.usage.loads, 'load') : ''),
+            el('span', 'skill-source', skill.source),
+        ]);
+        button.type = 'button';
+        const item = el('li', 'skill-item', [button]);
+        item.dataset.path = skill.path;
+
+        const setOpen = open => {
+            button.setAttribute('aria-expanded', String(open));
+            item.querySelector('.skill-details')?.remove();
+            if (open) item.append(skillDetails(skill));
+        };
+        button.addEventListener('click', () => {
+            const opening = openSkill !== skill.path;
+            if (openSkill !== null) {
+                const other = byId('skill-list').querySelector('[aria-expanded="true"]');
+                if (other && other !== button) {
+                    // Closing one above would pull the tapped row off the screen.
+                    const before = button.getBoundingClientRect().top;
+                    other.setAttribute('aria-expanded', 'false');
+                    other.parentElement.querySelector('.skill-details')?.remove();
+                    window.scrollBy(0, button.getBoundingClientRect().top - before);
+                }
+            }
+            openSkill = opening ? skill.path : null;
+            setOpen(opening);
+        });
+        setOpen(openSkill === skill.path);
+        return item;
+    }
+
+    function addEntry(dl, label, value) {
+        dl.append(el('dt', '', label), el('dd', '', value));
+    }
+
+    function skillDetails(skill) {
+        const details = el('div', 'row-details skill-details');
+        details.append(el('p', '', skill.description || 'This skill has no description.'));
+        const dl = el('dl');
+        if (skill.usage) {
+            Object.entries(skill.usage.by_harness).forEach(([name, count]) => {
+                addEntry(dl, harnessLabel(name), countOf(count.loads, 'load') + ' in ' + countOf(count.sessions, 'session'));
+            });
+        } else {
+            addEntry(dl, 'Loads', 'None recorded');
+        }
+        addEntry(dl, 'Path', skill.path);
+        details.append(dl);
+
+        apiFetch('/api/metrics/skills/' + encodeURIComponent(skill.name))
+            .then(readJson)
+            .then(data => {
+                // Nothing served over MCP, so nothing was measured.
+                if (!data.total_invocations) return;
+                addEntry(dl, 'Served over MCP', countOf(data.total_invocations, 'time')
+                    + (data.failed_invocations ? ', ' + data.failed_invocations + ' failed' : '')
+                    + ', ' + data.avg_duration_ms.toFixed(1) + ' ms on average');
+                if (data.total_tokens > 0) addEntry(dl, 'Tokens', data.total_tokens.toLocaleString());
+            })
+            .catch(e => console.error('Failed to fetch skill stats:', e));
+        return details;
+    }
+
+    /** Changes what the skill list should hold; undone if it cannot be read. */
+    async function changeSkills(change, undo) {
+        change();
+        try {
+            await loadSkills();
+        } catch (e) {
+            undo();
+            showNotice([e]);
+        }
+    }
+
+    async function toggleSort() {
+        const previous = sortOrder;
+        await changeSkills(
+            () => { sortOrder = previous === 'alpha' ? 'discovery' : 'alpha'; },
+            () => { sortOrder = previous; });
+        byId('sort-btn').textContent = sortOrder === 'alpha' ? 'Sort: A-Z' : 'Sort: Discovery';
+    }
+
+    // ── MCP servers ──
+
+    function renderMcpServers(servers, unavailable) {
+        if (!changed('mcp', [servers, unavailable])) return;
+        byId('mcp-count').textContent = unavailable ? '' : servers.length;
+        const list = byId('mcp-list');
+        if (unavailable || servers.length === 0) {
+            list.replaceChildren(el('p', 'empty', unavailable || 'No MCP servers found'));
+            return;
+        }
+        list.replaceChildren(el('ul', '', servers.map(server => {
+            const item = el('li', 'mcp-server-item', [
+                el('span', 'mcp-server-name', server.name),
+                el('span', 'note', server.source + ', ' + server.transport + (server.enabled ? '' : ', turned off')),
+                el('code', '', [server.command, ...server.args].filter(Boolean).join(' ')),
+            ]);
+            if (server.allowed_tools.length) item.append(el('span', 'note', 'Allowed: ' + server.allowed_tools.join(', ')));
+            if (server.disabled_tools.length) item.append(el('span', 'note', 'Disabled: ' + server.disabled_tools.join(', ')));
+            return item;
+        })));
     }
 
     // Initialize once
     function init() {
-        refresh().then(setupInfiniteScroll);
+        byId('sort-btn').addEventListener('click', toggleSort);
+        byId('loads-more').addEventListener('click', () => { allLoads = !allLoads; renderLoads(); });
+        byId('activity-more').addEventListener('click', () => { recentShown += 20; renderActivity(); });
+        byId('skills-more').addEventListener('click', () => changeSkills(
+            () => { skillsShown += PAGE_SIZE; },
+            () => { skillsShown -= PAGE_SIZE; }));
+        refresh();
         setInterval(refresh, 30000);
-
-        const sortBtn = document.getElementById('sort-btn');
-        if (sortBtn) sortBtn.addEventListener('click', toggleSort);
     }
 
     if (document.readyState === 'loading') {
