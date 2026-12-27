@@ -38,6 +38,10 @@ skrills sync-all --to codex --skip-existing-commands
 
 Add `--skip-existing-commands` to preserve local command files. The sync is byte-for-byte, so non-UTF-8 commands are preserved.
 
+### Will syncing overwrite my existing skills?
+
+Only when you run a `sync` command, and `--skip-existing-commands` protects local command files. Sync takes a snapshot first, so `skrills sync-rollback` restores what it overwrote.
+
 ### How do I validate skills for Codex compatibility?
 
 Use the `validate` command:

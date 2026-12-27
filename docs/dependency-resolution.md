@@ -74,7 +74,7 @@ resolve(skill, registry, options) -> Result<ResolutionResult>:
         resolved.push(skill)  # Post-order = deps before dependents
 
     visit(skill, 0, "root")
-    return ResolutionResult { resolved, warnings, success: true }
+    return ResolutionResult { resolved, warnings }
 ```
 
 ## MCP Tool: `resolve-dependencies`
@@ -199,8 +199,6 @@ pub struct ResolutionResult {
     pub resolved: Vec<ResolvedDependency>,
     /// Warnings (e.g., skipped optional deps).
     pub warnings: Vec<String>,
-    /// Whether resolution was successful.
-    pub success: bool,
 }
 
 /// Errors during resolution.

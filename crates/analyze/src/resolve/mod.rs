@@ -107,7 +107,6 @@ mod tests {
         let resolver = DependencyResolver::new(&registry, ResolveOptions::default());
         let result = resolver.resolve("standalone").unwrap();
 
-        assert!(result.success);
         assert_eq!(result.resolved.len(), 1);
         assert_eq!(result.resolved[0].name, "standalone");
     }
@@ -354,7 +353,6 @@ mod tests {
 
         let result = graph.resolve("standalone").unwrap();
 
-        assert!(result.success);
         assert_eq!(result.resolved.len(), 1);
         assert_eq!(result.resolved[0].name, "standalone");
     }
@@ -883,7 +881,6 @@ mod tests {
         let result = resolver.resolve("parent").unwrap();
 
         // Then resolution succeeds with warning
-        assert!(result.success);
         assert_eq!(result.resolved.len(), 1);
         assert!(!result.warnings.is_empty());
         assert!(result.warnings[0].contains("optional"));

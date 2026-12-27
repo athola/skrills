@@ -4675,11 +4675,8 @@ version = "0.10.0"
 dependencies = [
  "anyhow",
  "dirs 7.0.0",
- "hex",
- "rusqlite",
  "serde",
  "serde_json",
- "sha2 0.11.3",
  "skrills-test-utils",
  "tempfile",
  "tracing",
@@ -4738,7 +4735,6 @@ dependencies = [
  "thiserror 2.0.21",
  "time",
  "tracing",
- "url",
 ]
 
 [[package]]

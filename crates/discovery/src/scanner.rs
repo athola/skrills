@@ -9,7 +9,6 @@ use pathdiff::diff_paths;
 use rayon::prelude::*;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 use walkdir::WalkDir;
 
 /// Default maximum depth for skill discovery.
@@ -38,50 +37,6 @@ const IGNORE_DIRS: &[&str] = &[
     ".cache",
     ".tox",
 ];
-
-/// Configuration for skill discovery.
-#[derive(Debug, Clone)]
-pub struct DiscoveryConfig {
-    /// Root directories to scan for skills.
-    pub roots: Vec<SkillRoot>,
-    /// Cache time-to-live duration.
-    pub cache_ttl_ms: Duration,
-    /// Ordered list of skill sources to override default priority.
-    pub priority_override: Option<Vec<SkillSource>>,
-    /// Maximum directory depth for scanning.
-    pub max_depth: usize,
-}
-
-impl DiscoveryConfig {
-    /// Creates a new `DiscoveryConfig`.
-    pub fn new(
-        roots: Vec<SkillRoot>,
-        cache_ttl_ms: Duration,
-        priority_override: Option<Vec<SkillSource>>,
-    ) -> Self {
-        Self {
-            roots,
-            cache_ttl_ms,
-            priority_override,
-            max_depth: DEFAULT_MAX_DEPTH,
-        }
-    }
-
-    /// Creates a new `DiscoveryConfig` with a custom max depth.
-    pub fn with_max_depth(
-        roots: Vec<SkillRoot>,
-        cache_ttl_ms: Duration,
-        priority_override: Option<Vec<SkillSource>>,
-        max_depth: usize,
-    ) -> Self {
-        Self {
-            roots,
-            cache_ttl_ms,
-            priority_override,
-            max_depth,
-        }
-    }
-}
 
 /// Returns the default skill source priority.
 pub fn default_priority() -> Vec<SkillSource> {
@@ -790,15 +745,6 @@ pub fn extra_skill_roots(extra: &[PathBuf]) -> Vec<SkillRoot> {
             source: SkillSource::Extra(u32::try_from(i).unwrap_or(u32::MAX)),
         })
         .collect()
-}
-
-/// Returns default skill roots using the user's home directory.
-///
-/// Returns an empty vector if the home directory cannot be determined.
-pub fn default_roots_auto() -> Vec<SkillRoot> {
-    dirs::home_dir()
-        .map(|home| default_roots(&home))
-        .unwrap_or_default()
 }
 
 /// Returns skill roots from custom directories, or the roots `settings`
@@ -1721,18 +1667,6 @@ mod tests {
             1,
             "Skill at depth 3 should be found with max_depth=4"
         );
-    }
-
-    #[test]
-    fn test_discovery_config_default_max_depth() {
-        let config = DiscoveryConfig::new(vec![], Duration::from_millis(1000), None);
-        assert_eq!(config.max_depth, DEFAULT_MAX_DEPTH);
-    }
-
-    #[test]
-    fn test_discovery_config_with_custom_max_depth() {
-        let config = DiscoveryConfig::with_max_depth(vec![], Duration::from_millis(1000), None, 5);
-        assert_eq!(config.max_depth, 5);
     }
 
     // ============================================================

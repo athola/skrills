@@ -640,9 +640,8 @@ impl SkillService {
             if claude_projects.exists() {
                 match run_blocking(|| parse_claude_sessions(&claude_projects)) {
                     Ok(events) if events.len() >= 10 => {
-                        // Empirical generation requires BehavioralEvent data with tool
-                        // sequences and file accesses. Currently we only have basic
-                        // SkillUsageEvent data. This feature is in preview.
+                        // Empirical generation needs tool sequences and file
+                        // accesses; the session parsers only yield skill uses.
                         // Nothing is generated on this path, so report it as
                         // not done rather than as a success.
                         let preview_msg = format!(

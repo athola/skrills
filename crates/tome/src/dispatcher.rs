@@ -14,7 +14,7 @@
 //!   the configured per-hour fetch budget even under continuous
 //!   churn.
 //! - **Persistence (R10)**: bucket state serializes to
-//!   `~/.skrills/research-quota.json` on every successful dispatch
+//!   the path given to [`BucketedBudget::persistent`] on every successful dispatch
 //!   and on graceful shutdown. On startup the bucket restores and
 //!   refills pro-rata by elapsed wall-clock since the last save.
 //!   This mitigates the "restart to reset quota" exploit raised in
@@ -55,24 +55,9 @@ use skrills_snapshot::{ResearchBudget, ResearchChannel, WindowSnapshot};
 
 use crate::error::TomeResult;
 
-/// Default fetches-per-hour budget when constructing a
-/// [`BucketedBudget`] via [`BucketedBudget::in_memory`] or
-/// [`BucketedBudget::persistent`].
-pub const DEFAULT_RESEARCH_RATE_PER_HOUR: u32 = 10;
-
 /// Default per-fingerprint TTL for the inhibit window. Identical
 /// fingerprints within this duration collapse to one fetch.
 pub const DEFAULT_FINGERPRINT_TTL: Duration = Duration::from_secs(60 * 60);
-
-/// Group/coalesce window for the dispatcher.
-#[deprecated(
-    since = "0.9.1",
-    note = "never read: same-fingerprint requests collapse over the fingerprint TTL"
-)]
-pub const DEFAULT_GROUP_WINDOW: Duration = Duration::from_secs(30);
-
-/// Persistence file name (lives under the user's home directory).
-pub const QUOTA_FILE_NAME: &str = "research-quota.json";
 
 /// Persistent state for the token bucket. Saved on every successful
 /// dispatch and on graceful shutdown.
@@ -357,12 +342,6 @@ impl BucketedBudget {
         })
     }
 
-    /// Override the per-fingerprint TTL.
-    pub fn with_fingerprint_ttl(mut self, ttl: Duration) -> Self {
-        self.fingerprint_ttl = ttl;
-        self
-    }
-
     /// Snapshot the current bucket state (for status-bar display).
     pub fn current_state(&self) -> PersistedBucket {
         self.inner.lock().bucket.clone()
@@ -570,11 +549,6 @@ pub enum DispatchVerdict {
     InhibitedByHigherConfidence,
     /// Token bucket empty; refusing to dispatch.
     QuotaExhausted,
-}
-
-/// Default persistence path: `~/.skrills/research-quota.json`.
-pub fn default_persistence_path() -> Option<PathBuf> {
-    dirs::home_dir().map(|home| home.join(".skrills").join(QUOTA_FILE_NAME))
 }
 
 /// Persist the bucket atomically: write to a per-pid sibling temp

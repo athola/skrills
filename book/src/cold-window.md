@@ -223,8 +223,7 @@ TUI panes        SSE handler     Tome worker
 Resource bounds (R11 mitigation): the broadcast channel caps at 16
 queued snapshots. Lagging subscribers drop and the SSE handler emits
 a `status` banner ("subscriber lagged by N ticks") rather than
-blocking the producer. The activity ring caps at 100 entries with
-oldest-evict.
+blocking the producer.
 
 ## Token thresholds
 

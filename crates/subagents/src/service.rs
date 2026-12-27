@@ -157,11 +157,6 @@ impl SubagentService {
         Self::with_store_and_registry_with_config(store, default_backend, registry, file_config)
     }
 
-    pub fn with_store(store: Arc<dyn RunStore>, default_backend: BackendKind) -> Result<Self> {
-        let registry = Arc::new(AgentRegistry::discover()?);
-        Self::with_store_and_registry(store, default_backend, registry)
-    }
-
     pub fn with_store_and_registry(
         store: Arc<dyn RunStore>,
         default_backend: BackendKind,

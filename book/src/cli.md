@@ -522,7 +522,7 @@ Generate a new skill via GitHub search, LLM generation, empirical patterns, or b
 ```bash
 skrills create-skill my-new-skill --description "Helps with testing"
 skrills create-skill my-new-skill --description "..." --method github
-skrills create-skill my-new-skill --description "..." --method empirical  # From session patterns
+skrills create-skill my-new-skill --description "..." --method llm
 skrills create-skill my-new-skill --description "..." --dry-run  # Preview
 skrills create-skill --template list                         # List built-in templates
 skrills create-skill my-new-skill --template debugging --target codex
@@ -543,7 +543,7 @@ skrills create-skill my-new-skill --template debugging --target codex
 
 The built-in templates are `debugging`, `code-review`, `testing`, `documentation`, and `refactoring`. They are compiled into the binary, so `--template` makes no network or LLM call. Each run renders `name` and `description` frontmatter plus the template body, then checks the result against the target's validator before writing (Cursor has no validator of its own and is checked against all three). Without `--target-dir` the skill goes to `~/.claude/skills`, `~/.agents/skills` (Codex), `~/.copilot/skills`, or `~/.cursor/skills`. Like the other methods, it refuses to replace an existing `SKILL.md`. An unknown template name fails and lists the valid names.
 
-The `empirical` method analyzes Claude Code and Codex CLI session history to extract successful tool sequences and failure anti-patterns. It clusters similar sessions and generates skills based on observed behavior.
+The `empirical` method is not implemented yet: it reads Claude Code session history, reports how many events it found, and creates no skill. Use `llm` or `both` instead.
 
 ### search-skills-github
 

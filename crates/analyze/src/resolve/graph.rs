@@ -269,11 +269,7 @@ impl DependencyGraph {
         let mut warnings = self.build_warnings.clone();
         warnings.extend(cached.warnings.clone());
 
-        ResolutionResult {
-            resolved,
-            warnings,
-            success: true,
-        }
+        ResolutionResult { resolved, warnings }
     }
 
     /// Get the number of skills in the graph.

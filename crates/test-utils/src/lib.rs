@@ -145,24 +145,6 @@ pub fn skill_md(name: &str, description: &str, body: &str) -> String {
     )
 }
 
-/// Build a SKILL.md string with arbitrary extra frontmatter keys. Pass
-/// `extra` as already-formatted YAML lines (without trailing newline),
-/// e.g. `"version: 1.0.0\ndepends:\n  - base"`. Use this for tests that
-/// vary frontmatter shape per case.
-///
-/// # Example
-/// ```
-/// use skrills_test_utils::skill_md_with_extras;
-/// let s = skill_md_with_extras("foo", "demo", "version: 1.0.0", "# Body");
-/// assert!(s.contains("version: 1.0.0\n---"));
-/// ```
-pub fn skill_md_with_extras(name: &str, description: &str, extra: &str, body: &str) -> String {
-    format!(
-        "---\nname: {}\ndescription: {}\n{}\n---\n{}",
-        name, description, extra, body
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

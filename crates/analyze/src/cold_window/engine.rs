@@ -39,7 +39,7 @@ use super::cadence::{CadenceStrategy, LoadAwareCadence};
 use super::diff::FieldwiseDiff;
 use super::plugin_health::{CollectorOutput, MalformedPlugin};
 use super::traits::{AlertHistory, AlertPolicy, DiffField, HintScorer, SnapshotDiff};
-use super::{ActivityRing, ACTIVITY_RING_CAPACITY, SNAPSHOT_CHANNEL_CAPACITY};
+use super::SNAPSHOT_CHANNEL_CAPACITY;
 
 use tokio::sync::broadcast;
 
@@ -236,7 +236,6 @@ pub const SUBSCRIBERLESS_LOG_INTERVAL: u32 = 100;
 /// must replace it via [`ColdWindowEngine::with_kill_switch`].
 pub struct ColdWindowEngine {
     tx: broadcast::Sender<Arc<WindowSnapshot>>,
-    activity: Arc<Mutex<ActivityRing>>,
     cadence: Box<dyn CadenceStrategy>,
     alert_policy: Box<dyn AlertPolicy>,
     hint_scorer: Box<dyn HintScorer>,
@@ -296,9 +295,6 @@ impl ColdWindowEngine {
         let budget_ceiling = alert_policy.budget_ceiling().unwrap_or(u64::MAX);
         Self {
             tx,
-            activity: Arc::new(Mutex::new(ActivityRing::with_capacity(
-                ACTIVITY_RING_CAPACITY,
-            ))),
             cadence,
             alert_policy,
             hint_scorer,
@@ -351,21 +347,6 @@ impl ColdWindowEngine {
     /// holding a single long-lived receiver.
     pub fn bus_sender(&self) -> broadcast::Sender<Arc<WindowSnapshot>> {
         self.tx.clone()
-    }
-
-    /// Number of currently attached subscribers.
-    pub fn subscriber_count(&self) -> usize {
-        self.tx.receiver_count()
-    }
-
-    /// Append an activity entry to the bounded ring.
-    pub fn record_activity(&self, entry: impl Into<String>) {
-        self.activity.lock().push(entry.into());
-    }
-
-    /// Snapshot the activity ring (oldest first).
-    pub fn activity_snapshot(&self) -> Vec<String> {
-        self.activity.lock().snapshot()
     }
 
     /// Snapshot the carried alert history (for tests and the status bar).

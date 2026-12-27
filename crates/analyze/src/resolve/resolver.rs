@@ -43,7 +43,6 @@ impl<'a, R: SkillRegistry> DependencyResolver<'a, R> {
         Ok(ResolutionResult {
             resolved: walk.resolved,
             warnings: walk.warnings,
-            success: true,
         })
     }
 

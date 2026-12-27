@@ -20,7 +20,7 @@ Codex CLI, GitHub Copilot CLI, and Cursor**, all from a single Rust binary.
 [Install](book/src/installation.md) ·
 [User Guide](https://athola.github.io/skrills/) ·
 [CLI Reference](book/src/cli.md) ·
-[FAQ](docs/FAQ.md) ·
+[FAQ](book/src/faq.md) ·
 [Changelog](book/src/changelog.md)
 
 ## Install
@@ -164,7 +164,7 @@ project_roots = ["~/src"]                # project_dir a client may have analyze
 ```
 
 See [security docs](docs/security.md) for TLS setup and the
-[FAQ](docs/FAQ.md) for environment variables.
+[FAQ](book/src/faq.md) for environment variables.
 
 Without network access, set `SKRILLS_OFFLINE=1` or pass `--offline`:
 research and GitHub search serve cached answers, and sync, `validate`
