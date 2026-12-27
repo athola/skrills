@@ -3,8 +3,7 @@
 ## Document Status
 
 **Version**: 1.0
-**Last Updated**: 2025-11-30
-**Owner**: Security Team
+**Last Updated**: 2026-12-27
 
 ---
 
@@ -175,7 +174,7 @@ flowchart TD
 **See**: Rate Limiting Configuration (TODO: create docs/rate-limiting.md)
 
 #### Audit Logging
-- Authentication failures at a level that is on by default (they are logged at `debug` today).
+- The client address on authentication failures (wrong and malformed tokens are logged at `warn`, without it).
 - Authorization decision recording.
 - Configuration change tracking.
 - Skill access auditing.
@@ -227,12 +226,10 @@ flowchart TD
 ## Compliance Considerations
 
 ### GDPR (User Prompts as Personal Data)
-Subagent runs keep their prompts and outputs in `~/.codex/subagents/runs.json`, and persisted analytics keep command history text in `~/.skrills/analytics_cache.json`. Delete those files to remove the data.
+Subagent runs keep their prompts and outputs in `~/.codex/subagents/runs.json`, and persisted analytics keep command history text in `~/.skrills/analytics_cache.json`. `~/.skrills/metrics.db` keeps session IDs with the skills each session loaded, but no prompt text. Delete those files to remove the data.
 
 ### Security Frameworks
-- **OWASP Top 10**: Mitigations address Injection, Broken Authentication, and Sensitive Data Exposure.
-- **CWE Top 25**: Mitigations address Path Traversal, Missing Authentication, and Resource Exhaustion.
-- **NIST CSF**: Practices align with Identify, Protect, Detect, Respond, and Recover functions.
+`skrills` has not been assessed against the OWASP Top 10, the CWE Top 25 or the NIST Cybersecurity Framework.
 
 **See**: [Compliance section in Audit Logging](audit-logging.md#compliance)
 
@@ -299,4 +296,4 @@ Review and update this threat model:
 
 ---
 
-*This document is maintained by the `skrills` security team. Contact: `security@example.com`.*
+To report a vulnerability, see [Vulnerability Reporting](security.md#vulnerability-reporting).

@@ -37,7 +37,8 @@ Results are breadth-first, nearest first. The skill itself is never listed, even
 | Type | Meaning |
 |------|---------|
 | `missing_module`, `missing_reference`, `missing_script`, `missing_asset`, `missing_file` | The skill links to a local file that does not exist |
-| `unresolved_skill` | A dependency is not among the discovered skills |
+
+A link to a skill that exists but was not discovered is not reported.
 
 ## MCP Resource Reads
 

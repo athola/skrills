@@ -131,7 +131,9 @@ Naming CORS origins also switches on `Origin` validation for the MCP endpoint, s
 - **Sizes**: MCP request bodies over HTTP are limited to 4 MiB and live HTTP sessions to 64. Discovery reads only the first 64 KiB of a skill file larger than 1 MiB. These limits are fixed, and reading or validating a skill loads the whole file.
 
 #### Data Protection
-Subagent runs are saved with their prompt and output in `~/.codex/subagents/runs.json`. When analytics are persisted, `~/.skrills/analytics_cache.json` holds text from the Claude and Codex command history and keywords from prompts. Both files are readable only by their owner on Unix. The other files `skrills` keeps are listed in [Persistence](../book/src/persistence.md).
+Subagent runs are saved with their prompt and output in `~/.codex/subagents/runs.json`. When analytics are persisted, `~/.skrills/analytics_cache.json` holds text from the Claude and Codex command history and keywords from prompts. Both files are readable only by their owner on Unix.
+
+`~/.skrills/metrics.db` holds skill names, session IDs and load times, and no prompt text. Skill loads stay in it until you delete it. `skrills` sets no permissions on this file, so your umask decides who can read it. [Persistence](../book/src/persistence.md#usage-metrics) lists its contents and the other files `skrills` keeps.
 
 ---
 
@@ -174,44 +176,31 @@ Subagent runs are saved with their prompt and output in `~/.codex/subagents/runs
 The primary trust boundaries lie between the user account (trusted), the Skrills process running as that user, and the skill files they control. Communication channels like standard I/O or the network, as well as the MCP clients themselves (especially remote ones), are treated as untrusted boundaries.
 
 ### Security Assumptions
-We assume the user account, the `skrills` process, and local skill files are trusted entities. Conversely, we treat all network traffic and external skill content as untrusted, requiring strict validation.
+We assume the user account, the `skrills` process, and local skill files are trusted entities. Conversely, we treat all network traffic and external skill content as untrusted.
 
 ### Defense Strategy
-We apply rigorous input validation at all trust boundaries and strict path sanitization for filesystem access. HTTP traffic is authenticated and encrypted only when you set a token and TLS. The server never executes skill content.
+The checks on untrusted input are the ones listed under [Input Validation](#input-validation); there is no general validation layer. HTTP traffic is authenticated and encrypted only when you set a token and TLS. The server never executes skill content.
 
 ---
 
 ## Vulnerability Reporting
 
-### Reporting Security Issues
-**IMPORTANT**: Do not create public GitHub issues for reporting security vulnerabilities.
-**Instead**:
-1. Contact the security team directly via email at `security@example.com`.
-2. Your report should include a clear description of the vulnerability, precise reproduction steps, the potential impact, and an optional suggestion for a fix.
+This project has no private reporting channel yet: GitHub's private vulnerability reporting is not enabled on the repository, and there is no security mailbox.
 
-**Response Service Level Agreement (SLA)**:
-- Initial response within 48 hours.
-- Triage completed within 1 week.
-- Fix timeline determined by the severity of the vulnerability.
+1. [Open an issue](https://github.com/athola/skrills/issues/new) that says you have a security report and asks for a private way to send it. Leave out what the flaw is, where it is and how to use it, because the issue is public.
+2. Once you have a private channel, send a description, the steps to reproduce it, the impact and, if you have one, a fix.
 
-### Security Advisory Process
-1. Private disclosure of the vulnerability to project maintainers.
-2. Coordinated patch development.
-3. Publishing a security advisory (typically via GitHub Security Advisory).
-4. Assigning a Common Vulnerabilities and Exposures (CVE) identifier, if applicable.
-5. Public disclosure, after a patch is made available.
+There is no guaranteed response time.
 
 ---
 
 ## Compliance
 
 ### Industry Standards
-- **OWASP Top 10**: Mitigations for Top 10 vulnerabilities are documented.
-- **CWE Top 25**: The Threat Model addresses the 25 most dangerous software errors.
-- **NIST Cybersecurity Framework**: Security posture aligns with NIST CSF.
+`skrills` has not been assessed against the OWASP Top 10, the CWE Top 25 or the NIST Cybersecurity Framework. The [threat model](threat-model.md) lists the threats that were considered and what is done about each.
 
 ### Data Privacy
-- `skrills` keeps its data on the machine it runs on. That includes personal data: subagent prompts and outputs, command history in the analytics cache, and usage metrics.
+- `skrills` keeps its data on the machine it runs on. That includes personal data: subagent prompts and outputs, command history in the analytics cache, and which skills each session loaded.
 - `skrills` holds no compliance certification and has no audit trail that would serve as SOC 2 evidence; see [Audit Logging](audit-logging.md).
 
 **See**: [Compliance section in Audit Logging](audit-logging.md#compliance)
@@ -225,6 +214,7 @@ We apply rigorous input validation at all trust boundaries and strict path sanit
 ```yaml
 # .github/workflows/audit.yml (pushes, pull requests and weekly)
 - run: cargo audit
+- run: cargo deny check advisories
 - run: cargo deny check licenses
 - run: cargo deny check bans
 - run: cargo deny check sources
@@ -256,13 +246,6 @@ When deploying in containers (e.g., Docker/Podman), use a `distroless` base imag
 ### Network Hardening
 - **Firewall Rules (iptables)**: Implement stringent firewall rules to allow only necessary ports and rate-limit incoming connections.
 - **Network Segmentation**: Restrict access to skill directories and require VPN for administrative access when exposing the MCP server.
-
----
-
-## Security Contacts
-
-- **Security Team**: `security@example.com`
-- **Vulnerability Disclosure**: `security@example.com`
 
 ---
 

@@ -11,12 +11,13 @@ Logs go to stderr as text. stdout carries command output and, in stdio mode, the
 | Event | Target | Level |
 |-------|--------|-------|
 | Startup: bind address, protocol, whether auth is on, CORS and allowed hosts | `skrills::http` | `info` |
-| Bearer token missing, malformed or wrong | `skrills::http::auth` | `debug` |
+| Bearer token wrong, or the `Authorization` header malformed | `skrills::http::auth` | `warn` |
+| No `Authorization` header | `skrills::http::auth` | `debug` |
 | Bearer token accepted | `skrills::http::auth` | `debug` |
 | Request refused for its `Host` header | `skrills::http::host` | `warn` |
 | New MCP session refused at the session limit | `skrills::http` | `warn` |
 
-Authentication lines carry the request path and request ID, never the token. They do not record the client's address. They are off at the default level, so turn them on for a network-exposed server:
+Authentication lines carry the request path and request ID, never the token. They do not record the client's address. A request without a token stays at `debug` because the dashboard page sends one before it asks for the token. To log those requests and accepted tokens as well:
 
 ```bash
 RUST_LOG=info,skrills::http::auth=debug skrills serve --http 127.0.0.1:3000 2>> skrills.log
@@ -34,11 +35,11 @@ RUST_LOG=info,skrills::http::auth=debug skrills serve --http 127.0.0.1:3000 2>> 
 
 ## Alerting
 
-With the `debug` line above enabled, a log pipeline can alert on:
+A log pipeline can alert on:
 
 | Alert | Condition |
 |-------|-----------|
-| Repeated authentication failures | Many `Auth failed` lines in a short time |
+| Repeated authentication failures | Many `Auth failed` lines in a short time. At the default level these are wrong or malformed tokens only |
 | Possible DNS rebinding | `Refused a Host outside the allow-list` |
 | Unexpected restarts | Repeated `Starting MCP server` lines |
 
@@ -46,7 +47,7 @@ With the `debug` line above enabled, a log pipeline can alert on:
 
 ## Compliance
 
-These logs are not enough on their own for SOC 2 or similar audits: authentication lines are off by default, name no actor, and can be edited by whoever owns the file. If you need an audit trail, put the server behind a proxy that authenticates users and keeps its own access log.
+These logs are not enough on their own for SOC 2 or similar audits: accepted tokens are not logged by default, no line names an actor, and the file can be edited by whoever owns the file. If you need an audit trail, put the server behind a proxy that authenticates users and keeps its own access log.
 
 Request paths in the logs can include skill names. Files that hold prompt text are listed under [Data Protection](security.md#data-protection).
 
