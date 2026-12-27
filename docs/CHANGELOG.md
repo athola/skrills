@@ -50,7 +50,9 @@
 
 - **Release and CI**: a tag that does not match the crate version is refused before a GitHub release exists. The subagent end-to-end tests run on Linux, the coverage job that ran no tests is gone, and a manual integration run honours `test_type`. `update_plugin_registrations.py` exits 1 for an unreadable `plugin.json` or an unknown plugin name.
 
-- **Security: `/api/rules`**: hook commands no longer show the value of a secret header such as `X-Api-Key` (everything after the header name is withheld) or the password in `curl -u user:password`.
+- **Security: `/api/rules`**: hook commands no longer show the value of a secret header such as `X-Api-Key` (everything after the header name is withheld) or the password in `curl -u user:password`, however the flag is written (`-su`, `-U`, `--proxy-user`).
+
+- **Security: new client config files are private**: when `skrills setup` creates a config file, only its owner can read it. An existing file keeps its permissions.
 
 - **Security: dashboard auth**: only the dashboard's own files skip the auth token; any other `/static/` path used to reach the MCP service without it.
 

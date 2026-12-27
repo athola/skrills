@@ -67,12 +67,32 @@ fn looks_secret(name: &str) -> bool {
     SECRET_MARKERS.iter().any(|m| lower.contains(m))
 }
 
+/// Whether the next argument is curl's `user:password`: `--user`,
+/// `--proxy-user`, `-u`, `-U`, or a short-flag cluster ending in one (`-su`).
+fn is_user_flag(arg: &str) -> bool {
+    match arg.strip_prefix('-') {
+        Some(long) if long.starts_with('-') => matches!(long, "-user" | "-proxy-user"),
+        Some(cluster) => {
+            cluster.ends_with(['u', 'U']) && cluster.chars().all(|c| c.is_ascii_alphabetic())
+        }
+        None => false,
+    }
+}
+
+/// Whether `name`, the text before a `:`, is a user flag with its value
+/// attached: `--user=me`, `-ume`, `-sume`.
+fn has_attached_user(name: &str) -> bool {
+    name.starts_with("--user=")
+        || name.starts_with("--proxy-user=")
+        || (name.starts_with('-') && !name.starts_with("--") && name.contains(['u', 'U']))
+}
+
 /// Redact secret-looking values in a command line.
 ///
 /// Handles `--flag value`, `--flag=value`, `NAME=value`, header-style
 /// arguments such as `Authorization: Bearer ...`, and URLs (bare or as the
 /// value of `name=`), whose user info and query values are removed. A
-/// `user:password` after curl's `-u` or `--user` keeps only the user.
+/// `user:password` after one of curl's user flags keeps only the user.
 fn redact_args(args: &[String]) -> Vec<String> {
     let mut out = Vec::with_capacity(args.len());
     let mut redact_next = false;
@@ -81,6 +101,13 @@ fn redact_args(args: &[String]) -> Vec<String> {
             out.push(REDACTED.to_string());
             redact_next = false;
             continue;
+        }
+        // First, since a password may itself look like `name=value` or a URL.
+        if out.last().is_some_and(|flag: &String| is_user_flag(flag)) {
+            if let Some((user, _)) = arg.split_once(':') {
+                out.push(format!("{user}:{REDACTED}"));
+                continue;
+            }
         }
         // A `=` inside a URL (a query string) does not make it `name=value`.
         if let Some((name, value)) = arg.split_once('=').filter(|(n, _)| !n.contains("://")) {
@@ -100,8 +127,7 @@ fn redact_args(args: &[String]) -> Vec<String> {
             continue;
         }
         if let Some((name, _)) = arg.split_once(':') {
-            let after_user_flag = matches!(out.last().map(String::as_str), Some("-u" | "--user"));
-            if after_user_flag || name.starts_with("-u") || name.starts_with("--user=") {
+            if has_attached_user(name) {
                 out.push(format!("{name}:{REDACTED}"));
                 continue;
             }

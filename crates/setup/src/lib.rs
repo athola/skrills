@@ -655,7 +655,8 @@ fn write_mcp_json(path: &Path, config: &serde_json::Map<String, serde_json::Valu
 
 /// Replaces a user's config file through a synced temp file and a rename, so
 /// a crash part way leaves the old file whole. A symlink (a dotfiles
-/// checkout) is followed, and an existing file keeps its permissions.
+/// checkout) is followed. An existing file keeps its permissions; a new one is readable
+/// by its owner only, since MCP entries can hold secrets.
 fn write_user_file(path: &Path, content: &str) -> Result<()> {
     use std::io::Write;
 
@@ -670,10 +671,11 @@ fn write_user_file(path: &Path, content: &str) -> Result<()> {
     let name = dest.file_name().unwrap_or_default().to_string_lossy();
     let tmp = dest.with_file_name(format!(".{name}.skrills-tmp-{}", std::process::id()));
     let written = (|| {
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)?;
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let mut file = options.open(&tmp)?;
         if let Ok(meta) = fs::metadata(&dest) {
             file.set_permissions(meta.permissions())?;
         }

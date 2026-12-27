@@ -242,6 +242,13 @@ mod tests {
             ("curl -ume:hunter2 https://h", "hunter2"),
             ("curl --user 'me:hunter2' https://h", "hunter2"),
             ("curl --user=me:hunter2 https://h", "hunter2"),
+            ("curl -su me:hunter2 https://h", "hunter2"),
+            ("curl -sSfu 'me:hunter2' https://h", "hunter2"),
+            ("curl -sume:hunter2 https://h", "hunter2"),
+            ("curl -u me:token-hunter2=x https://h", "hunter2"),
+            ("curl -U me:hunter2 https://h", "hunter2"),
+            ("curl --proxy-user me:hunter2 https://h", "hunter2"),
+            ("curl --proxy-user=me:hunter2 https://h", "hunter2"),
             // The value is the word after the header name.
             ("curl -H 'X-Api-Key: sk-live-2' https://h", "sk-live-2"),
             ("curl -H 'Private-Token: glpat-3' https://h", "glpat-3"),

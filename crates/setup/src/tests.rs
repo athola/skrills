@@ -1328,6 +1328,20 @@ mod reinstall_tests {
     }
 }
 
+/// A new client config can hold MCP `env` secrets, so only its owner may
+/// read it, whatever the umask.
+#[cfg(unix)]
+#[test]
+fn a_new_config_file_is_private() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir()?;
+    let config = temp.path().join("config.json");
+    write_user_file(&config, "{}")?;
+    assert_eq!(fs::metadata(&config)?.permissions().mode() & 0o777, 0o600);
+    Ok(())
+}
+
 /// F9: copying over a running binary fails with "Text file busy", and an
 /// MCP client keeps the installed one running.
 #[cfg(target_os = "linux")]
