@@ -130,6 +130,8 @@
 
 - **Fix: `/api/rules`** lists each rule once when the server is started in the home directory. It listed them twice, as `user` and as `project`.
 
+- **Docs**: security reports go through GitHub's private vulnerability reporting. `SECURITY.md` links to the form.
+
 - **Fix: errors that were silent**: `skill-diff` names a copy it cannot read (`unreadable` in the JSON), `validate --watch` reports a changed skill it cannot read, and `skill-usage-report --skill-dir` refuses a directory that does not exist. `skill-usage-report` and `skill-profile` say which loads they do not count.
 
 - **Fix: Windows**: `install.ps1` can upgrade skrills while it is running, and a subagent run no longer shows as running after its process has ended.

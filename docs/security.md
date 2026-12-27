@@ -185,10 +185,9 @@ The checks on untrusted input are the ones listed under [Input Validation](#inpu
 
 ## Vulnerability Reporting
 
-This project has no private reporting channel yet: GitHub's private vulnerability reporting is not enabled on the repository, and there is no security mailbox.
+[Report a vulnerability privately](https://github.com/athola/skrills/security/advisories/new) on GitHub. Only the people who manage the repository's security can read the report. Do not open a public issue for it.
 
-1. [Open an issue](https://github.com/athola/skrills/issues/new) that says you have a security report and asks for a private way to send it. Leave out what the flaw is, where it is and how to use it, because the issue is public.
-2. Once you have a private channel, send a description, the steps to reproduce it, the impact and, if you have one, a fix.
+Describe the flaw, the steps to reproduce it, the impact and the version, and a fix if you have one.
 
 There is no guaranteed response time.
 
