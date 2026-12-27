@@ -410,6 +410,7 @@ test_group_16() {
 #!/bin/sh
 echo "$*" >>"$SETUP_LOG"
 case " $* " in
+  *" --client ${SETUP_FAILS:-none} "*) exit 3 ;;
   *" --client "*) exit 0 ;;
   *) echo "Error: --client required in non-interactive mode (--yes)" >&2; exit 1 ;;
 esac
@@ -453,6 +454,18 @@ STUB
   assert_setup_eq "${SETUP_CALLS}" "setup --yes --client codex --bin-dir ${SETUP_DIR}/bin
 setup --yes --client cursor --bin-dir ${SETUP_DIR}/bin" \
     "each detected client directory gets its own setup run"
+
+  export SETUP_FAILS=codex
+  run_setup failing .codex .cursor
+  unset SETUP_FAILS
+  assert_setup_eq "${SETUP_RC}" "1" "a client whose setup fails fails the install"
+  assert_setup_eq "${SETUP_CALLS}" "setup --yes --client codex --bin-dir ${SETUP_DIR}/bin
+setup --yes --client cursor --bin-dir ${SETUP_DIR}/bin" \
+    "a failed setup does not stop the next client"
+  case "${SETUP_OUT}" in
+    *"setup failed for: codex"*) pass "the failed client is named" ;;
+    *) test_fail "the failed client is named; setup output: ${SETUP_OUT}" ;;
+  esac
 
   SKRILLS_CLIENT=all run_setup override .codex
   assert_setup_eq "${SETUP_CALLS}" "setup --yes --client all --bin-dir ${SETUP_DIR}/bin" \

@@ -47,9 +47,12 @@ jobs:
               - 'githooks/**'
               - 'tests/unit/**'
               - 'Makefile'
+              - 'Cargo.toml'
+              - 'deny.toml'
               - 'crates/**'
               - '**/*.md'
               - '.github/workflows/ci.yml'
+              - '.github/workflows/audit.yml'
               - '.github/workflows/publish-crates.yml'
               - '.github/workflows/publish-dry-run.yml'
               - '.github/workflows/release.yml'
@@ -83,6 +86,31 @@ jobs:
       # parallel default); shared-state tests are serialized with serial_test.
       - name: Tests (all features)
         run: cargo test --workspace --all-features
+
+  # The other jobs use the newest stable Rust, so only this one notices code
+  # that needs a newer toolchain than Cargo.toml declares.
+  rust-version:
+    name: Build on the declared Rust version
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    env:
+      # Lints differ between compilers; lint-and-test denies warnings.
+      RUSTFLAGS: ""
+    steps:
+      - uses: actions/checkout@v7
+      - name: Read rust-version
+        id: declared
+        run: |
+          version="$(cargo metadata --no-deps --format-version 1 \
+            | jq -er 'first(.packages[] | select(.name == "skrills") | .rust_version)')"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, resolved 2026-10-02
+        with:
+          toolchain: ${{ steps.declared.outputs.version }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Check the workspace
+        run: cargo check --workspace --all-features --locked
 
   hygiene-and-scripts:
     name: Hygiene lints + script tests
@@ -120,6 +148,20 @@ jobs:
         run: make lint-md
       - name: Script test suite
         run: make test-scripts
+
+  # The documented install command runs Windows PowerShell 5.1, and only
+  # Windows locks the file of a running program. The job above runs the other
+  # installer tests under pwsh.
+  windows-installer:
+    name: install.ps1 on Windows PowerShell
+    needs: changes
+    if: needs.changes.outputs.scripts == 'true'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install, then upgrade a running binary
+        shell: powershell
+        run: ./scripts/test-install.ps1
 
   dogfood:
     name: Dogfood output contracts
@@ -237,17 +279,6 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
-      # The documented install command runs Windows PowerShell 5.1, which only
-      # Windows has. tests/unit/test_install_ps1.py runs the script under pwsh.
-      - name: Parse install.ps1
-        if: runner.os == 'Windows'
-        shell: powershell
-        run: |
-          $errors = $null
-          $path = Join-Path $PWD "scripts/install.ps1"
-          [void][Management.Automation.Language.Parser]::ParseFile($path, [ref]$null, [ref]$errors)
-          $errors | ForEach-Object { Write-Output "$($_.Extent.StartLineNumber): $($_.Message)" }
-          if ($errors) { exit 1 }
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, resolved 2026-10-02
         with:
           toolchain: stable

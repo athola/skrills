@@ -84,14 +84,15 @@ total=$(jq 'length' "$json_out")
 error_count=0
 warning_count=0
 
-# Iterate over each validation result.
-for idx in $(seq 0 $(( total - 1 ))); do
+# Iterate over each validation result. Not `seq`: `seq 0 -1` counts down on
+# macOS, so an empty list ran the loop twice.
+for (( idx = 0; idx < total; idx++ )); do
   result=$(jq ".[$idx]" "$json_out")
   file=$(echo "$result" | jq -r '.path')
   name=$(echo "$result" | jq -r '.name')
   num_issues=$(echo "$result" | jq '.issues | length')
 
-  for iidx in $(seq 0 $(( num_issues - 1 ))); do
+  for (( iidx = 0; iidx < num_issues; iidx++ )); do
     issue=$(echo "$result" | jq ".issues[$iidx]")
     severity=$(echo "$issue" | jq -r '.severity')
     message=$(echo "$issue" | jq -r '.message')

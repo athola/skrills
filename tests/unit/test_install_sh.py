@@ -126,3 +126,49 @@ def test_unsupported_platform_installs_nothing(
     assert not (tmp_path / "bin" / "skrills").exists(), completed.stderr
     assert completed.returncode == 1, completed.stderr
     assert "unsupported" in completed.stderr
+
+
+@pytest.mark.parametrize("bin_dir", ["./rel bin", "rel bin", "{tmp}/rel bin"])
+def test_setup_gets_an_absolute_install_directory(tmp_path: Path, bin_dir: str) -> None:
+    """Clients start the registered command from any directory."""
+    target = "x86_64-unknown-linux-gnu"
+    binary = tmp_path / "skrills"
+    binary.write_text('#!/bin/sh\necho "$*" >>"$SETUP_LOG"\necho "note from setup"\necho "warning from setup" >&2\n')
+    binary.chmod(0o755)
+    tarball = tmp_path / f"skrills-{target}.tar.gz"
+    with tarfile.open(tarball, "w:gz") as tar:
+        tar.add(binary, arcname="skrills")
+    digest = hashlib.sha256(tarball.read_bytes()).hexdigest()
+    (tmp_path / f"skrills-{target}.sha256").write_text(f"{digest}  {tarball.name}\n")
+    assets = [{"name": tarball.name, "browser_download_url": tarball.as_uri()}]
+    (tmp_path / "latest.json").write_text(json.dumps({"assets": assets}))
+
+    shims = tmp_path / "shims"
+    shims.mkdir()
+    curl = shims / "curl"
+    curl.write_text(
+        "#!/bin/sh\n"
+        f'case "$*" in *api.github.com*) exec cat "{tmp_path}/latest.json" ;; esac\n'
+        f'exec "{shutil.which("curl")}" "$@"\n'
+    )
+    curl.chmod(0o755)
+    home = tmp_path / "home"
+    home.mkdir()
+    env = {k: v for k, v in os.environ.items() if not k.startswith("SKRILLS_")}
+    env |= {
+        "PATH": f"{shims}{os.pathsep}{env['PATH']}",
+        "HOME": str(home),
+        "SKRILLS_TARGET": target,
+        "SKRILLS_BIN_DIR": bin_dir.format(tmp=tmp_path),
+        "SETUP_LOG": str(tmp_path / "setup.log"),
+    }
+    completed = subprocess.run(
+        ["sh", str(INSTALL_SCRIPT)], env=env, cwd=tmp_path, capture_output=True, text=True
+    )
+    assert completed.returncode == 0, completed.stderr
+    assert (tmp_path / "setup.log").read_text().splitlines() == [
+        f"setup --yes --client claude --bin-dir {tmp_path}/rel bin"
+    ]
+    # Setup says there when a client still runs another copy of skrills.
+    assert "note from setup" in completed.stdout
+    assert "warning from setup" in completed.stderr

@@ -8,6 +8,7 @@ day, so the download follows the requested release tag instead.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -66,14 +67,19 @@ def test_latest_version_downloads_installer_from_default_branch(tmp_path: Path) 
 ENTRYPOINT = ACTION.parent / "entrypoint.sh"
 
 
-def _run_entrypoint(tmp_path: Path, stdout: str) -> tuple[subprocess.CompletedProcess, str]:
-    """Run entrypoint.sh against a `skrills` that prints `stdout` and exits 0."""
+def _run_entrypoint(
+    tmp_path: Path, stdout: str, extra_tools: tuple[Path, ...] = ()
+) -> tuple[subprocess.CompletedProcess, str]:
+    """Run entrypoint.sh against a `skrills` that prints `stdout` and exits 0.
+    `extra_tools` are put first on PATH."""
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
     (tmp_path / "stdout").write_text(stdout)
     skrills = fake_bin / "skrills"
     skrills.write_text(f'#!/bin/sh\ncat "{tmp_path}/stdout"\n')
     skrills.chmod(0o755)
+    for tool in extra_tools:
+        tool.rename(fake_bin / tool.name)
     (tmp_path / "skills").mkdir()
     output = tmp_path / "github-output"
     output.touch()
@@ -100,3 +106,27 @@ def test_an_empty_array_validates_zero_skills(tmp_path: Path) -> None:
     completed, output = _run_entrypoint(tmp_path, "Skrills is not configured.\n[]\n")
     assert completed.returncode == 0, completed.stdout + completed.stderr
     assert "total=0" in output
+
+
+def test_a_clean_skill_gets_no_annotation_with_bsd_seq(tmp_path: Path) -> None:
+    """On macOS `seq 0 -1` counts down and prints two lines, so a skill with no
+    issues was reported twice."""
+    seq = tmp_path / "seq"
+    seq.write_text(
+        "#!/bin/sh\n"
+        "i=$1\n"
+        'while [ "$i" -ne "$2" ]; do echo "$i"; [ "$1" -gt "$2" ] && i=$((i-1)) || i=$((i+1)); done\n'
+        'echo "$i"\n'
+    )
+    seq.chmod(0o755)
+    issue = {"severity": "Error", "message": "bad", "target": "codex"}
+    report = [
+        {"path": "a/SKILL.md", "name": "a", "issues": []},
+        {"path": "b/SKILL.md", "name": "b", "issues": [issue, issue]},
+    ]
+    completed, output = _run_entrypoint(tmp_path, json.dumps(report), extra_tools=(seq,))
+    annotations = [line for line in completed.stdout.splitlines() if " file=" in line]
+    assert annotations == [
+        "::error file=b/SKILL.md,title=skrills validate (b)::[codex] bad"
+    ] * 2
+    assert "errors=2" in output

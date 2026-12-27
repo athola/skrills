@@ -19,11 +19,14 @@ all-features = true
 [advisories]
 # Fail on yanked crates
 yanked = "deny"
+# Fail on unmaintained crates anywhere in the tree. Newer cargo-deny releases
+# look at direct dependencies only unless told otherwise.
+unmaintained = "all"
 # Ignore specific advisories (add with justification if needed)
 ignore = [
     # Remove an entry when `cargo tree -i <crate>` prints nothing.
     { id = "RUSTSEC-2024-0436", reason = "paste is unmaintained; only leptos pulls it in" },
-    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained; only schemars (rmcp) pulls it in" },
+    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained; only rmcp and schemars pull it in" },
 ]
 
 # ============================================================================

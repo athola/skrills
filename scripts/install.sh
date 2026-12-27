@@ -274,10 +274,13 @@ install_hook_and_mcp() {
   if [ "${SKRILLS_UNIVERSAL:-0}" != "0" ]; then
     set -- "$@" --universal
   fi
+  # One client's failure must not leave the others unregistered.
+  failed=""
   for client in $(DETECT_CLIENTS); do
     log 6 "Running skrills setup for ${client}..."
-    "${bin_dir}/${bin_name}" setup --yes --client "${client}" "$@"
+    "${bin_dir}/${bin_name}" setup --yes --client "${client}" "$@" || failed="${failed} ${client}"
   done
+  [ -z "${failed}" ] || fail "${bin_name} is installed, but setup failed for:${failed}"
 }
 
 # Clients to set up: SKRILLS_CLIENT when set (claude, codex, copilot, cursor,
@@ -375,6 +378,11 @@ main() {
   bin_dir="${SKRILLS_BIN_DIR:-${HOME}/.skrills/bin}"
   asset_url=$(SELECT_ASSET_URL)
   [ -n "${asset_url}" ] || fail "no release asset found matching target $(TARGET); check releases or specify SKRILLS_TARGET/SKRILLS_GH_REPO"
+  # Clients start the registered command from any directory.
+  case "${bin_dir}" in
+    /*) ;;
+    *) bin_dir="${PWD}/${bin_dir#./}" ;;
+  esac
   DOWNLOAD_AND_EXTRACT "${asset_url}" "${bin_dir}" "${bin_name}"
   ensure_path_hint "${bin_dir}"
   install_hook_and_mcp

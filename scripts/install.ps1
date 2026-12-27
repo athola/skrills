@@ -81,6 +81,34 @@ param(
         Write-Output "Checksum verified ($expected)"
     }
 
+    # Windows refuses to overwrite a running .exe but lets it be renamed, so the
+    # old binary steps aside and comes back if the new one cannot be written.
+    function Set-Binary($source, $dir, $name) {
+        $dest = Join-Path $dir $name
+        # A copy left by an earlier upgrade. Deleting one that still runs fails,
+        # so it waits for the next upgrade.
+        $removeOld = {
+            Get-ChildItem -LiteralPath $dir | Where-Object { $_.Name.StartsWith("$name.old-") } |
+                Remove-Item -Force -ErrorAction SilentlyContinue
+        }
+        & $removeOld
+        $old = $null
+        if (Test-Path -LiteralPath $dest) {
+            $old = "$dest.old-" + [IO.Path]::GetRandomFileName()
+            Move-Item -LiteralPath $dest -Destination $old
+        }
+        $written = $false
+        # finally, not catch, so that Ctrl-C restores the old binary too.
+        try {
+            Copy-Item -LiteralPath $source -Destination $dest
+            $written = $true
+        }
+        finally {
+            if ($old -and -not $written) { Move-Item -LiteralPath $old -Destination $dest -Force }
+        }
+        & $removeOld
+    }
+
     function Install-Binary($url, $binDir, $binName) {
         $tmp = Join-Path ([IO.Path]::GetTempPath()) ("skrills-install-" + [IO.Path]::GetRandomFileName())
         New-Item -ItemType Directory -Path $tmp | Out-Null
@@ -94,7 +122,7 @@ param(
             $found = Get-ChildItem -LiteralPath $out -Recurse -Filter $binName | Select-Object -First 1
             if (-not $found) { Fail "binary $binName not found in archive" }
             New-Item -ItemType Directory -Path $binDir -Force | Out-Null
-            Copy-Item -LiteralPath $found.FullName -Destination (Join-Path $binDir $binName) -Force
+            Set-Binary $found.FullName $binDir $binName
             Write-Output "Installed $binName to $binDir"
         }
         finally { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue }
@@ -115,11 +143,14 @@ param(
         if (-not $clients) { $clients = @("claude") }
         $extra = @("--bin-dir", $binDir)
         if ($env:SKRILLS_UNIVERSAL -and $env:SKRILLS_UNIVERSAL -ne "0") { $extra += "--universal" }
+        # One client's failure must not leave the others unregistered.
+        $failed = @()
         foreach ($client in $clients) {
             Write-Output "Running skrills setup for $client..."
             & (Join-Path $binDir $binName) setup --yes --client $client @extra
-            if ($LASTEXITCODE -ne 0) { Fail "skrills setup --client $client failed (exit $LASTEXITCODE)" }
+            if ($LASTEXITCODE -ne 0) { $failed += "$client (exit $LASTEXITCODE)" }
         }
+        if ($failed) { Fail "skrills is installed, but setup failed for: $($failed -join ', ')" }
     }
 
     $binName = if ($env:SKRILLS_BIN_NAME) { $env:SKRILLS_BIN_NAME } else { "skrills.exe" }
@@ -130,6 +161,9 @@ param(
     } else {
         Join-Path (Join-Path $HOME ".skrills") "bin"
     }
+    # Clients start the registered command from any directory. Not GetFullPath:
+    # it resolves against the process directory, which Set-Location leaves alone.
+    $binDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($binDir)
 
     if (-not (Get-Command curl.exe -ErrorAction SilentlyContinue)) { Fail "missing required command: curl.exe" }
     Install-Binary (Select-AssetUrl) $binDir $binName
