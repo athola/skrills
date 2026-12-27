@@ -10,9 +10,12 @@ the registry token, not every repository secret (S5).
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 from pathlib import Path
+
+import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = REPO_ROOT / ".github" / "workflows"
@@ -118,3 +121,34 @@ def test_script_tests_run_when_publish_workflows_change():
     assert scripts_filter, "scripts paths filter not found in ci.yml"
     for workflow in (PUBLISH, DRY_RUN, RELEASE):
         assert f"'.github/workflows/{workflow.name}'" in scripts_filter.group(1)
+
+
+def _release_step(name: str) -> str:
+    match = re.search(
+        rf"- name: {name}\n(?:.*\n)*?        run: \|\n((?: {{10}}.*\n|\n)+)", RELEASE.read_text()
+    )
+    assert match, f"{name} step not found in release.yml"
+    return "\n".join(line[10:] for line in match.group(1).splitlines())
+
+
+@pytest.mark.parametrize(("tag", "code"), [("v1.2.3", 0), ("v1.2.4", 1)])
+def test_release_refuses_a_tag_that_does_not_match_the_crate(tmp_path: Path, tag, code):
+    # Only publish-crates checked this, after the GitHub release was public
+    # with binaries of the wrong version.
+    cargo = tmp_path / "cargo"
+    cargo.write_text(
+        '#!/bin/sh\necho \'{"packages":[{"name":"other","version":"9.9.9"},'
+        '{"name":"skrills","version":"1.2.3"}]}\'\n'
+    )
+    cargo.chmod(0o755)
+    env = {"PATH": f"{tmp_path}:{os.environ['PATH']}", "TAG": tag}
+    result = subprocess.run(
+        ["bash", "-c", _release_step("Check tag matches crate version")],
+        env=env, capture_output=True, text=True,
+    )
+    assert result.returncode == code, result.stderr
+
+
+def test_release_checks_the_version_before_creating_the_release():
+    release = RELEASE.read_text()
+    assert release.index("Check tag matches crate version") < release.index("gh release create")

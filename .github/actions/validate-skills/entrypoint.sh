@@ -70,10 +70,11 @@ if ! command -v jq >/dev/null 2>&1; then
   exit 1
 fi
 
-# Defensive: if the stripped output still is not valid JSON, surface the
-# raw output so the failure is debuggable instead of a bare jq error.
-if ! jq empty "$json_out" >/dev/null 2>&1; then
-  echo "::error::skrills validate did not produce valid JSON after log stripping."
+# Defensive: if the stripped output is not the JSON array validate prints,
+# surface the raw output so the failure is debuggable instead of a bare jq
+# error. `jq empty` would accept an empty file and pass with nothing validated.
+if ! jq -e 'type == "array"' "$json_out" >/dev/null 2>&1; then
+  echo "::error::skrills validate did not produce a JSON array after log stripping."
   echo "----- raw validate output (first 20 lines) -----" >&2
   head -n 20 "$raw_out" >&2 || true
   exit 1

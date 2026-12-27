@@ -81,8 +81,10 @@ TARGET() {
       return
       ;;
   esac
-  os="$(OS)"
-  arch="$(ARCH)"
+  # `|| exit 1`: fail() ends only the subshell, and bash does not pass errexit
+  # into command substitutions.
+  os="$(OS)" || exit 1
+  arch="$(ARCH)" || exit 1
   case "${os}" in
     linux)
       printf '%s\n' "${arch}-unknown-linux-gnu"
@@ -168,6 +170,9 @@ SELECT_ASSET_FROM_JSON() {
 }
 
 SELECT_ASSET_URL() {
+  # As an argument, "$(TARGET)" would hide its failure, and an empty target
+  # matches every asset.
+  target="$(TARGET)" || exit 1
   url_json="$(API_URL)"
   need_cmd curl
   release_json=$(curl -fsSL "${url_json}") || fail "failed to fetch release metadata from ${url_json}"
@@ -175,7 +180,7 @@ SELECT_ASSET_URL() {
   # sidecar: both carry the target triple, and GitHub lists the .sha256 first
   # because asset names sort alphabetically, so a match on the triple alone
   # hands tar a 102-byte text file ("not in gzip format").
-  SELECT_ASSET_FROM_JSON "${release_json}" "$(TARGET)"
+  SELECT_ASSET_FROM_JSON "${release_json}" "${target}"
 }
 
 # Print the sha256 digest of file $1. GNU coreutils ships sha256sum, macOS

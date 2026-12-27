@@ -13,6 +13,8 @@ import re
 import subprocess
 from pathlib import Path
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ACTION = REPO_ROOT / ".github" / "actions" / "validate-skills" / "action.yml"
 
@@ -59,3 +61,42 @@ def test_pinned_version_downloads_installer_from_its_release_tag(tmp_path: Path)
 def test_latest_version_downloads_installer_from_default_branch(tmp_path: Path) -> None:
     url = _fetched_url(tmp_path, "latest")
     assert url == "https://raw.githubusercontent.com/athola/skrills/HEAD/scripts/install.sh"
+
+
+ENTRYPOINT = ACTION.parent / "entrypoint.sh"
+
+
+def _run_entrypoint(tmp_path: Path, stdout: str) -> tuple[subprocess.CompletedProcess, str]:
+    """Run entrypoint.sh against a `skrills` that prints `stdout` and exits 0."""
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    (tmp_path / "stdout").write_text(stdout)
+    skrills = fake_bin / "skrills"
+    skrills.write_text(f'#!/bin/sh\ncat "{tmp_path}/stdout"\n')
+    skrills.chmod(0o755)
+    (tmp_path / "skills").mkdir()
+    output = tmp_path / "github-output"
+    output.touch()
+    env = {
+        "PATH": f"{fake_bin}:{os.environ['PATH']}",
+        "INPUT_PATH": str(tmp_path / "skills"),
+        "RUNNER_TEMP": str(tmp_path),
+        "GITHUB_OUTPUT": str(output),
+    }
+    completed = subprocess.run(["bash", str(ENTRYPOINT)], env=env, capture_output=True, text=True)
+    return completed, output.read_text()
+
+
+@pytest.mark.parametrize("stdout", ["", "no JSON here\n", '{"error": "x"}\n'])
+def test_output_without_a_json_array_fails_the_action(tmp_path: Path, stdout: str) -> None:
+    """`jq empty` accepts an empty file, so a run that validated nothing
+    reported success with a blank total."""
+    completed, _ = _run_entrypoint(tmp_path, stdout)
+    assert completed.returncode == 1, completed.stdout
+    assert "did not produce" in completed.stdout
+
+
+def test_an_empty_array_validates_zero_skills(tmp_path: Path) -> None:
+    completed, output = _run_entrypoint(tmp_path, "Skrills is not configured.\n[]\n")
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    assert "total=0" in output

@@ -184,14 +184,15 @@ class PluginAuditor:
         return discrepancies
 
     def audit_plugin(self, plugin_name: str) -> bool:
+        """Return whether the plugin has an issue. One that cannot be read has."""
         plugin_path = self.plugins_root / plugin_name
         if not plugin_path.exists() or not plugin_path.is_dir():
-            print(f"[SKIP] {plugin_name}: not a directory")
-            return False
+            print(f"[ERROR] {plugin_name}: not a directory")
+            return True
         plugin_json_data = self.read_plugin_json(plugin_path)
         if plugin_json_data is None:
-            print(f"[SKIP] {plugin_name}: no valid plugin.json")
-            return False
+            print(f"[ERROR] {plugin_name}: no valid plugin.json")
+            return True
         on_disk = self.scan_disk_files(plugin_path)
         discrepancies = self.compare_registrations(plugin_path, on_disk, plugin_json_data)
         has_discrepancies = bool(discrepancies["missing"] or discrepancies["stale"])
@@ -333,7 +334,7 @@ class PluginAuditor:
         print("AUDIT SUMMARY")
         print("=" * 60)
         print(f"Plugins audited: {len(plugins)}")
-        print(f"Plugins with registration issues: {len(self.discrepancies)}")
+        print(f"Plugins with registration issues: {plugins_with_issues}")
         print(f"Plugins clean: {len(plugins) - plugins_with_issues}")
 
         if not self.dry_run and plugins_with_issues > 0:

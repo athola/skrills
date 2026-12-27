@@ -41,7 +41,7 @@ jobs:
               - '.github/workflows/ci.yml'
             # The hygiene lints read crate sources and markdown, and the pytest
             # suite covers the scripts under scripts/, so all three trigger it.
-            # It also checks the publish workflows (test_publish_crates_workflow).
+            # It also checks these workflows and the validate-skills action.
             scripts:
               - 'scripts/**'
               - 'githooks/**'
@@ -53,6 +53,8 @@ jobs:
               - '.github/workflows/publish-crates.yml'
               - '.github/workflows/publish-dry-run.yml'
               - '.github/workflows/release.yml'
+              - '.github/workflows/integration-tests.yml'
+              - '.github/actions/validate-skills/**'
 
   lint-and-test:
     needs: changes
@@ -235,6 +237,17 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
+      # The documented install command runs Windows PowerShell 5.1, which only
+      # Windows has. tests/unit/test_install_ps1.py runs the script under pwsh.
+      - name: Parse install.ps1
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $errors = $null
+          $path = Join-Path $PWD "scripts/install.ps1"
+          [void][Management.Automation.Language.Parser]::ParseFile($path, [ref]$null, [ref]$errors)
+          $errors | ForEach-Object { Write-Output "$($_.Extent.StartLineNumber): $($_.Message)" }
+          if ($errors) { exit 1 }
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, resolved 2026-10-02
         with:
           toolchain: stable
