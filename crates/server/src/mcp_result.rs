@@ -30,6 +30,19 @@ pub(crate) fn tool_err(
     result
 }
 
+/// [`tool_ok`] when the work succeeded, else [`tool_err`].
+pub(crate) fn tool_result(
+    succeeded: bool,
+    content: Vec<ContentBlock>,
+    structured_content: Option<Value>,
+) -> CallToolResult {
+    if succeeded {
+        tool_ok(content, structured_content)
+    } else {
+        tool_err(content, structured_content)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

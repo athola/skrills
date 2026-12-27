@@ -21,7 +21,7 @@
 //! incoming names to support both conventions for compatibility.
 
 use crate::app::SkillService;
-use crate::mcp_result::{tool_err, tool_ok};
+use crate::mcp_result::{tool_ok, tool_result};
 use crate::tool_schemas;
 use anyhow::Result;
 use rmcp::model::{
@@ -33,14 +33,14 @@ use rmcp::ServerHandler;
 use serde_json::json;
 use skrills_discovery::priority_labels_and_rank_map;
 use skrills_state::home_dir;
-use skrills_sync::mirror_source_root;
-use skrills_sync::Platform;
+use skrills_sync::{mirror_source_root, sync_between, Platform, SyncParams};
 use std::borrow::Cow;
 use std::fs;
 
 /// Common arguments for sync tool requests.
 struct SyncToolArgs {
     from: String,
+    to: Option<String>,
     dry_run: bool,
     include_marketplace: bool,
     skip_existing_commands: bool,
@@ -55,21 +55,60 @@ impl SyncToolArgs {
                 .and_then(|v| v.as_str())
                 .unwrap_or("claude")
                 .to_string(),
+            to: args
+                .and_then(|obj| obj.get("to"))
+                .and_then(|v| v.as_str())
+                .map(str::to_string),
             dry_run: bool_arg(args, "dry_run")?,
             include_marketplace: bool_arg(args, "include_marketplace")?,
             skip_existing_commands: bool_arg(args, "skip_existing_commands")?,
         })
     }
+
+    fn pair(&self) -> Result<(Platform, Platform)> {
+        sync_pair(&self.from, self.to.as_deref())
+    }
 }
 
-/// An optional boolean argument of a tool that writes. Another type is
-/// refused: reading `"dry_run": "true"` as false would write.
+/// Runs a tool that syncs the one kind of item `params` selects.
+fn sync_one(request: &CallToolRequestParams, params: SyncParams) -> Result<CallToolResult> {
+    let args = SyncToolArgs::from_request(request)?;
+    let (from, to) = args.pair()?;
+    let params = SyncParams {
+        from: Some(args.from.clone()),
+        dry_run: args.dry_run,
+        exclude_plugins: skrills_sync::excluded_plugins(),
+        ..params
+    };
+    let report = sync_between(from, to, &params)?;
+    let succeeded = report.success;
+    let content = vec![ContentBlock::text(report.summary.clone())];
+    let structured = Some(json!({
+        "from": args.from,
+        "to": to.as_str(),
+        "report": report,
+        "dry_run": args.dry_run
+    }));
+    Ok(tool_result(succeeded, content, structured))
+}
+
+/// An optional boolean argument of a tool that writes, false when missing.
+/// Another type is refused: reading `"dry_run": "true"` as false would write.
 pub(crate) fn bool_arg(
     args: Option<&serde_json::Map<String, serde_json::Value>>,
     name: &str,
 ) -> Result<bool> {
+    bool_arg_or(args, name, false)
+}
+
+/// [`bool_arg`] with another default.
+pub(crate) fn bool_arg_or(
+    args: Option<&serde_json::Map<String, serde_json::Value>>,
+    name: &str,
+    default: bool,
+) -> Result<bool> {
     match args.and_then(|obj| obj.get(name)) {
-        None | Some(serde_json::Value::Null) => Ok(false),
+        None | Some(serde_json::Value::Null) => Ok(default),
         Some(value) => value
             .as_bool()
             .ok_or_else(|| invalid_params(format!("{name} must be a boolean, got {value}"))),
@@ -438,11 +477,7 @@ impl ServerHandler for SkillService {
                                     "priority_rank_by_source": rank_map
                                 }
                             }));
-                        Ok(if succeeded {
-                            tool_ok(content, structured)
-                        } else {
-                            tool_err(content, structured)
-                        })
+                        Ok(tool_result(succeeded, content, structured))
                     }
                     // Copilot-specific sync tools
                     "sync-from-copilot" => {
@@ -468,17 +503,8 @@ impl ServerHandler for SkillService {
                         self.sync_skills_tool(args)
                     }
                     "sync-commands" => {
-                        use skrills_sync::{sync_between, SyncParams};
-
                         let args = SyncToolArgs::from_request(&request)?;
-                        let (from, to) = sync_pair(
-                            &args.from,
-                            request
-                                .arguments
-                                .as_ref()
-                                .and_then(|obj| obj.get("to"))
-                                .and_then(|v| v.as_str()),
-                        )?;
+                        let (from, to) = args.pair()?;
 
                         let params = SyncParams {
                             from: Some(args.from.clone()),
@@ -486,6 +512,7 @@ impl ServerHandler for SkillService {
                             sync_commands: true,
                             skip_existing_commands: args.skip_existing_commands,
                             include_marketplace: args.include_marketplace,
+                            exclude_plugins: skrills_sync::excluded_plugins(),
                             ..SyncParams::none()
                         };
 
@@ -500,101 +527,30 @@ impl ServerHandler for SkillService {
                                 "dry_run": args.dry_run,
                                 "skip_existing_commands": args.skip_existing_commands
                         }));
-                        Ok(if succeeded {
-                            tool_ok(content, structured)
-                        } else {
-                            tool_err(content, structured)
-                        })
+                        Ok(tool_result(succeeded, content, structured))
                     }
-                    "sync-mcp-servers" => {
-                        use skrills_sync::{sync_between, SyncParams};
-
-                        let args = SyncToolArgs::from_request(&request)?;
-                        let (from, to) = sync_pair(
-                            &args.from,
-                            request
-                                .arguments
-                                .as_ref()
-                                .and_then(|obj| obj.get("to"))
-                                .and_then(|v| v.as_str()),
-                        )?;
-
-                        let params = SyncParams {
-                            from: Some(args.from.clone()),
-                            dry_run: args.dry_run,
+                    "sync-mcp-servers" => sync_one(
+                        &request,
+                        SyncParams {
                             sync_mcp_servers: true,
                             ..SyncParams::none()
-                        };
-
-                        let report = sync_between(from, to, &params)?;
-
-                        let succeeded = report.success;
-                        let content = vec![ContentBlock::text(report.summary.clone())];
-                        let structured = Some(json!({
-                                "from": args.from,
-                                "to": to.as_str(),
-                                "report": report,
-                                "dry_run": args.dry_run
-                        }));
-                        Ok(if succeeded {
-                            tool_ok(content, structured)
-                        } else {
-                            tool_err(content, structured)
-                        })
-                    }
-                    "sync-preferences" => {
-                        use skrills_sync::{sync_between, SyncParams};
-
-                        let args = SyncToolArgs::from_request(&request)?;
-                        let (from, to) = sync_pair(
-                            &args.from,
-                            request
-                                .arguments
-                                .as_ref()
-                                .and_then(|obj| obj.get("to"))
-                                .and_then(|v| v.as_str()),
-                        )?;
-
-                        let params = SyncParams {
-                            from: Some(args.from.clone()),
-                            dry_run: args.dry_run,
+                        },
+                    ),
+                    "sync-preferences" => sync_one(
+                        &request,
+                        SyncParams {
                             sync_preferences: true,
                             ..SyncParams::none()
-                        };
-
-                        let report = sync_between(from, to, &params)?;
-
-                        let succeeded = report.success;
-                        let content = vec![ContentBlock::text(report.summary.clone())];
-                        let structured = Some(json!({
-                                "from": args.from,
-                                "to": to.as_str(),
-                                "report": report,
-                                "dry_run": args.dry_run
-                        }));
-                        Ok(if succeeded {
-                            tool_ok(content, structured)
-                        } else {
-                            tool_err(content, structured)
-                        })
-                    }
+                        },
+                    ),
                     "sync-all" => {
                         let args = request.arguments.clone().unwrap_or_default();
                         self.sync_all_tool(args)
                     }
                     "sync-status" => {
-                        use skrills_sync::{sync_between, SyncParams};
-
                         let args = SyncToolArgs::from_request(&request)?;
 
-                        let (from, to) = sync_pair(
-                            &args.from,
-                            request
-                                .arguments
-                                .as_ref()
-                                .and_then(|obj| obj.get("to"))
-                                .and_then(|v| v.as_str()),
-                        )?;
+                        let (from, to) = args.pair()?;
 
                         // Same rule as sync-all, so the preview matches the run.
                         let delivery = skrills_sync::skill_delivery(from, to);
@@ -608,6 +564,7 @@ impl ServerHandler for SkillService {
                             full_plugin_mirror: delivery.full_plugin_mirror,
                             sync_agents: true,
                             sync_instructions: true,
+                            exclude_plugins: skrills_sync::excluded_plugins(),
                             ..Default::default()
                         };
 
@@ -1631,6 +1588,16 @@ mod tests {
         .into_iter()
         .map(|name| (name, json!({"dry_run": "true"})))
         .collect();
+        cases.extend([
+            ("enable-skill-trace", json!({"dry_run": "true"})),
+            ("enable-skill-trace", json!({"backup": "true"})),
+            ("disable-skill-trace", json!({"dry_run": "true"})),
+            ("skill-loading-selftest", json!({"dry_run": "true"})),
+            (
+                "create-skill",
+                json!({"name": "n", "description": "d", "method": "llm", "dry_run": "true"}),
+            ),
+        ]);
         // It has no preview, so asking for one must not copy.
         cases.push(("sync-from-claude", json!({"dry_run": true})));
 
@@ -1646,6 +1613,8 @@ mod tests {
         for target in [".agents", ".cursor", ".copilot", ".codex/prompts"] {
             assert!(!temp.path().join(target).exists(), "{target} was written");
         }
+        let skills = std::fs::read_dir(temp.path().join(".claude/skills")).unwrap();
+        assert_eq!(skills.count(), 1, "a tool added a skill");
     }
 
     /// Plugin skills reach Cursor through the plugin mirror, so these tools

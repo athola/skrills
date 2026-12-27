@@ -6,7 +6,7 @@
     const RECENT_ROWS = 10;
     const HARNESS_LABELS = { claude: 'Claude Code', codex: 'Codex' };
 
-    let report = { loads: 0, sessions: 0, by_harness: {}, skills: [], recent: [] };
+    let report = { loads: 0, sessions: 0, by_harness: {}, skills: [], recent: [], scan: { complete: true } };
     let events = [];          // everything but skill loads
     let skills = [];
     let skillsTotal = null;   // unknown until the first answer
@@ -19,6 +19,8 @@
     let skillRequest = 0;     // the newest skills request; older answers are dropped
     let lastUpdate = null;
     let cleanup = null;
+    let soon = null;          // timer of the early refresh during the first import
+    let missed = false;       // a refresh came due while the tab was hidden
     const openGroups = new Map(); // cleanup reason -> rows shown
 
     const CLEANUP_ROWS = 10;
@@ -61,7 +63,8 @@
 
     async function apiFetch(url) {
         const sent = authToken;
-        const send = token => fetch(url, { headers: token ? { 'Authorization': 'Bearer ' + token } : {} });
+        const send = token => fetch(url, { headers: token ? { 'Authorization': 'Bearer ' + token } : {} })
+            .catch(error => { throw Object.assign(error, { unreachable: true }); });
         const res = await send(sent);
         if (res.status !== 401) return res;
         if (authToken === sent && !askedForToken) {
@@ -127,18 +130,47 @@
         return true;
     }
 
+    /** Rebuilds a list whose items carry `data-key`, leaving the focus on the
+     *  control that had it, or its item's first, and the page where it is. */
+    function rebuild(list, nodes) {
+        const focused = document.activeElement;
+        const item = list.contains(focused) ? focused.closest('[data-key]') : null;
+        const at = item ? [...item.querySelectorAll('button')].indexOf(focused) : -1;
+        list.replaceChildren(...nodes);
+        if (!item) return;
+        const buttons = [...list.children].find(node => node.dataset.key === item.dataset.key)?.querySelectorAll('button');
+        (buttons?.[at] || buttons?.[0])?.focus({ preventScroll: true });
+    }
+
     // ── Loading ──
 
     async function refresh() {
-        const results = await Promise.allSettled([loadReport(), loadEvents(), loadSkills(), loadMcpServers(), loadCleanup()]);
+        const loads = section('skill loads', loadReport());
+        const activity = section('recent activity', loadEvents());
+        // Recent shows both, and does not wait for the slower requests.
+        Promise.allSettled([loads, activity]).then(renderActivity);
+        const results = await Promise.allSettled([
+            loads,
+            activity,
+            section('installed skills', loadSkills()),
+            section('MCP servers', loadMcpServers()),
+            section('cleanup suggestions', loadCleanup()),
+        ]);
         const failures = results.filter(r => r.status === 'rejected').map(r => r.reason);
         failures.forEach(e => console.error('Failed to refresh:', e));
-        renderActivity();
         showNotice(failures);
+        // The first import takes a while; show what it finds as it goes.
+        clearTimeout(soon);
+        if (report.scan?.complete === false) soon = setTimeout(refreshIfShown, 3000);
         if (failures.length < results.length) {
             lastUpdate = new Date();
             byId('last-update').textContent = lastUpdate.toLocaleTimeString();
         }
+    }
+
+    /** Names what a request was for, in case it fails. */
+    function section(name, request) {
+        return request.catch(error => { throw Object.assign(error, { section: name }); });
     }
 
     function showNotice(failures) {
@@ -146,10 +178,14 @@
         let text = '';
         if (failures.some(e => e.status === 401)) {
             text = 'This server needs its auth token. Reload the page to enter it.';
-        } else if (failures.length) {
+        } else if (failures.some(e => e.unreachable)) {
             text = lastUpdate
                 ? 'Some of this page could not be refreshed. Check that skrills is still running.'
                 : 'Could not read from skrills. Check that it is still running, then reload.';
+        } else if (failures.length) {
+            text = 'Could not read ' + failures.map(e => e.section).join(', ') + '. The skrills log says why.';
+        } else if (report.scan?.last_error) {
+            text = 'New skill loads are not being recorded: ' + report.scan.last_error;
         }
         if (notice.textContent !== text) notice.textContent = text;
         notice.hidden = !text;
@@ -208,7 +244,7 @@
         const shown = harness ? report.by_harness[harness] : report;
         byId('headline').textContent = shown.loads
             ? countOf(shown.loads, 'skill load') + ' in ' + countOf(shown.sessions, 'session')
-            : 'No skill loads recorded yet';
+            : report.scan?.complete === false ? 'Reading past sessions' : 'No skill loads recorded yet';
         const used = rankedSkills().length;
         byId('skills-used').textContent = used ? countOf(used, 'different skill') + '. ' : '';
 
@@ -387,8 +423,8 @@
 
     // ── Cleanup ──
 
-    function shortDate(seconds) {
-        return new Date(seconds * 1000).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' });
+    function shortDate(time) {
+        return new Date(time).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' });
     }
 
     function renderCleanup() {
@@ -398,16 +434,15 @@
         const limits = Object.entries(cleanup.short_history).map(([name, start]) =>
             ' ' + harnessLabel(name) + ' history here starts ' + shortDate(start) + ', so earlier use does not show.');
         byId('cleanup-intro').textContent = 'Of ' + countOf(cleanup.installed, 'installed skill')
-            + ', these look redundant or out of use.' + limits.join('');
+            + ', these look redundant or out of use.' + limits.join('')
+            + (cleanup.scan?.complete === false ? ' Unused skills are listed once past sessions have been read.' : '');
 
-        const list = byId('cleanup-list');
-        const focused = document.activeElement?.closest?.('.cleanup-group')?.dataset.reason;
-        list.replaceChildren(...cleanup.groups.map(cleanupGroup));
-        if (focused) list.querySelector('[data-reason="' + focused + '"] button')?.focus();
+        rebuild(byId('cleanup-list'), cleanup.groups.map(cleanupGroup));
     }
 
     function cleanupGroup(group) {
-        const text = CLEANUP_GROUPS[group.reason];
+        // A newer server may know a reason this page does not.
+        const text = CLEANUP_GROUPS[group.reason] || { title: group.reason.replaceAll('_', ' '), why: () => '' };
         const shown = openGroups.get(group.reason);
         const toggle = el('button', 'row-toggle', [
             el('span', '', text.title), el('span', 'number', group.total.toLocaleString()),
@@ -420,7 +455,7 @@
             renderCleanup();
         });
         const item = el('li', 'cleanup-group', [toggle]);
-        item.dataset.reason = group.reason;
+        item.dataset.key = group.reason;
         if (shown === undefined) return item;
 
         const details = el('div', 'row-details', [
@@ -431,10 +466,14 @@
                 ]);
                 if (group.reason === 'old_version') {
                     row.append(el('span', 'note', countOf(entry.skills, 'skill') + ', replaced by '
-                        + entry.kept.split('/').pop()));
+                        + entry.kept.split(/[\\/]/).pop()));
                 } else if (entry.kept) row.append(el('span', 'note', 'Same as ' + entry.kept));
                 else row.append(el('span', 'note', entry.last_used
                     ? 'Last loaded ' + shortDate(entry.last_used) : 'No load recorded'));
+                if (entry.may_be_used_by) {
+                    row.append(el('span', 'note', 'Also loaded by ' + entry.may_be_used_by.join(' and ')
+                        + ', which record no use'));
+                }
                 return row;
             })),
         ]);
@@ -464,8 +503,18 @@
         return skill.name.replace(/\/SKILL\.md$/i, '');
     }
 
+    /** Loads recorded under the skill's directory name, its own name or both. */
     function loadsOf(skill) {
-        return report.skills.find(s => s.skill_name === skill.usage_name);
+        const used = report.skills.filter(s => skill.usage_names.includes(s.skill_name));
+        if (used.length < 2) return used[0];
+        const sum = { loads: 0, sessions: 0, by_harness: {} };
+        const add = (to, from) => { to.loads += from.loads; to.sessions += from.sessions; };
+        used.forEach(s => {
+            add(sum, s);
+            Object.entries(s.by_harness).forEach(([name, count]) =>
+                add(sum.by_harness[name] ??= { loads: 0, sessions: 0 }, count));
+        });
+        return sum;
     }
 
     function renderSkills() {
@@ -483,11 +532,7 @@
             list.replaceChildren(el('li', 'empty', 'No skills found'));
             return;
         }
-        const focused = document.activeElement?.closest?.('.skill-item')?.dataset.path;
-        list.replaceChildren(...visible.map(skillItem));
-        if (focused) {
-            [...list.children].find(item => item.dataset.path === focused)?.querySelector('button').focus();
-        }
+        rebuild(list, visible.map(skillItem));
     }
 
     function skillItem(skill) {
@@ -498,7 +543,7 @@
         ]);
         button.type = 'button';
         const item = el('li', 'skill-item', [button]);
-        item.dataset.path = skill.path;
+        item.dataset.key = skill.path;
 
         const setOpen = open => {
             button.setAttribute('aria-expanded', String(open));
@@ -563,7 +608,7 @@
             await loadSkills();
         } catch (e) {
             undo();
-            showNotice([e]);
+            showNotice([Object.assign(e, { section: 'installed skills' })]);
         }
     }
 
@@ -597,6 +642,11 @@
         })));
     }
 
+    function refreshIfShown() {
+        missed = document.hidden;
+        if (!missed) return refresh();
+    }
+
     // Initialize once
     function init() {
         byId('sort-btn').addEventListener('click', toggleSort);
@@ -606,7 +656,13 @@
             () => { skillsShown += PAGE_SIZE; },
             () => { skillsShown -= PAGE_SIZE; }));
         refresh();
-        setInterval(refresh, 30000);
+        // A hidden tab reads nothing, and catches up once it is shown.
+        setInterval(refreshIfShown, 30000);
+        document.addEventListener('visibilitychange', () => {
+            if (document.hidden || !missed) return;
+            missed = false;
+            refresh();
+        });
     }
 
     if (document.readyState === 'loading') {

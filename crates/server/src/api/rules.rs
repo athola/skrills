@@ -249,6 +249,18 @@ mod tests {
             ("curl -U me:hunter2 https://h", "hunter2"),
             ("curl --proxy-user me:hunter2 https://h", "hunter2"),
             ("curl --proxy-user=me:hunter2 https://h", "hunter2"),
+            ("curl -4u me:hunter2 https://h", "hunter2"),
+            ("curl -#u me:hunter2 https://h", "hunter2"),
+            ("curl -ume:token-hunter2=x https://h", "hunter2"),
+            ("curl --user=me:hunter2://x https://h", "hunter2"),
+            // The user can be the secret.
+            ("curl -u sk_live_9: https://h", "sk_live_9"),
+            ("curl -su ghp_9:x-oauth-basic https://h", "ghp_9"),
+            ("curl --user=ghp_9:x https://h", "ghp_9"),
+            ("curl -usk_live_9: https://h", "sk_live_9"),
+            ("run -eu API_KEY=hunter2:b", "hunter2"),
+            ("run --password=mykey9:Zr4 https://h", "mykey9"),
+            ("run --password=mykey9:Zr4 https://h", "Zr4"),
             // The value is the word after the header name.
             ("curl -H 'X-Api-Key: sk-live-2' https://h", "sk-live-2"),
             ("curl -H 'Private-Token: glpat-3' https://h", "glpat-3"),
@@ -269,10 +281,12 @@ mod tests {
             let served = response.command.unwrap();
             assert!(!served.contains(secret), "{secret} leaked: {served}");
         }
-        rule.command = Some("cargo clippy --all-targets".to_string());
-        assert_eq!(
-            RuleResponse::from(rule).command.as_deref(),
-            Some("cargo clippy --all-targets")
-        );
+        for command in ["cargo clippy --all-targets", "ping -u https://h/mcp"] {
+            rule.command = Some(command.to_string());
+            assert_eq!(
+                RuleResponse::from(rule.clone()).command.as_deref(),
+                Some(command)
+            );
+        }
     }
 }

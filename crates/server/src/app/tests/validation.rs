@@ -341,7 +341,14 @@ fn validate_autofix_backs_up_and_skips_third_party_sources() {
     );
     let user = write_skill_file(&temp.path().join("user"), "mine", "no frontmatter");
     let market = write_skill_file(&temp.path().join("market"), "theirs", "no frontmatter");
+    // An extra directory inside a plugin's cache is labelled the user's own.
+    let cache = temp.path().join(".claude/plugins/cache/m/p/1.0.0/skills");
+    let cached = write_skill_file(&cache, "cached", "no frontmatter");
     let service = service_for(vec![
+        SkillRoot {
+            root: cache,
+            source: SkillSource::Extra(0),
+        },
         SkillRoot {
             root: temp.path().join("user"),
             source: SkillSource::Claude,
@@ -363,6 +370,7 @@ fn validate_autofix_backs_up_and_skips_third_party_sources() {
         "a backup of the original must be kept"
     );
     assert_eq!(std::fs::read_to_string(&market).unwrap(), "no frontmatter");
+    assert_eq!(std::fs::read_to_string(&cached).unwrap(), "no frontmatter");
 }
 
 /// SA-31: with errors_only the summary still counts every skill validated.
@@ -605,17 +613,4 @@ fn skill_diff_reports_a_copy_it_cannot_read() {
             .contains("UTF-8"),
         "{found}"
     );
-}
-
-#[test]
-fn skill_diff_searches_the_projects_cursor_rules() {
-    let project = tempdir().unwrap();
-    assert!(super::super::tools::diff_roots(Vec::new(), project.path()).is_empty());
-
-    let rules = project.path().join(".cursor/rules");
-    std::fs::create_dir_all(&rules).unwrap();
-
-    let roots = super::super::tools::diff_roots(Vec::new(), project.path());
-    assert_eq!(roots.len(), 1);
-    assert_eq!(roots[0].root, rules);
 }

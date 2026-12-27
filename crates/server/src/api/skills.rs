@@ -27,6 +27,8 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use skrills_intelligence::{skill_load_names, CliDirs};
+
 use skrills_discovery::{
     discover_skills, skill_roots_or_default, RootSettings, SkillMeta, SkillRoot,
 };
@@ -146,8 +148,9 @@ pub struct PaginatedResponse<T> {
 pub struct SkillResponse {
     /// Skill name (directory name).
     pub name: String,
-    /// Name its loads are recorded under, such as `plugin:skill`.
-    pub usage_name: String,
+    /// Names its loads may be recorded under, such as `plugin:skill`, from its
+    /// directory and its frontmatter.
+    pub usage_names: Vec<String>,
     /// Absolute path to the skill file.
     pub path: String,
     /// Source identifier (e.g., "Claude", "Codex", "Copilot").
@@ -158,10 +161,10 @@ pub struct SkillResponse {
     pub hash: Option<String>,
 }
 
-impl From<SkillMeta> for SkillResponse {
-    fn from(meta: SkillMeta) -> Self {
+impl SkillResponse {
+    fn new(meta: SkillMeta, dirs: &CliDirs) -> Self {
         Self {
-            usage_name: skrills_intelligence::skill_identity(&meta.path.to_string_lossy()),
+            usage_names: skill_load_names(&meta.path, meta.frontmatter_name.as_deref(), dirs),
             name: meta.name,
             path: super::strip_home_prefix(&meta.path),
             source: meta.source.to_string(),
@@ -187,6 +190,7 @@ impl From<SkillMeta> for SkillResponse {
 ///   "items": [
 ///     {
 ///       "name": "commit",
+///       "usage_names": ["commit"],
 ///       "path": "/home/user/.claude/commands/commit/SKILL.md",
 ///       "source": "claude",
 ///       "description": "Generate conventional commit messages",
@@ -206,11 +210,12 @@ async fn list_skills(
 
     let total = skills.len();
     let limit = params.limit.min(MAX_LIMIT);
+    let dirs = super::cli_dirs();
     let items: Vec<SkillResponse> = skills
         .into_iter()
         .skip(params.offset)
         .take(limit)
-        .map(Into::into)
+        .map(|skill| SkillResponse::new(skill, &dirs))
         .collect();
 
     Ok(Json(PaginatedResponse {
@@ -276,7 +281,7 @@ async fn get_skill(
     skills
         .into_iter()
         .find(|s| s.name == name)
-        .map(|s| Json(s.into()))
+        .map(|s| Json(SkillResponse::new(s, &super::cli_dirs())))
         .ok_or(StatusCode::NOT_FOUND)
 }
 

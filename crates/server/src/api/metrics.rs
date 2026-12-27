@@ -104,13 +104,28 @@ async fn get_recent_events(
     Ok(Json(RecentEventsResponse { events }))
 }
 
+/// Skill loads, and whether the import behind them is up to date.
+#[derive(Debug, Serialize)]
+pub struct SkillLoadsResponse {
+    /// The loads.
+    #[serde(flatten)]
+    pub report: SkillLoadReport,
+    /// The import's state.
+    pub scan: super::ScanStatus,
+}
+
 /// Get skill loads by skill and harness, with the latest 100.
 async fn get_skill_loads(
     State(state): State<Arc<MetricsState>>,
-) -> Result<Json<SkillLoadReport>, StatusCode> {
-    blocking_query(&state.collector, |c| c.skill_load_report(100))
-        .await
-        .map(Json)
+) -> Result<Json<SkillLoadsResponse>, StatusCode> {
+    blocking_query(&state.collector, |c| {
+        Ok(SkillLoadsResponse {
+            report: c.skill_load_report(100)?,
+            scan: c.load_scan_status()?.into(),
+        })
+    })
+    .await
+    .map(Json)
 }
 
 /// Get stats for a specific skill.

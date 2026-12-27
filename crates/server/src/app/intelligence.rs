@@ -4,8 +4,8 @@
 //! per ADR-0001. These methods provide smart recommendations, project context analysis,
 //! skill gap detection, and skill creation capabilities.
 
-use crate::handler::{invalid_params, run_blocking};
-use crate::mcp_result::{tool_err, tool_ok};
+use crate::handler::{bool_arg, invalid_params, run_blocking};
+use crate::mcp_result::{tool_err, tool_ok, tool_result};
 use anyhow::{anyhow, Result};
 use rmcp::model::{CallToolResult, ContentBlock};
 use serde_json::{json, Map as JsonMap, Value};
@@ -527,10 +527,7 @@ impl SkillService {
             .and_then(|v| v.as_str())
             .unwrap_or("both");
         let target_dir = args.get("target_dir").and_then(|v| v.as_str());
-        let dry_run = args
-            .get("dry_run")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
+        let dry_run = bool_arg(Some(&args), "dry_run")?;
         // Path resolution, the project walk and session parsing below are
         // blocking file I/O; only the GitHub and LLM calls are awaited.
         let project_dir = match args.get("project_dir").and_then(|v| v.as_str()) {
@@ -749,11 +746,7 @@ impl SkillService {
             "written_path": written_path,
             "errors": errors,
         }));
-        Ok(if success {
-            tool_ok(content, structured)
-        } else {
-            tool_err(content, structured)
-        })
+        Ok(tool_result(success, content, structured))
     }
 
     /// Search GitHub for existing SKILL.md files.
@@ -1053,9 +1046,10 @@ fn load_usage_events(home: &Path) -> Vec<skrills_intelligence::usage::SkillUsage
     use skrills_intelligence::usage::{
         parse_claude_sessions, parse_codex_sessions, parse_codex_skills_history,
     };
+    let dirs = skrills_intelligence::CliDirs::from_env(home);
     let mut events = Vec::new();
     let mut load_errors: Vec<String> = Vec::new();
-    let claude_projects = home.join(".claude/projects");
+    let claude_projects = dirs.claude_transcripts();
     if claude_projects.exists() {
         match parse_claude_sessions(&claude_projects) {
             Ok(claude_events) => events.extend(claude_events),
@@ -1070,7 +1064,7 @@ fn load_usage_events(home: &Path) -> Vec<skrills_intelligence::usage::SkillUsage
         }
     }
 
-    let codex_skills_history = home.join(".codex/skills-history.json");
+    let codex_skills_history = dirs.codex.join("skills-history.json");
     let mut codex_events = Vec::new();
 
     match parse_codex_skills_history(&codex_skills_history) {
@@ -1085,7 +1079,7 @@ fn load_usage_events(home: &Path) -> Vec<skrills_intelligence::usage::SkillUsage
     }
 
     if codex_events.is_empty() {
-        let codex_sessions = home.join(".codex/sessions");
+        let codex_sessions = dirs.codex_transcripts();
         match parse_codex_sessions(&codex_sessions) {
             Ok(session_events) => codex_events = session_events,
             Err(e) => {

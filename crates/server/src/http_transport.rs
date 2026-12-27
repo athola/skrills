@@ -619,10 +619,10 @@ where
 
     // Request ID layers: SetRequestIdLayer generates UUID, PropagateRequestIdLayer copies to response
     let request_id_header = axum::http::HeaderName::from_static(REQUEST_ID_HEADER);
-    let cleanup_state = Arc::new(CleanupState {
-        skills: api_state.clone(),
-        metrics: metrics_collector.clone(),
-    });
+    let cleanup_state = Arc::new(CleanupState::new(
+        api_state.clone(),
+        metrics_collector.clone(),
+    ));
     let mut app = axum::Router::new()
         .merge(dashboard_routes())
         .merge(cleanup_routes(cleanup_state))

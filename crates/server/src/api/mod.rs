@@ -26,6 +26,45 @@ pub use rules::rules_routes;
 #[cfg(feature = "http-transport")]
 pub use skills::skills_routes;
 
+/// How the import of skill loads is going.
+#[cfg(feature = "http-transport")]
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct ScanStatus {
+    /// Whether every transcript has been read once. Until then, a skill
+    /// without a load may only be waiting for its transcript.
+    pub complete: bool,
+    /// RFC 3339 time of the latest scan, or null before the first.
+    pub last_scan_at: Option<String>,
+    /// Why the latest scan failed, or null if it did not.
+    pub last_error: Option<String>,
+}
+
+#[cfg(feature = "http-transport")]
+impl From<skrills_metrics::LoadScanStatus> for ScanStatus {
+    fn from(status: skrills_metrics::LoadScanStatus) -> Self {
+        Self {
+            complete: status.first_completed_at.is_some(),
+            last_scan_at: status.last_scan_at.and_then(rfc3339),
+            last_error: status.last_error,
+        }
+    }
+}
+
+/// A Unix time as RFC 3339 in UTC, or `None` when it is out of range.
+#[cfg(feature = "http-transport")]
+pub(crate) fn rfc3339(secs: u64) -> Option<String> {
+    time::OffsetDateTime::from_unix_timestamp(i64::try_from(secs).ok()?)
+        .ok()?
+        .format(&time::format_description::well_known::Rfc3339)
+        .ok()
+}
+
+/// The CLI directories this process's environment selects.
+#[cfg(feature = "http-transport")]
+pub(crate) fn cli_dirs() -> skrills_intelligence::CliDirs {
+    skrills_intelligence::CliDirs::from_env(&dirs::home_dir().unwrap_or_default())
+}
+
 /// Replace the user's home directory prefix with `~` to avoid leaking absolute paths.
 #[cfg(feature = "http-transport")]
 pub(crate) fn strip_home_prefix(path: &std::path::Path) -> String {

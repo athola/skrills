@@ -747,3 +747,72 @@ fn expose_agents_env_accepts_zero_and_one_in_any_case() {
     }
     assert_eq!(super::super::parse_flag("maybe"), None);
 }
+
+/// Only the CLI's `sync-all` read the variable, so an agent asking for a sync
+/// still copied a plugin the user had left out.
+#[test]
+fn sync_tools_leave_out_the_plugins_the_environment_excludes() {
+    let _guard = crate::test_support::env_guard();
+    let temp = tempdir().unwrap();
+    let home = temp.path();
+    for plugin in ["kept", "dropped"] {
+        let version = home.join(format!(".claude/plugins/cache/market/{plugin}/1.0.0"));
+        let skill = version.join(format!("skills/{plugin}-skill/SKILL.md"));
+        std::fs::create_dir_all(skill.parent().unwrap()).unwrap();
+        std::fs::write(
+            skill,
+            format!("---\nname: {plugin}-skill\ndescription: d\n---\n# s\n"),
+        )
+        .unwrap();
+        std::fs::create_dir_all(version.join(".claude-plugin")).unwrap();
+        std::fs::write(
+            version.join(".claude-plugin/plugin.json"),
+            format!(r#"{{"name": "{plugin}", "version": "1.0.0"}}"#),
+        )
+        .unwrap();
+    }
+    let _home = crate::test_support::set_env_var("HOME", Some(home.to_str().unwrap()));
+    let _excluded =
+        crate::test_support::set_env_var("SKRILLS_EXCLUDE_PLUGINS", Some("other, dropped"));
+    let service = SkillService::new_with_ttl(vec![], Duration::from_secs(1)).unwrap();
+    let args = |value: serde_json::Value| value.as_object().cloned().unwrap();
+    let mirrored = |plugin: &str| home.join(".cursor/plugins/local").join(plugin).exists();
+
+    type Tool<'a> = Box<dyn Fn() + 'a>;
+    let tools: [(&str, Tool); 3] = [
+        (
+            "sync-all",
+            Box::new(|| {
+                drop(
+                    service
+                        .sync_all_tool(args(json!({"to": "cursor"})))
+                        .unwrap(),
+                )
+            }),
+        ),
+        (
+            "sync-to-cursor",
+            Box::new(|| drop(service.sync_to_cursor_tool(args(json!({}))).unwrap())),
+        ),
+        (
+            "sync-skills",
+            Box::new(|| {
+                drop(
+                    service
+                        .sync_skills_tool(args(json!({"to": "cursor"})))
+                        .unwrap(),
+                )
+            }),
+        ),
+    ];
+    for (name, run) in tools {
+        let _ = std::fs::remove_dir_all(home.join(".cursor"));
+        run();
+        assert!(mirrored("kept"), "{name}");
+        assert!(!mirrored("dropped"), "{name}");
+    }
+
+    service.sync_all_tool(args(json!({"to": "codex"}))).unwrap();
+    assert!(home.join(".agents/skills/kept-skill").exists());
+    assert!(!home.join(".agents/skills/dropped-skill").exists());
+}

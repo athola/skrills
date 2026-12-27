@@ -677,9 +677,9 @@ pub(crate) fn intelligence_tools() -> Vec<Tool> {
                         },
                         "method": {
                             "type": "string",
-                            "enum": ["github", "llm", "both", "empirical"],
+                            "enum": ["github", "llm", "both"],
                             "default": "both",
-                            "description": "Creation method: 'github' (search), 'llm' (generate), 'both', or 'empirical' (session patterns)"
+                            "description": "Creation method: 'github' (search), 'llm' (generate), or 'both'"
                         },
                         "target_dir": {
                             "type": "string",

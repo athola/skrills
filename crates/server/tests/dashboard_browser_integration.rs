@@ -184,7 +184,10 @@ async fn start_test_server(skill_dirs: Vec<PathBuf>) -> (String, tokio::task::Jo
 
 /// Launch a headless Chrome browser and return the browser and handler task.
 async fn launch_browser() -> (Browser, tokio::task::JoinHandle<()>) {
+    // Browsers sharing the default profile refuse to start side by side.
+    let profile = tempfile::tempdir().expect("browser profile");
     let config = BrowserConfig::builder()
+        .user_data_dir(profile.path())
         .no_sandbox()
         .arg("--headless=new")
         .arg("--disable-gpu")
@@ -196,7 +199,10 @@ async fn launch_browser() -> (Browser, tokio::task::JoinHandle<()>) {
         .await
         .expect("Failed to launch Chrome; is Google Chrome installed?");
 
-    let handle = tokio::spawn(async move { while handler.next().await.is_some() {} });
+    let handle = tokio::spawn(async move {
+        let _profile = profile;
+        while handler.next().await.is_some() {}
+    });
 
     (browser, handle)
 }
@@ -997,8 +1003,8 @@ async fn browser_suggests_cleanup_and_says_why() {
         "document.getElementById('cleanup-count').textContent === '1'
             && document.querySelectorAll('.cleanup-group').length === 1
             && document.querySelector('.cleanup-item') === null",
-        "one closed suggestion",
-        Duration::from_secs(5),
+        "one closed suggestion, once the first import is done",
+        Duration::from_secs(10),
     )
     .await
     .unwrap();
@@ -1063,6 +1069,307 @@ async fn browser_fits_a_narrow_screen() {
         .into_value()
         .unwrap();
     assert_eq!(widths, (320, 320), "the page should not scroll sideways");
+
+    server_handle.abort();
+    browser_handle.abort();
+}
+
+/// Opens the dashboard with `script` run before the page's own.
+async fn open_with(browser: &Browser, base_url: &str, script: &str) -> Page {
+    let page = browser.new_page("about:blank").await.unwrap();
+    page.evaluate_on_new_document(script).await.unwrap();
+    page.goto(base_url).await.unwrap();
+    page
+}
+
+/// Answers `url` with `json` (a JS expression) and runs refreshes on demand.
+fn stub(url: &str, json: &str) -> String {
+    format!(
+        "window.setInterval = refresh => {{ window.refreshNow = refresh; }};
+        const realFetch = window.fetch;
+        window.fetch = (url, options) => url !== '{url}' ? realFetch(url, options)
+            : Promise.resolve(new Response(JSON.stringify({json})));"
+    )
+}
+
+async fn eval<T: serde::de::DeserializeOwned>(page: &Page, js: &str) -> T {
+    page.evaluate(js).await.unwrap().into_value().unwrap()
+}
+
+#[tokio::test]
+#[serial]
+async fn browser_refresh_leaves_the_scroll_position_and_the_focus_alone() {
+    skip_without_chrome!();
+    let tmp = tempfile::TempDir::new().unwrap();
+    create_test_skills(tmp.path());
+    let (base_url, server_handle) = start_test_server(vec![tmp.path().to_path_buf()]).await;
+    let (browser, browser_handle) = launch_browser().await;
+    let cleanup = "{ installed: 60, suggested: window.total, unused_days: 90, short_history: {},
+        groups: [{ reason: 'unused', total: window.total, items: [...Array(60).keys()].map(n =>
+            ({ name: 's' + n, path: '/s' + n, skills: 1, last_used: null, kept: null })) }] }";
+    let script = format!("window.total = 60; {}", stub("/api/cleanup", cleanup));
+    let page = open_with(&browser, &base_url, &script).await;
+    wait_for_element(&page, ".cleanup-group button", Duration::from_secs(5))
+        .await
+        .unwrap();
+
+    let (after_more, scrolled, after_refresh): (String, bool, String) = eval(
+        &page,
+        "(async () => {
+            const last = () => [...document.querySelectorAll('.cleanup-group button')].pop();
+            last().click();
+            last().focus();
+            last().click();
+            const afterMore = document.activeElement.textContent;
+            window.scrollTo(0, 0);
+            const before = window.scrollY;
+            window.total = 61;
+            await window.refreshNow();
+            return [afterMore, window.scrollY !== before, document.activeElement.textContent];
+        })()",
+    )
+    .await;
+
+    assert_eq!(after_more, "Show more", "focus after Show more");
+    assert!(!scrolled, "a refresh scrolled the page");
+    assert_eq!(after_refresh, "Show more", "focus after a refresh");
+
+    server_handle.abort();
+    browser_handle.abort();
+}
+
+#[tokio::test]
+#[serial]
+async fn browser_names_the_section_that_failed_and_keeps_the_rest() {
+    skip_without_chrome!();
+    let tmp = tempfile::TempDir::new().unwrap();
+    create_test_skills(tmp.path());
+    let (base_url, server_handle) = start_test_server(vec![tmp.path().to_path_buf()]).await;
+    let (browser, browser_handle) = launch_browser().await;
+    let page = open_with(
+        &browser,
+        &base_url,
+        "window.setInterval = refresh => { window.refreshNow = refresh; };
+        const realFetch = window.fetch;
+        window.fetch = (url, options) => window.down ? Promise.reject(new TypeError('no network'))
+            : url !== '/api/cleanup' ? realFetch(url, options)
+            : Promise.resolve(new Response('', { status: 500 }));",
+    )
+    .await;
+    wait_for_condition(
+        &page,
+        "!document.getElementById('notice').hidden",
+        "the notice",
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+
+    let notice = "document.getElementById('notice').textContent";
+    let one: String = eval(&page, notice).await;
+    assert_eq!(
+        one,
+        "Could not read cleanup suggestions. The skrills log says why."
+    );
+    let skills: usize = eval(&page, "document.querySelectorAll('.skill-item').length").await;
+    assert_eq!(skills, 3);
+
+    let down: String = eval(
+        &page,
+        &format!(
+            "(async () => {{ window.down = true; await window.refreshNow(); return {notice}; }})()"
+        ),
+    )
+    .await;
+    assert!(down.contains("still running"), "{down}");
+
+    server_handle.abort();
+    browser_handle.abort();
+}
+
+#[tokio::test]
+#[serial]
+async fn browser_shows_recent_loads_before_the_slowest_request_answers() {
+    skip_without_chrome!();
+    let tmp = tempfile::TempDir::new().unwrap();
+    let (base_url, server_handle) = start_test_server(vec![tmp.path().to_path_buf()]).await;
+    let (browser, browser_handle) = launch_browser().await;
+    let page = open_with(
+        &browser,
+        &base_url,
+        "const realFetch = window.fetch;
+        const used = { loads: 1, sessions: 1, by_harness: {}, skills: [], recent: [
+            { harness: 'claude', skill_name: 'quick', created_at: '2026-12-01 10:00:00' }] };
+        window.fetch = (url, options) => url === '/api/cleanup' ? new Promise(() => {})
+            : url === '/api/metrics/loads' ? Promise.resolve(new Response(JSON.stringify(used)))
+            : realFetch(url, options);",
+    )
+    .await;
+
+    wait_for_condition(
+        &page,
+        "document.getElementById('activity-list').textContent.includes('quick')",
+        "Recent to be drawn while cleanup is pending",
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+
+    server_handle.abort();
+    browser_handle.abort();
+}
+
+#[tokio::test]
+#[serial]
+async fn browser_reads_nothing_while_the_tab_is_hidden() {
+    skip_without_chrome!();
+    let tmp = tempfile::TempDir::new().unwrap();
+    let (base_url, server_handle) = start_test_server(vec![tmp.path().to_path_buf()]).await;
+    let (browser, browser_handle) = launch_browser().await;
+    let page = open_with(
+        &browser,
+        &base_url,
+        "window.setInterval = refresh => { window.refreshNow = refresh; };
+        window.requests = 0;
+        const realFetch = window.fetch;
+        window.fetch = (url, options) => { window.requests += 1; return realFetch(url, options); };
+        Object.defineProperty(document, 'hidden', { get: () => window.away === true });",
+    )
+    .await;
+    wait_for_condition(
+        &page,
+        "document.getElementById('last-update').textContent.includes(':')",
+        "the first refresh",
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+
+    let (hidden, shown): (usize, usize) = eval(
+        &page,
+        "(async () => {
+            const start = window.requests;
+            window.away = true;
+            await window.refreshNow();
+            const hidden = window.requests - start;
+            window.away = false;
+            document.dispatchEvent(new Event('visibilitychange'));
+            return [hidden, window.requests - start];
+        })()",
+    )
+    .await;
+    assert_eq!(hidden, 0, "requests from a hidden tab");
+    assert!(shown > 0, "showing the tab should catch up");
+
+    server_handle.abort();
+    browser_handle.abort();
+}
+
+#[tokio::test]
+#[serial]
+async fn browser_finds_loads_recorded_under_the_frontmatter_name() {
+    skip_without_chrome!();
+    let tmp = tempfile::TempDir::new().unwrap();
+    std::fs::create_dir_all(tmp.path().join("folder")).unwrap();
+    std::fs::write(
+        tmp.path().join("folder/SKILL.md"),
+        "---\nname: own-name\ndescription: d\n---\n",
+    )
+    .unwrap();
+    let (base_url, server_handle) = start_test_server(vec![tmp.path().to_path_buf()]).await;
+    let (browser, browser_handle) = launch_browser().await;
+    let used = "{ loads: 5, sessions: 2, recent: [], by_harness: { claude: { loads: 5, sessions: 2 } },
+        skills: ['folder', 'own-name'].map((skill_name, n) => ({ skill_name, loads: 2 + n, sessions: 1,
+            by_harness: { claude: { loads: 2 + n, sessions: 1 } } })) }";
+    let page = open_with(&browser, &base_url, &stub("/api/metrics/loads", used)).await;
+
+    wait_for_condition(
+        &page,
+        "document.querySelector('.skill-loads')?.textContent === '5 loads'",
+        "loads under both names",
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+
+    server_handle.abort();
+    browser_handle.abort();
+}
+
+#[tokio::test]
+#[serial]
+async fn browser_shows_windows_versions_and_reasons_it_does_not_know() {
+    skip_without_chrome!();
+    let tmp = tempfile::TempDir::new().unwrap();
+    let (base_url, server_handle) = start_test_server(vec![tmp.path().to_path_buf()]).await;
+    let (browser, browser_handle) = launch_browser().await;
+    let cleanup = r"{ installed: 2, suggested: 2, unused_days: 90, short_history: {}, groups: [
+        { reason: 'old_version', total: 1, items: [{ name: 'p 1.0.0', path: 'C:\\p\\1.0.0', skills: 1,
+            last_used: null, kept: 'C:\\p\\2.0.0' }] },
+        { reason: 'brand_new', total: 1, items: [{ name: 'x', path: '/x', skills: 1, last_used: null, kept: null }] }] }";
+    let page = open_with(&browser, &base_url, &stub("/api/cleanup", cleanup)).await;
+    wait_for_condition(
+        &page,
+        "document.querySelectorAll('.cleanup-group').length === 2",
+        "both groups",
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+
+    let text: String = eval(
+        &page,
+        "(() => {
+            document.querySelector('.cleanup-group button').click();
+            return document.getElementById('cleanup-list').textContent;
+        })()",
+    )
+    .await;
+    assert!(text.contains("replaced by 2.0.0"), "{text}");
+    assert!(text.contains("brand new"), "{text}");
+
+    server_handle.abort();
+    browser_handle.abort();
+}
+
+/// The first import takes a while on a long history. Until it is done the
+/// counts are partial, and after a failed one they stop growing.
+#[tokio::test]
+#[serial]
+async fn browser_says_when_the_import_is_running_or_failing() {
+    skip_without_chrome!();
+    let tmp = tempfile::TempDir::new().unwrap();
+    let (base_url, server_handle) = start_test_server(vec![tmp.path().to_path_buf()]).await;
+    let (browser, browser_handle) = launch_browser().await;
+    let loads =
+        "{ loads: 0, sessions: 0, by_harness: {}, skills: [], recent: [], scan: window.scan }";
+    let script = format!(
+        "window.scan = {{ complete: false, last_error: null }}; {}",
+        stub("/api/metrics/loads", loads)
+    );
+    let page = open_with(&browser, &base_url, &script).await;
+    wait_for_condition(
+        &page,
+        "document.getElementById('headline').textContent === 'Reading past sessions'",
+        "the import to be named",
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+
+    // Without the 30-second timer, which the stub holds.
+    page.evaluate("window.scan = { complete: true, last_error: 'disk full' }; 0")
+        .await
+        .unwrap();
+    wait_for_condition(
+        &page,
+        "document.getElementById('notice').textContent.includes('disk full')
+            && document.getElementById('headline').textContent === 'No skill loads recorded yet'",
+        "the early refresh to show the failure",
+        Duration::from_secs(10),
+    )
+    .await
+    .unwrap();
 
     server_handle.abort();
     browser_handle.abort();
