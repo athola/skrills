@@ -270,14 +270,7 @@ pub(super) fn write_skills_impl(
     for skill in skills {
         // Claude is permissive, but writing Codex-style SKILL.md keeps skills portable.
         let safe_rel_dir = crate::adapters::utils::skill_folder_name(skill);
-        writer.write(
-            &skill.name,
-            &safe_rel_dir,
-            "SKILL.md",
-            &skill.content,
-            &skill.modules,
-            &mut report,
-        )?;
+        writer.write_skill(skill, &safe_rel_dir, &skill.content, &mut report)?;
     }
 
     Ok(report)

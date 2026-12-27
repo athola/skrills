@@ -98,14 +98,7 @@ pub fn write_skills(root: &Path, skills: &[Command]) -> Result<WriteReport> {
         // Write each skill into ~/.copilot/skills/<skill-name>/SKILL.md
         let safe_rel_dir = crate::adapters::utils::skill_folder_name(skill);
         writer
-            .write(
-                &skill.name,
-                &safe_rel_dir,
-                "SKILL.md",
-                &skill.content,
-                &skill.modules,
-                &mut report,
-            )
+            .write_skill(skill, &safe_rel_dir, &skill.content, &mut report)
             .with_context(|| format!("Failed to write skill {}", skill.name))?;
     }
 

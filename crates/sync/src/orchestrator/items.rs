@@ -297,6 +297,26 @@ pub(crate) fn existing_key(name: &str) -> String {
     }
 }
 
+/// Forgets the conflict of each server the writer left as the target has it,
+/// and names them: the target still holds its edits, so they are neither
+/// reported as overwritten nor recorded.
+pub(super) fn forget_kept_servers(ledger: &Ledger, report: &WriteReport) -> Vec<String> {
+    let kept: Vec<String> = report
+        .skipped
+        .iter()
+        .filter_map(|reason| match reason {
+            SkipReason::Refused { item, .. } | SkipReason::AgentSpecificFeature { item, .. } => {
+                Some(item.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    for name in &kept {
+        ledger.forget(ItemKind::McpServer, name);
+    }
+    kept
+}
+
 /// The warning for a target that could not be read to look for conflicts.
 pub(super) fn unchecked_conflicts(kind: ItemKind, error: &anyhow::Error) -> String {
     tracing::warn!(error = %format!("{error:#}"), "Could not read the target to look for conflicts");

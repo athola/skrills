@@ -56,82 +56,49 @@ fn add_changed(changed: &mut HashSet<PathBuf>, event: notify::Event) {
     }
 }
 
-/// Collects changed paths from pending events, applying debounce logic.
-///
-/// Returns the set of unique file paths that changed, or `None` if the
-/// channel was disconnected (watcher dropped).
-pub fn collect_debounced_paths(
-    rx: &mpsc::Receiver<notify::Result<notify::Event>>,
-    debounce: Duration,
-) -> Option<HashSet<PathBuf>> {
-    // Block until the first event arrives (or channel closes).
-    let first = match rx.recv() {
-        Ok(evt) => evt,
-        Err(_) => return None, // channel closed
-    };
-
-    let mut changed = HashSet::new();
-    if let Ok(event) = first {
-        add_changed(&mut changed, event);
-    }
-
-    // Drain additional events within the debounce window.
-    let deadline = Instant::now() + debounce;
-    loop {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            break;
-        }
-        match rx.recv_timeout(remaining) {
-            Ok(Ok(event)) => add_changed(&mut changed, event),
-            Ok(Err(err)) => {
-                // notify backend hiccup; the next debounce window will
-                // pick up paths missed here. Trace so flapping watchers
-                // are visible without spamming logs at warn-level.
-                tracing::trace!(?err, "watcher notify error during debounce drain");
-            }
-            Err(mpsc::RecvTimeoutError::Timeout) => break,
-            Err(mpsc::RecvTimeoutError::Disconnected) => return None,
-        }
-    }
-
-    Some(changed)
-}
-
 /// Validates a single SKILL.md file and returns the result if the path qualifies.
 ///
-/// Returns `None` if the path is not a SKILL.md file or cannot be read.
-pub fn validate_changed_file(path: &Path, target: ValidationTarget) -> Option<ValidationResult> {
-    let filename = path.file_name()?.to_str()?;
-    if filename != "SKILL.md" {
-        // A non-SKILL.md file changed; check if the parent directory contains a SKILL.md.
-        let parent = path.parent()?;
-        let skill_path = parent.join("SKILL.md");
-        if skill_path.is_file() {
-            let content = std::fs::read_to_string(&skill_path).ok()?;
-            return Some(validate_skill(&skill_path, &content, target));
-        }
-        return None;
+/// Returns `None` if the path belongs to no SKILL.md, which includes one that
+/// was just deleted, and an error if the SKILL.md is there but cannot be read.
+pub fn validate_changed_file(
+    path: &Path,
+    target: ValidationTarget,
+) -> Option<Result<ValidationResult>> {
+    // Another file of a skill revalidates the SKILL.md beside it.
+    let skill_path = path.with_file_name("SKILL.md");
+    match std::fs::read_to_string(&skill_path) {
+        Ok(content) => Some(Ok(validate_skill(&skill_path, &content, target))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => Some(Err(
+            anyhow::Error::new(e).context(format!("could not read {}", skill_path.display()))
+        )),
     }
-    let content = std::fs::read_to_string(path).ok()?;
-    Some(validate_skill(path, &content, target))
 }
 
 /// Validates each skill behind `changed` once, however many of its files are
-/// in it.
+/// in it. The second list has one message per skill that could not be read;
+/// `errors_only` keeps those.
 fn validate_changed(
     changed: &HashSet<PathBuf>,
     target: ValidationTarget,
     errors_only: bool,
-) -> Vec<ValidationResult> {
-    let mut results: Vec<ValidationResult> = changed
+) -> (Vec<ValidationResult>, Vec<String>) {
+    let (mut results, mut unreadable) = (Vec::new(), Vec::new());
+    for outcome in changed
         .iter()
         .filter_map(|path| validate_changed_file(path, target))
-        .filter(|result| !errors_only || result.has_errors())
-        .collect();
+    {
+        match outcome {
+            Ok(result) if errors_only && !result.has_errors() => {}
+            Ok(result) => results.push(result),
+            Err(e) => unreadable.push(format!("{e:#}")),
+        }
+    }
     results.sort_by(|a, b| a.path.cmp(&b.path));
     results.dedup_by(|a, b| a.path == b.path);
-    results
+    unreadable.sort();
+    unreadable.dedup();
+    (results, unreadable)
 }
 
 /// Formats and prints a single validation result with pass/fail indicators.
@@ -237,7 +204,11 @@ pub fn run_watch_loop(config: &WatchConfig) -> Result<()> {
         // Wait for file changes (with periodic check for Ctrl+C)
         match collect_debounced_paths_interruptible(&rx, &stop_rx, debounce) {
             WatchEvent::Changed(changed) => {
-                let results = validate_changed(&changed, config.target, config.errors_only);
+                let (results, unreadable) =
+                    validate_changed(&changed, config.target, config.errors_only);
+                for message in &unreadable {
+                    println!("  \x1b[31mERROR\x1b[0m {message}");
+                }
 
                 if !results.is_empty() {
                     println!(
@@ -308,8 +279,7 @@ fn collect_debounced_paths_interruptible(
                             // notify backend hiccup; the next debounce window
                             // will pick up paths missed here. Trace so flapping
                             // watchers are visible without spamming logs at
-                            // warn-level. Mirrors the pattern in
-                            // `collect_debounced_paths` above.
+                            // warn-level.
                             tracing::trace!(?err, "watcher notify error during debounce drain");
                         }
                         Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -441,8 +411,7 @@ mod tests {
         .unwrap();
 
         let result = validate_changed_file(&skill_path, ValidationTarget::All);
-        assert!(result.is_some());
-        let result = result.unwrap();
+        let result = result.unwrap().unwrap();
         assert!(result.claude_valid);
         assert!(result.codex_valid);
     }
@@ -463,28 +432,43 @@ mod tests {
         std::fs::write(&helper_path, "#!/bin/bash\necho hello").unwrap();
 
         let result = validate_changed_file(&helper_path, ValidationTarget::All);
-        assert!(result.is_some());
-        let result = result.unwrap();
+        let result = result.unwrap().unwrap();
         assert_eq!(result.name, "sibling-test");
     }
 
-    #[test]
-    fn collect_debounced_paths_timeout() {
-        let (_tx, rx) = mpsc::channel::<notify::Result<notify::Event>>();
-        let debounce = Duration::from_millis(50);
-
-        // With no events, recv will block; we use recv_timeout semantics inside
-        // collect_debounced_paths which blocks on recv() first.
-        // Test that it returns None when channel is dropped.
-        let tx_clone = _tx;
-        drop(tx_clone);
-
-        let result = collect_debounced_paths(&rx, debounce);
-        assert!(result.is_none());
+    /// What the watch loop collects from `rx`, or `None` when it would stop.
+    fn collect(
+        rx: &mpsc::Receiver<notify::Result<notify::Event>>,
+        debounce: Duration,
+    ) -> Option<HashSet<PathBuf>> {
+        let (_stop_tx, stop_rx) = mpsc::channel();
+        match collect_debounced_paths_interruptible(rx, &stop_rx, debounce) {
+            WatchEvent::Changed(paths) => Some(paths),
+            WatchEvent::Stop => None,
+        }
     }
 
     #[test]
-    fn collect_debounced_paths_aggregates_events() {
+    fn a_dropped_watcher_stops_the_loop() {
+        let (tx, rx) = mpsc::channel::<notify::Result<notify::Event>>();
+        drop(tx);
+
+        assert!(collect(&rx, Duration::from_millis(50)).is_none());
+    }
+
+    #[test]
+    fn a_stop_signal_ends_the_wait() {
+        let (_tx, rx) = mpsc::channel::<notify::Result<notify::Event>>();
+        let (stop_tx, stop_rx) = mpsc::channel();
+        stop_tx.send(()).unwrap();
+
+        let event = collect_debounced_paths_interruptible(&rx, &stop_rx, Duration::from_millis(50));
+
+        assert!(matches!(event, WatchEvent::Stop));
+    }
+
+    #[test]
+    fn events_within_the_debounce_window_are_aggregated() {
         let (tx, rx) = mpsc::channel();
         let debounce = Duration::from_millis(100);
 
@@ -507,7 +491,7 @@ mod tests {
         }))
         .unwrap();
 
-        let result = collect_debounced_paths(&rx, debounce);
+        let result = collect(&rx, debounce);
         assert!(result.is_some());
         let paths = result.unwrap();
         assert_eq!(paths.len(), 2);
@@ -516,7 +500,7 @@ mod tests {
     }
 
     #[test]
-    fn collect_debounced_paths_deduplicates() {
+    fn a_path_changed_twice_is_reported_once() {
         let (tx, rx) = mpsc::channel();
         let debounce = Duration::from_millis(100);
 
@@ -540,7 +524,7 @@ mod tests {
         }))
         .unwrap();
 
-        let result = collect_debounced_paths(&rx, debounce);
+        let result = collect(&rx, debounce);
         assert!(result.is_some());
         let paths = result.unwrap();
         assert_eq!(paths.len(), 1);
@@ -551,16 +535,19 @@ mod tests {
     #[test]
     fn reading_a_file_is_not_a_change() {
         let (tx, rx) = mpsc::channel();
-        tx.send(Ok(notify::Event {
-            kind: notify::EventKind::Access(notify::event::AccessKind::Open(
-                notify::event::AccessMode::Any,
-            )),
-            paths: vec![PathBuf::from("/a/SKILL.md")],
-            attrs: Default::default(),
-        }))
-        .unwrap();
+        // One read starts the wait and one lands in the debounce window.
+        for path in ["/a/SKILL.md", "/b/SKILL.md"] {
+            tx.send(Ok(notify::Event {
+                kind: notify::EventKind::Access(notify::event::AccessKind::Open(
+                    notify::event::AccessMode::Any,
+                )),
+                paths: vec![PathBuf::from(path)],
+                attrs: Default::default(),
+            }))
+            .unwrap();
+        }
 
-        let paths = collect_debounced_paths(&rx, Duration::from_millis(20)).unwrap();
+        let paths = collect(&rx, Duration::from_millis(20)).unwrap();
 
         assert!(paths.is_empty(), "{paths:?}");
     }
@@ -572,9 +559,38 @@ mod tests {
         std::fs::write(&skill, "---\nname: a\ndescription: d\n---\nbody\n").unwrap();
         let changed = HashSet::from([skill, dir.path().join(".SKILL.md.swp")]);
 
-        let results = validate_changed(&changed, ValidationTarget::All, false);
+        let (results, unreadable) = validate_changed(&changed, ValidationTarget::All, false);
 
         assert_eq!(results.len(), 1);
+        assert!(unreadable.is_empty(), "{unreadable:?}");
+    }
+
+    #[test]
+    fn a_changed_skill_that_cannot_be_read_is_reported_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let skill = dir.path().join("SKILL.md");
+        std::fs::write(&skill, b"---\nname: a\n---\n\xff\xfe\n").unwrap();
+        let changed = HashSet::from([skill.clone(), dir.path().join("helper.sh")]);
+
+        let (results, unreadable) = validate_changed(&changed, ValidationTarget::All, true);
+
+        assert!(results.is_empty());
+        assert_eq!(unreadable.len(), 1, "{unreadable:?}");
+        assert!(
+            unreadable[0].contains(&skill.display().to_string()),
+            "{unreadable:?}"
+        );
+    }
+
+    #[test]
+    fn a_deleted_skill_is_not_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let changed = HashSet::from([dir.path().join("SKILL.md")]);
+
+        let (results, unreadable) = validate_changed(&changed, ValidationTarget::All, false);
+
+        assert!(results.is_empty());
+        assert!(unreadable.is_empty(), "{unreadable:?}");
     }
 
     #[test]

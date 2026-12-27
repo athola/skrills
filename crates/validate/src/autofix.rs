@@ -837,4 +837,28 @@ mod tests {
             .unwrap();
         assert_eq!(fm.name.as_deref(), Some("fallback-name"));
     }
+
+    /// A hard link still holding the old bytes shows the file was replaced
+    /// by a rename, not truncated and rewritten in place, where a crash
+    /// mid-write leaves the only copy cut short.
+    #[cfg(unix)]
+    #[test]
+    fn write_atomically_replaces_the_file_instead_of_rewriting_it_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("SKILL.md");
+        std::fs::write(&path, "old").unwrap();
+        let link = dir.path().join("link");
+        std::fs::hard_link(&path, &link).unwrap();
+
+        write_atomically(&path, "new").unwrap();
+
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+        assert_eq!(std::fs::read_to_string(&link).unwrap(), "old");
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .filter(|n| n != "SKILL.md" && n != "link")
+            .collect();
+        assert!(leftovers.is_empty(), "temp file left behind: {leftovers:?}");
+    }
 }

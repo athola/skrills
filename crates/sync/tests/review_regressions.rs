@@ -160,7 +160,11 @@ fn claude_with_plugin_skill(root: &Path) {
     );
 }
 
-fn mirror_to_cursor(from: &Path, to: &Path) {
+fn mirror_to_cursor(from: &Path, to: &Path) -> SyncReport {
+    sync_mirror(from, to, false)
+}
+
+fn sync_mirror(from: &Path, to: &Path, dry_run: bool) -> SyncReport {
     let report = SyncOrchestrator::new(
         ClaudeAdapter::with_root(from.to_path_buf()),
         CursorAdapter::with_root(to.to_path_buf()),
@@ -168,10 +172,50 @@ fn mirror_to_cursor(from: &Path, to: &Path) {
     .with_kill_switch_marker(None)
     .sync(&SyncParams {
         full_plugin_mirror: true,
+        dry_run,
         ..SyncParams::default()
     })
     .unwrap();
     assert!(report.success, "{report:?}");
+    report
+}
+
+fn promises_flat_removal(report: &SyncReport) -> bool {
+    let removal = |w: &String| w.contains("Would remove") && w.contains("foo");
+    report.skills.warnings.iter().any(removal)
+}
+
+#[test]
+fn a_dry_run_keeps_the_flat_copy_of_a_plugin_whose_mirror_is_refused() {
+    let tmp = tempdir().unwrap();
+    let (from, to) = (tmp.path().join("claude"), tmp.path().join("cursor"));
+    claude_with_plugin_skill(&from);
+    put(&to.join("skills/foo/SKILL.md"), "OLD COPY\n");
+    put(&to.join("skills/foo/.skrills-synced"), "");
+    // An unmarked plugin directory holding the user's own file is refused.
+    put(&to.join("plugins/local/plug/user.txt"), "mine");
+
+    let report = sync_mirror(&from, &to, true);
+
+    assert!(!promises_flat_removal(&report), "{:?}", report.skills);
+    assert_eq!(report.plugin_assets.written, 0, "{report:?}");
+    let refusals = &report.plugin_assets.warnings;
+    assert!(refusals.iter().any(|w| w.contains("plug")), "{refusals:?}");
+}
+
+#[test]
+fn a_dry_run_names_the_flat_copy_the_first_mirror_replaces() {
+    let tmp = tempdir().unwrap();
+    let (from, to) = (tmp.path().join("claude"), tmp.path().join("cursor"));
+    claude_with_plugin_skill(&from);
+    put(&to.join("skills/foo/SKILL.md"), "OLD COPY\n");
+    put(&to.join("skills/foo/.skrills-synced"), "");
+
+    let report = sync_mirror(&from, &to, true);
+
+    assert!(promises_flat_removal(&report), "{:?}", report.skills);
+    assert!(to.join("skills/foo/SKILL.md").is_file());
+    assert!(!to.join("plugins").exists(), "a dry run writes nothing");
 }
 
 #[test]
@@ -184,7 +228,7 @@ fn a_local_skill_sharing_a_plugin_skills_folder_survives_the_mirror() {
         "---\nname: foo\ndescription: local\n---\nLOCAL\n",
     );
 
-    mirror_to_cursor(&from, &to);
+    assert!(mirror_to_cursor(&from, &to).success);
 
     assert!(read(&to.join("skills/foo/SKILL.md")).contains("LOCAL"));
 }
@@ -199,7 +243,7 @@ fn a_refused_mirror_keeps_the_flat_copy_of_a_plugin_skill() {
     // An unmarked plugin directory holding the user's own file is refused.
     put(&to.join("plugins/local/plug/user.txt"), "mine");
 
-    mirror_to_cursor(&from, &to);
+    assert!(mirror_to_cursor(&from, &to).success);
 
     assert!(!to.join("plugins/local/plug/skills").exists());
     assert_eq!(read(&to.join("skills/foo/SKILL.md")), "OLD COPY\n");
@@ -213,7 +257,7 @@ fn a_mirrored_plugin_skill_loses_its_flat_copy_in_the_same_sync() {
     put(&to.join("skills/foo/SKILL.md"), "OLD COPY\n");
     put(&to.join("skills/foo/.skrills-synced"), "");
 
-    mirror_to_cursor(&from, &to);
+    assert!(mirror_to_cursor(&from, &to).success);
 
     assert!(to.join("plugins/local/plug/skills/foo/SKILL.md").is_file());
     assert!(!to.join("skills/foo").exists());
@@ -303,6 +347,122 @@ fn a_server_with_a_placeholder_is_skipped_for_codex_not_written_literally() {
         .filter(|s| matches!(s, SkipReason::AgentSpecificFeature { .. }))
         .count();
     assert_eq!(skipped, 4, "{report:?}");
+    for name in ["env", "args", "command", "url"] {
+        assert!(names_server(&report, name), "{name}: {report:?}");
+    }
+    assert!(!names_server(&report, "plain"), "{report:?}");
+}
+
+/// The skipped count alone does not say which server Codex lacks, or why.
+fn names_server(report: &WriteReport, name: &str) -> bool {
+    let quoted = format!("`{name}`");
+    report.action_needed.iter().any(|a| a.contains(&quoted))
+}
+
+#[test]
+fn an_http_server_codex_cannot_hold_is_named_with_what_to_do() {
+    let tmp = tempdir().unwrap();
+    let codex = CodexAdapter::with_root(tmp.path().to_path_buf());
+    let mut no_url = stdio("no-url", "");
+    no_url.transport = McpTransport::Http;
+    let mut header = stdio("header", "");
+    header.transport = McpTransport::Http;
+    header.url = Some("https://example.com/mcp".into());
+    header.headers = Some(HashMap::from([(
+        "X-Key".to_string(),
+        "k-${KEY}".to_string(),
+    )]));
+    let servers = [no_url, header]
+        .into_iter()
+        .map(|s| (s.name.clone(), s))
+        .collect();
+
+    let report = codex.write_mcp_servers(&servers).unwrap();
+
+    assert_eq!(report.written, 0, "{report:?}");
+    assert!(names_server(&report, "no-url"), "{report:?}");
+    assert!(names_server(&report, "header"), "{report:?}");
+}
+
+/// A shell expands `${HOME}` in its script itself, so Codex can run it.
+#[test]
+fn a_shell_script_server_reaches_codex_with_its_placeholders() {
+    let shell = |name: &str, command: &str, args: &[&str]| {
+        let mut server = stdio(name, command);
+        server.args = args.iter().map(|a| a.to_string()).collect();
+        server
+    };
+    let mut env = shell("env", "sh", &["-c", "exec srv"]);
+    env.env.insert("TOKEN".into(), "${TOKEN}".into());
+    let servers = [
+        shell("plain", "sh", &["-c", "exec ${HOME}/bin/srv"]),
+        shell("login", "/bin/bash", &["-lc", "exec ${HOME}/bin/srv"]),
+        shell(
+            "option",
+            "bash",
+            &["-o", "pipefail", "-c", "${HOME}/bin/srv"],
+        ),
+        // Nothing expands these: a script file's argument, a positional
+        // parameter, another program's `-c`, and `env`.
+        shell("file", "sh", &["run.sh", "${HOME}"]),
+        shell(
+            "positional",
+            "sh",
+            &["-c", "exec srv \"$1\"", "_", "${HOME}"],
+        ),
+        shell("fish", "fish", &["-c", "exec ${HOME}/bin/srv"]),
+        shell("python", "python3", &["-c", "print('${HOME}')"]),
+        env,
+    ]
+    .into_iter()
+    .map(|s| (s.name.clone(), s))
+    .collect();
+    let tmp = tempdir().unwrap();
+    let codex = CodexAdapter::with_root(tmp.path().to_path_buf());
+
+    codex.write_mcp_servers(&servers).unwrap();
+
+    let held = codex.read_mcp_servers().unwrap();
+    let mut names: Vec<&str> = held.keys().map(String::as_str).collect();
+    names.sort();
+    assert_eq!(names, ["login", "option", "plain"]);
+    assert_eq!(held["plain"].args[1], "exec ${HOME}/bin/srv");
+}
+
+/// A dry run must promise what the sync then does, through the boxed adapter
+/// every command uses.
+#[test]
+fn a_dry_run_to_codex_skips_the_servers_the_sync_skips() {
+    let tmp = tempdir().unwrap();
+    let from = tmp.path().join("claude");
+    put(
+        &from.join(".claude.json"),
+        r#"{"mcpServers":{"plain":{"command":"srv"},"secret":{"command":"srv","env":{"T":"${TOKEN}"}}}}"#,
+    );
+    let sync = |dry_run| {
+        let target: Box<dyn AgentAdapter> =
+            Box::new(CodexAdapter::with_root(tmp.path().join("codex")));
+        SyncOrchestrator::new(ClaudeAdapter::with_root(from.clone()), target)
+            .with_kill_switch_marker(None)
+            .sync(&SyncParams {
+                dry_run,
+                sync_mcp_servers: true,
+                ..SyncParams::none()
+            })
+            .unwrap()
+            .mcp_servers
+    };
+
+    let (preview, real) = (sync(true), sync(false));
+
+    assert_eq!(real.written, 1, "{real:?}");
+    assert_eq!(real.skipped.len(), 1, "{real:?}");
+    assert_eq!(preview.written, real.written, "{preview:?}");
+    assert_eq!(
+        format!("{:?}", preview.skipped),
+        format!("{:?}", real.skipped)
+    );
+    assert_eq!(preview.action_needed, real.action_needed);
 }
 
 /// A skill found by discovery is keyed `dir/SKILL.md`, which is not a name.

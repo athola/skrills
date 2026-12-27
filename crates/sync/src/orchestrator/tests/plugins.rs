@@ -273,3 +273,50 @@ fn plugin_assets_to_target_without_writer_reports_unsupported() {
         report.plugin_assets.skipped
     );
 }
+
+/// A target that names no mirrored skill may hold the only copy flat.
+#[test]
+fn a_target_naming_no_mirrored_skill_keeps_every_flat_copy() {
+    use crate::adapters::traits::{FieldSupport, MockAgentAdapter};
+
+    let src = tempdir().unwrap();
+    let dst = tempdir().unwrap();
+    seed_claude_root_with_plugin_and_local_skill(src.path());
+    let mut target = MockAgentAdapter::new();
+    let root = dst.path().to_path_buf();
+    target.expect_name().return_const("mock".to_string());
+    target.expect_config_root().returning(move || root.clone());
+    target
+        .expect_plugins_loaded_natively()
+        .returning(std::collections::HashSet::new);
+    target.expect_write_support().returning(|| FieldSupport {
+        skills: true,
+        plugin_assets: true,
+        ..FieldSupport::default()
+    });
+    target
+        .expect_write_skills()
+        .returning(|_| Ok(WriteReport::default()));
+    target
+        .expect_remove_legacy_skill_folders()
+        .returning(|_, _| Ok(WriteReport::default()));
+    target
+        .expect_write_plugin_assets_with()
+        .returning(|_, _| Ok(WriteReport::default()));
+    target
+        .expect_mirrored_skill_folders()
+        .returning(|_| std::collections::HashSet::new());
+    target.expect_remove_flat_skill_copies().never();
+
+    let report = SyncOrchestrator::new(ClaudeAdapter::with_root(src.path().to_path_buf()), target)
+        .with_kill_switch_marker(None)
+        .sync(&SyncParams {
+            sync_skills: true,
+            sync_plugin_assets: true,
+            full_plugin_mirror: true,
+            ..SyncParams::none()
+        })
+        .unwrap();
+
+    assert!(report.success, "{report:?}");
+}

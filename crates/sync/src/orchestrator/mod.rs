@@ -141,6 +141,21 @@ impl SyncParams {
     }
 }
 
+/// The plugins `SKRILLS_EXCLUDE_PLUGINS` leaves out of a sync: its
+/// comma-separated names, for [`SyncParams::exclude_plugins`].
+///
+/// [`SyncOrchestrator::sync`] and the `sync_between` functions do not read the
+/// variable, so that a caller can offer the person another list.
+pub fn excluded_plugins() -> Vec<String> {
+    std::env::var("SKRILLS_EXCLUDE_PLUGINS")
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
 fn default_true() -> bool {
     true
 }
@@ -384,16 +399,18 @@ pub fn create_endpoint_source_adapter(
     }
 }
 
-/// [`create_adapter`] for the side being read: a Claude source also reads
-/// marketplace skills when `params.include_marketplace` asks for them, as it
-/// already does for commands.
+/// [`create_adapter`] for the side being read. A Claude source reads the
+/// directory `SKRILLS_MIRROR_SOURCE` names, when it is set, for everything
+/// but MCP servers, which stay the ones in the user's `~/.claude.json`. It
+/// also reads marketplace skills when `params.include_marketplace` asks for
+/// them, as it already does for commands.
 pub fn create_source_adapter(
     platform: crate::Platform,
     params: &SyncParams,
 ) -> Result<Box<dyn AgentAdapter>> {
     if platform == crate::Platform::Claude {
         return Ok(Box::new(
-            crate::adapters::ClaudeAdapter::new()?
+            crate::adapters::ClaudeAdapter::for_mirror_source()?
                 .with_marketplace_skills(params.include_marketplace),
         ));
     }
@@ -402,7 +419,8 @@ pub fn create_source_adapter(
 
 /// Syncs the skills under `claude_root` into `home/.agents/skills`, the
 /// directory Codex loads user skills from, with `include_marketplace` adding
-/// skills of marketplace plugins that are not installed.
+/// skills of marketplace plugins that are not installed. Skills of the
+/// [`excluded_plugins`] stay behind.
 ///
 /// Commands, MCP servers and the rest are left to [`sync_between`]; this is
 /// the skills-only direction `sync`, `mirror` and `setup` run.
@@ -427,6 +445,7 @@ pub fn sync_claude_skills_to_codex(
         sync_instructions: false,
         sync_plugin_assets: false,
         include_marketplace,
+        exclude_plugins: excluded_plugins(),
         ..Default::default()
     };
     SyncOrchestrator::new(source, target)

@@ -4609,6 +4609,7 @@ dependencies = [
  "skrills_sync",
  "tempfile",
  "toml",
+ "toml_edit",
  "tracing",
 ]
 

@@ -326,6 +326,13 @@ fn resolve_destination(path: &Path) -> std::io::Result<std::path::PathBuf> {
     )))
 }
 
+/// Writes a config file outside a sync, as sync writes its own: whole or not
+/// at all, through a symlink rather than over it, with the mode it had. A new
+/// file is private to the user, since such a file can hold tokens.
+pub fn write_private_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    atomic_write_unrecorded(path, bytes, true)
+}
+
 /// [`atomic_write`] without telling the snapshot recorder. For the files the
 /// snapshot itself keeps and for skrills' own sync state, which must not be
 /// recorded as something a sync changed.
@@ -632,9 +639,32 @@ pub(crate) fn skill_folder_name(skill: &crate::common::Command) -> String {
 /// File placed in every skill directory skrills writes, so a later cleanup
 /// can tell its copies from skills the user made. Hidden, so no reader
 /// collects it as a module.
+///
+/// A copy of a plugin's skill also names the plugin, on a line of its own:
+/// `plugin=<name>`. The copy's folder drops the plugin, so this is what ties
+/// a tool's record of `api-review` to Claude Code's `pensive:api-review`.
 pub(crate) const SYNCED_MARKER: &str = ".skrills-synced";
 
-/// Writes skill-shaped directories (`<root>/<rel_dir>/<main_file>` plus
+/// Start of the [`SYNCED_MARKER`] line that names the plugin.
+const MARKER_PLUGIN_KEY: &str = "plugin=";
+
+/// Makes `marker` say its directory is a skrills copy, of a skill of `plugin`
+/// when there is one. A marker that already says so is left alone, whatever
+/// else it holds, so older releases' markers change only to gain the plugin.
+pub(crate) fn write_synced_marker(marker: &Path, plugin: Option<&str>) -> std::io::Result<()> {
+    // A name with a line break in it would write a line of its own.
+    let plugin = plugin.filter(|name| !name.contains(['\n', '\r']));
+    if let Ok(body) = std::fs::read_to_string(marker) {
+        if body.lines().find_map(|l| l.strip_prefix(MARKER_PLUGIN_KEY)) == plugin {
+            return Ok(());
+        }
+    }
+    let line = plugin.map(|name| format!("{MARKER_PLUGIN_KEY}{name}\n"));
+    let body = format!("written by skrills sync\n{}", line.unwrap_or_default());
+    write_file(marker, body)
+}
+
+/// Writes skill-shaped directories (`<root>/<rel_dir>/SKILL.md` plus
 /// companion modules) for one batch, with the checks every adapter needs.
 ///
 /// Each adapter used to carry its own copy of this loop, and the copies had
@@ -735,20 +765,20 @@ impl BatchWriter {
         Ok(())
     }
 
-    /// Writes one item; refusals and unchanged items land in `report`.
+    /// Writes `skill` with `main` as its `SKILL.md`; refusals and unchanged
+    /// items land in `report`.
     ///
     /// `rel_dir` must already be sanitized by the caller.
-    pub(crate) fn write(
+    pub(crate) fn write_skill(
         &mut self,
-        item: &str,
+        skill: &crate::common::Command,
         rel_dir: &str,
-        main_file: &str,
         main: &[u8],
-        modules: &[ModuleFile],
         report: &mut crate::report::WriteReport,
     ) -> std::io::Result<()> {
         use crate::report::SkipReason;
 
+        let item = skill.name.as_str();
         if rel_dir.is_empty() {
             report.skipped.push(SkipReason::Refused {
                 item: item.to_string(),
@@ -771,7 +801,7 @@ impl BatchWriter {
         }
         self.claimed.insert(key, item.to_string());
 
-        let main_path = dir.join(main_file);
+        let main_path = dir.join("SKILL.md");
         if let Some(link) = symlink_below(&self.root, &main_path) {
             report.skipped.push(SkipReason::Refused {
                 item: item.to_string(),
@@ -792,7 +822,7 @@ impl BatchWriter {
             changed = true;
         }
 
-        for module in modules {
+        for module in &skill.modules {
             let module_path = dir.join(&module.relative_path);
             if !is_path_contained(&module_path, &dir) {
                 debug!(
@@ -829,13 +859,18 @@ impl BatchWriter {
         }
 
         let marker = dir.join(SYNCED_MARKER);
-        if !marker.exists() {
-            if let Err(e) = write_file(&marker, b"written by skrills sync\n") {
-                report.warnings.push(format!(
-                    "Could not mark {} as a skrills copy: {e}",
-                    dir.display()
-                ));
-            }
+        let plugin = skill.plugin_origin.as_ref();
+        // Writing through a link would change the file it points to.
+        let marked = if symlink_below(&dir, &marker).is_some() {
+            Ok(())
+        } else {
+            write_synced_marker(&marker, plugin.map(|origin| origin.plugin_name.as_str()))
+        };
+        if let Err(e) = marked {
+            report.warnings.push(format!(
+                "Could not mark {} as a skrills copy: {e}",
+                dir.display()
+            ));
         }
 
         if changed {
@@ -1534,10 +1569,20 @@ mod tests {
         let mut report = crate::report::WriteReport::default();
 
         writer
-            .write("blocked", "blocked", "SKILL.md", b"a", &[], &mut report)
+            .write_skill(
+                &test_helpers::make_command("blocked", ""),
+                "blocked",
+                b"a",
+                &mut report,
+            )
             .unwrap();
         writer
-            .write("fine", "fine", "SKILL.md", b"b", &[], &mut report)
+            .write_skill(
+                &test_helpers::make_command("fine", ""),
+                "fine",
+                b"b",
+                &mut report,
+            )
             .unwrap();
 
         assert_eq!(report.written, 1);
@@ -1574,10 +1619,20 @@ mod tests {
         let mut report = crate::report::WriteReport::default();
 
         writer
-            .write("Foo", "Foo", "SKILL.md", b"first", &[], &mut report)
+            .write_skill(
+                &test_helpers::make_command("Foo", ""),
+                "Foo",
+                b"first",
+                &mut report,
+            )
             .unwrap();
         writer
-            .write("foo", "foo", "SKILL.md", b"second", &[], &mut report)
+            .write_skill(
+                &test_helpers::make_command("foo", ""),
+                "foo",
+                b"second",
+                &mut report,
+            )
             .unwrap();
         writer
             .write_single("Bar", "Bar", ".md", b"first", &mut report)

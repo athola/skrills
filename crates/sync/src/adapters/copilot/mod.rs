@@ -34,6 +34,12 @@ use crate::Result;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+/// The file Copilot CLI reads its MCP servers from, in the Copilot directory
+/// `root`.
+pub fn copilot_mcp_config_path(root: &std::path::Path) -> PathBuf {
+    paths::mcp_config_path(root)
+}
+
 /// Adapter for GitHub Copilot CLI configuration.
 pub struct CopilotAdapter {
     root: PathBuf,

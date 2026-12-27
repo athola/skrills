@@ -86,11 +86,13 @@ pub struct MirrorReport {
     pub copied_names: Vec<String>,
 }
 
-/// Resolves the mirror source root, honoring `SKRILLS_MIRROR_SOURCE` when set.
+/// Resolves the mirror source root, honoring `SKRILLS_MIRROR_SOURCE` when set
+/// and not empty.
 pub fn mirror_source_root(home: &Path) -> PathBuf {
     std::env::var("SKRILLS_MIRROR_SOURCE")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| home.join(".claude"))
+        .ok()
+        .filter(|dir| !dir.is_empty())
+        .map_or_else(|| home.join(".claude"), PathBuf::from)
 }
 
 /// Renders a lightweight skills reference for AGENTS.md.

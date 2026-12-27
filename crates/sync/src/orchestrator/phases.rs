@@ -36,6 +36,8 @@ impl<S: AgentAdapter, T: AgentAdapter> SyncOrchestrator<S, T> {
         // Plugin skills the mirror carries, whose earlier flat copies can go
         // once the mirror has run.
         let mut carried_by_mirror: Vec<String> = Vec::new();
+        // What a preview's mirror would write; empty once it has been written.
+        let mut unwritten_assets = Vec::new();
 
         // Sync commands
         if params.sync_commands
@@ -228,6 +230,7 @@ impl<S: AgentAdapter, T: AgentAdapter> SyncOrchestrator<S, T> {
                             ledger.server_conflict(name, server, target.get(name));
                         }
                         *slot = self.target.preview_mcp_servers(&servers, &target)?;
+                        forget_kept_servers(ledger, slot);
                     }
                     Ok(())
                 },
@@ -555,6 +558,9 @@ impl<S: AgentAdapter, T: AgentAdapter> SyncOrchestrator<S, T> {
                             // the adapter rather than from the batch length alone.
                             *slot = self.target.preview_plugin_assets(&assets)?;
                         }
+                        if params.dry_run || gate.is_collecting() {
+                            unwritten_assets = assets;
+                        }
                         for _ in 0..excluded_asset_count {
                             slot.skipped.push(SkipReason::PluginExcluded);
                         }
@@ -569,10 +575,9 @@ impl<S: AgentAdapter, T: AgentAdapter> SyncOrchestrator<S, T> {
         // one that did not write a skill (refused directory, failed phase).
         if !params.keep_versions && !gate.category_rejected(ItemKind::PluginAssets) {
             let preview = params.dry_run || gate.is_collecting();
-            if !preview && !carried_by_mirror.is_empty() {
-                if let Some(present) = self.target.mirrored_skill_folders() {
-                    carried_by_mirror.retain(|name| present.contains(name));
-                }
+            if !carried_by_mirror.is_empty() {
+                let present = self.target.mirrored_skill_folders(&unwritten_assets);
+                carried_by_mirror.retain(|name| present.contains(name));
             }
             if !carried_by_mirror.is_empty() {
                 run_phase(

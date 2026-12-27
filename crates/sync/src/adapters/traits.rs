@@ -150,10 +150,14 @@ pub trait AgentAdapter: Send + Sync {
     }
 
     /// Folder names of the plugin skills this target can load from a mirrored
-    /// or imported plugin. A flat copy outside this set may be the only one.
-    /// `None` when the target cannot tell.
-    fn mirrored_skill_folders(&self) -> Option<std::collections::HashSet<String>> {
-        None
+    /// or imported plugin, counting what writing `pending` would add. A flat
+    /// copy outside this set may be the only one, so it is kept: a target
+    /// that cannot tell keeps the default, no names.
+    fn mirrored_skill_folders(
+        &self,
+        _pending: &[PluginAsset],
+    ) -> std::collections::HashSet<String> {
+        std::collections::HashSet::new()
     }
 
     /// Removes the folders an older skrills release wrote for `skills`, given
@@ -334,8 +338,8 @@ impl AgentAdapter for Box<dyn AgentAdapter> {
     fn remove_flat_skill_copies(&self, folders: &[String], dry_run: bool) -> Result<WriteReport> {
         (**self).remove_flat_skill_copies(folders, dry_run)
     }
-    fn mirrored_skill_folders(&self) -> Option<std::collections::HashSet<String>> {
-        (**self).mirrored_skill_folders()
+    fn mirrored_skill_folders(&self, pending: &[PluginAsset]) -> std::collections::HashSet<String> {
+        (**self).mirrored_skill_folders(pending)
     }
     fn remove_legacy_skill_folders(
         &self,

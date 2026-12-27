@@ -28,6 +28,8 @@ mod skills;
 /// Adapter for Claude Code configuration.
 pub struct ClaudeAdapter {
     root: PathBuf,
+    /// The `.claude.json` to use when it does not go with `root`.
+    mcp_config: Option<PathBuf>,
     kill_switch: Option<skrills_snapshot::KillSwitch>,
     marketplace_skills: bool,
 }
@@ -38,6 +40,7 @@ impl ClaudeAdapter {
         let home = dirs::home_dir().context("Could not determine home directory")?;
         Ok(Self {
             root: home.join(".claude"),
+            mcp_config: None,
             kill_switch: None,
             marketplace_skills: false,
         })
@@ -47,9 +50,22 @@ impl ClaudeAdapter {
     pub fn with_root(root: PathBuf) -> Self {
         Self {
             root,
+            mcp_config: None,
             kill_switch: None,
             marketplace_skills: false,
         }
+    }
+
+    /// Creates a ClaudeAdapter over the directory `SKRILLS_MIRROR_SOURCE`
+    /// names (`~/.claude` when unset), with the MCP servers of the user's own
+    /// `~/.claude.json`: Claude Code keeps that file outside its directory, so
+    /// a directory set up to copy skills from does not come with one.
+    pub(crate) fn for_mirror_source() -> Result<Self> {
+        let home = dirs::home_dir().context("Could not determine home directory")?;
+        Ok(Self {
+            mcp_config: Some(home.join(".claude.json")),
+            ..Self::with_root(crate::mirror_source_root(&home))
+        })
     }
 
     /// Attach a [`KillSwitch`](skrills_snapshot::KillSwitch) so that mutating
@@ -102,6 +118,9 @@ impl ClaudeAdapter {
     /// beside `~/.claude` (code.claude.com/docs/en/mcp). A root that is not a
     /// `.claude` directory (a test or mirror root) keeps the file inside it.
     pub(super) fn mcp_config_path(&self) -> PathBuf {
+        if let Some(path) = &self.mcp_config {
+            return path.clone();
+        }
         match (self.root.file_name(), self.root.parent()) {
             (Some(name), Some(parent)) if name == ".claude" => parent.join(".claude.json"),
             _ => self.root.join(".claude.json"),
