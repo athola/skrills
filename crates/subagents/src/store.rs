@@ -114,6 +114,15 @@ impl RunOwner {
         }
     }
 
+    /// Whether a live server other than this one owns the run.
+    pub(crate) async fn is_another_live_process(self) -> bool {
+        self != Self::current()
+            // The check runs `kill` and waits for it.
+            && tokio::task::spawn_blocking(move || self.is_alive())
+                .await
+                .unwrap_or(true)
+    }
+
     /// Whether the owning process may still finish the run. A failed check
     /// counts as alive: failing a run another server is driving loses work,
     /// leaving a dead one Running only leaves a stale entry.
@@ -393,8 +402,10 @@ const EVENT_EVICTION_BLOCK: usize = MAX_EVENTS_PER_RUN / 10;
 /// Maximum runs kept; the oldest finished runs are dropped beyond this.
 const MAX_RUNS: usize = 500;
 
-/// Message given to runs found unfinished when the store is opened.
-const INTERRUPTED_MESSAGE: &str = "interrupted: the server stopped before the run finished";
+/// Message given to runs a server left unfinished: as it stops, or when the
+/// store is next opened if it never got the chance.
+pub(crate) const INTERRUPTED_MESSAGE: &str =
+    "interrupted: the server stopped before the run finished";
 
 /// Disk-backed store using the shared state directory.
 pub struct StateRunStore {
@@ -678,7 +689,11 @@ impl RunStore for StateRunStore {
             guard.insert(id, record);
             prune_runs(&mut guard);
         }
-        self.persist().await?;
+        if let Err(e) = self.persist().await {
+            // The caller never learns the id, so nothing would finish it.
+            self.inner.lock().await.remove(&id);
+            return Err(e);
+        }
         Ok(id)
     }
 
@@ -1243,6 +1258,21 @@ mod store_tests {
             .collect();
         assert!(on_disk.contains(&from_first), "{on_disk:?}");
         assert!(on_disk.contains(&from_second), "{on_disk:?}");
+    }
+
+    /// A run whose creation could not be saved was never handed to a caller,
+    /// so nothing would ever finish (or prune) it.
+    #[tokio::test]
+    async fn a_run_that_could_not_be_saved_is_not_kept_in_memory() {
+        let dir = tempfile::tempdir().unwrap();
+        let store_dir = dir.path().join("store");
+        let store = StateRunStore::new(store_dir.join("runs.json")).unwrap();
+        std::fs::remove_dir_all(&store_dir).unwrap();
+        std::fs::write(&store_dir, "").unwrap();
+
+        assert!(store.create_run(sample_request()).await.is_err());
+
+        assert!(store.history(10).await.unwrap().is_empty());
     }
 
     /// M260: a stop recorded by a store that does not own the run is final;

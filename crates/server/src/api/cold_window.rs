@@ -41,7 +41,7 @@ use axum::Router;
 use futures::Stream;
 use skrills_snapshot::{ResearchChannel, ResearchQuota, Severity, WindowSnapshot};
 use skrills_tome::dispatcher::BucketedBudget;
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, watch};
 
 /// Live source for the research-quota status fragment. Implementors
 /// snapshot the current quota on demand so the SSE loop can refresh
@@ -87,6 +87,10 @@ pub struct ColdWindowDashboardState {
     /// present, the SSE loop snapshots the pair from this on every
     /// tick so the dashboard reflects drains in real time.
     pub quota_source: Option<Arc<dyn ResearchQuotaSource>>,
+    /// Turns `true` when the server is stopping, which ends open SSE
+    /// streams. Without it they end only when every bus sender is dropped,
+    /// and the server itself holds one.
+    pub shutdown: Option<watch::Receiver<bool>>,
 }
 
 impl ColdWindowDashboardState {
@@ -97,7 +101,15 @@ impl ColdWindowDashboardState {
             budget_ceiling,
             research_quota: None,
             quota_source: None,
+            shutdown: None,
         }
+    }
+
+    /// Ends open SSE streams once `shutdown` turns `true` (or its sender is
+    /// dropped), so a graceful shutdown does not wait on a connected browser.
+    pub fn with_shutdown(mut self, shutdown: watch::Receiver<bool>) -> Self {
+        self.shutdown = Some(shutdown);
+        self
     }
 
     /// Attach a live quota source whose `quota_snapshot()` will be
@@ -160,10 +172,25 @@ async fn serve_dashboard_sse(
     let budget_ceiling = state.budget_ceiling;
     let static_quota = state.research_quota;
     let quota_source = state.quota_source.clone();
+    let mut shutdown = state.shutdown.clone();
+    let stopping = async move {
+        match shutdown.as_mut() {
+            // An error means the sender is gone, which is a shutdown too.
+            Some(shutdown) => {
+                let _ = shutdown.wait_for(|stop| *stop).await;
+            }
+            None => std::future::pending().await,
+        }
+    };
 
     let s = stream! {
+        tokio::pin!(stopping);
         loop {
-            match rx.recv().await {
+            let received = tokio::select! {
+                received = rx.recv() => received,
+                () = &mut stopping => Err(broadcast::error::RecvError::Closed),
+            };
+            match received {
                 Ok(snap) => {
                     // Prefer the live dispatcher snapshot over the
                     // static fallback so drains are visible in real time.
@@ -923,6 +950,42 @@ mod tests {
             body.contains("event:shutdown") || body.contains("event: shutdown"),
             "missing shutdown event in SSE body:\n{body}"
         );
+    }
+
+    /// `skrills cold-window` keeps the bus open while it stops, so the
+    /// shutdown signal, not a closed bus, has to end the stream.
+    #[tokio::test]
+    async fn sse_ends_on_the_shutdown_signal_while_the_bus_is_open() {
+        use axum::body::Body;
+        use http_body_util::BodyExt;
+        use tower::ServiceExt;
+
+        let (tx, _rx) = broadcast::channel::<Arc<WindowSnapshot>>(16);
+        let (stop, stopping) = watch::channel(false);
+        let app = cold_window_routes(
+            ColdWindowDashboardState::new(tx.clone(), 100_000).with_shutdown(stopping),
+        );
+        let response = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/dashboard.sse")
+                    .header(axum::http::header::HOST, "127.0.0.1")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        stop.send(true).unwrap();
+
+        let body = tokio::time::timeout(Duration::from_secs(5), response.into_body().collect())
+            .await
+            .expect("the stream stayed open after the shutdown signal")
+            .unwrap()
+            .to_bytes();
+        let body = String::from_utf8_lossy(&body);
+        assert!(body.contains("shutdown"), "{body}");
+        drop(tx);
     }
 
     /// A synthetic quota source returns the value we plugged in,

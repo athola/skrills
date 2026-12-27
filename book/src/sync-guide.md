@@ -50,7 +50,7 @@ skrills sync-all            # Everything including skills
 Commands are synced byte-for-byte, preserving non-UTF-8 content:
 - **Claude**: `~/.claude/commands/`
 - **Codex**: `~/.codex/prompts/`
-- **Copilot**: Does not support slash commands (skipped during sync)
+- **Copilot**: `prompts/{name}.prompt.md` under the Copilot directory (`~/.copilot` by default)
 - **Cursor**: `~/.cursor/commands/{name}.md`
 
 ```bash
@@ -62,7 +62,9 @@ skrills sync-commands --from claude --to codex --skip-existing-commands
 
 MCP server definitions are synchronized between configuration files:
 - **Claude Code**: user-scope servers in `~/.claude.json` (not `settings.json`)
-- **Codex**: `[mcp_servers.*]` tables in `~/.codex/config.toml`
+- **Codex**: `[mcp_servers.*]` tables in `~/.codex/config.toml`. Codex expands
+  no `${VAR}`, so a server with one in `command`, `args`, `env` or `url` is
+  skipped and reported; add it by hand, using `env_vars` to forward a variable
 - **Copilot**: Uses `mcp-config.json` (separate from main config)
 - **Cursor**: Uses `.cursor/mcp.json`
 
@@ -86,7 +88,7 @@ skrills sync-preferences --from claude --to copilot
 
 ### Plugin Assets and Manifest Synthesis
 
-Full-mirror sync copies each plugin's tree into `~/.cursor/plugins/local/<plugin>/`, keeping every file at its path within the plugin so skills resolve companion scripts at the relative paths they document. Claude's `.claude-plugin/` manifest directory is renamed to the `.cursor-plugin/` name Cursor reads, so the plugin registers as installed. Skill bodies travel this path too: `sync_skills` is off for Cursor targets, because the flat `~/.cursor/skills` copy it produces would duplicate plugin content. Unchanged files are skipped by content hash, a path that escapes its plugin directory is refused with a warning, and the executable bit is preserved on Unix. Stale entries under `~/.cursor/plugins/local/` are pruned automatically on each sync.
+Full-mirror sync copies each plugin's tree into `~/.cursor/plugins/local/<plugin>/`, keeping every file at its path within the plugin so skills resolve companion scripts at the relative paths they document. Claude's `.claude-plugin/` manifest directory is renamed to the `.cursor-plugin/` name Cursor reads, so the plugin registers as installed. Plugin skills travel this path too, so sync leaves them out of the flat `~/.cursor/skills` copy. Skills that belong to no plugin still go there. Unchanged files are skipped by content hash, a path that escapes its plugin directory is refused with a warning, and the executable bit is preserved on Unix. Stale entries under `~/.cursor/plugins/local/` are pruned automatically on each sync.
 
 Each sync mirrors the newest cached version of a plugin (`1.10.0` beats `1.9.21`) over the previous one. The `.skrills-mirror` marker in each mirrored plugin lists the files sync wrote, and only those are ever removed: a file the new version no longer ships goes, while files the plugin creates at runtime stay. A flat `~/.cursor/skills/<name>` copy of a skill the mirror now carries is removed when sync wrote it. Pass `--keep-versions` to keep both; `--dry-run` lists what would be removed. Plugin hook matchers are renamed to Cursor's tool names (`Bash` to `Shell`, `Edit` and `MultiEdit` to `Write`).
 
@@ -128,21 +130,18 @@ Options:
 - `--to`: Target CLI (default: all other CLIs)
 - `--dry-run`: Preview changes without writing
 - `--skip-existing-commands`: Preserve local commands (Claude/Codex only)
-- `--validate`: Run validation after sync
-- `--autofix`: Auto-fix validation issues
+- `--validate`: Validate the source skills before anything is written; any error stops the sync
+- `--autofix`: Fix the source skills in place first, then validate
 
-### Shorthand Sync Commands
-
-For convenience, shorthand commands sync from a specific CLI to all others:
+To use another CLI as the source of truth, name it with `--from`:
 
 ```bash
-skrills sync-from-claude     # Claude as source of truth
-skrills sync-from-codex      # Codex as source of truth
-skrills sync-from-copilot    # Copilot as source of truth
-skrills sync-from-cursor     # Cursor as source of truth (converts .mdc back to SKILL.md)
+skrills sync-all --from codex
+skrills sync-all --from copilot
+skrills sync-all --from cursor
 ```
 
-These are equivalent to `skrills sync-all --from <cli>`.
+`skrills sync-from-claude` is not a shorthand for this: it is an alias of `skrills sync` and copies only skills, from Claude to Codex. The `sync-from-copilot` and `sync-from-cursor` names below are MCP tools, not CLI commands.
 
 ## Preview Changes
 
@@ -211,7 +210,7 @@ The `Notification` event has no Cursor equivalent and is skipped during sync. Se
 
 Claude-to-Cursor sync does not copy top-level hooks into `~/.cursor/hooks.json`. Cursor loads Claude Code hooks from `~/.claude/settings.json` itself and runs every matching hook from both files, so a copy would run each hook twice. The report lists hooks as skipped for that reason.
 
-A mirrored plugin's `hooks/hooks.json` is rewritten into Cursor's layout: event names become camelCase, each nested `hooks` list is flattened into entries that carry their group's `matcher`, and `${CLAUDE_PLUGIN_ROOT}` becomes the mirror's absolute path. Matchers are kept as written, so a hook that matches a Claude tool name Cursor does not use (such as `Skill`) never fires there.
+A mirrored plugin's `hooks/hooks.json` is rewritten into Cursor's layout: event names become camelCase, each nested `hooks` list is flattened into entries that carry their group's `matcher`, and `${CLAUDE_PLUGIN_ROOT}` becomes the mirror's absolute path. Matchers that are plain tool names are renamed as described under [Plugin Assets](#plugin-assets-and-manifest-synthesis); regular expressions and other names stay as written, so a hook that matches a Claude tool Cursor does not have (such as `Skill`) never fires there.
 
 Cursor-only events (`afterFileEdit`, `beforeShellExecution`) are preserved in raw content during Cursor-to-Claude sync.
 
@@ -227,17 +226,23 @@ When running as an MCP server, these sync tools are available:
 
 | Tool | Description |
 |------|-------------|
-| `sync-from-claude` | Copy Claude skills to Codex, Copilot, or Cursor |
-| `sync-from-copilot` | Copy Copilot skills to Claude, Codex, or Cursor |
-| `sync-from-cursor` | Copy Cursor skills/rules to Claude, Codex, or Copilot |
-| `sync-to-copilot` | Copy skills from Claude, Codex, or Cursor to Copilot |
-| `sync-to-cursor` | Copy skills/rules from Claude, Codex, or Copilot to Cursor |
+| `sync-from-claude` | Copy Claude skills to Codex |
+| `sync-from-copilot` | Sync Copilot skills and configuration to Claude or Codex |
+| `sync-from-cursor` | Sync Cursor skills, rules and configuration to Claude, Codex, or Copilot |
+| `sync-to-copilot` | Sync skills and configuration from Claude, Codex, or Cursor to Copilot |
+| `sync-to-cursor` | Sync skills, rules and configuration from Claude, Codex, or Copilot to Cursor |
 | `sync-skills` | Sync skills with direction option |
-| `sync-commands` | Sync slash commands (Claude/Codex/Cursor) |
+| `sync-commands` | Sync slash commands |
 | `sync-mcp-servers` | Sync MCP configurations |
 | `sync-preferences` | Sync preferences |
 | `sync-all` | Sync everything |
 | `sync-status` | Preview sync changes |
+
+`sync-commands`, `sync-mcp-servers`, `sync-preferences` and `sync-skills`
+write only that category (`sync-skills` to Cursor also mirrors plugins, which
+is how plugin skills reach it). A sync tool reports an error result when a
+phase fails, and refuses a `dry_run` that is not a boolean.
+`sync-from-claude` has no dry run; use `sync-skills` with `dry_run`.
 
 ## Environment Variables
 

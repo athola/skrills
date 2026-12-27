@@ -63,19 +63,16 @@ To contribute, add your new skills to your directory (`~/.claude/skills/` or `~/
 
 Yes. Discovery, validation, analysis, sync, `prune` and `sync-rollback` need no network. The research and GitHub search tools serve their newest cached answer when offline; LLM skill generation is refused. Set `SKRILLS_OFFLINE=1` (or pass `--offline`) to force this, or `SKRILLS_OFFLINE=0` when the connectivity probe is wrong. See [Offline Mode](runtime-tuning.md#offline-mode).
 
-### Why doesn't Copilot have slash commands like Claude or Codex?
+### What happens to slash commands when I sync to Copilot?
 
-GitHub Copilot CLI uses a different architectural paradigm. Instead of slash commands (`/command-name`), Copilot has:
-
-1. **Skills** (`~/.copilot/skills/<name>/SKILL.md`) - Reusable instruction sets that extend capabilities (same format as Codex)
-2. **Agents** (`~/.copilot/agents/*.md`) - Autonomous actors with defined tools, targets, and behaviors
+They become prompt files. Paths below are under the Copilot directory: `COPILOT_HOME` when set, else an existing `~/.config/copilot` on Linux, else `~/.copilot`.
 
 When syncing from Claude to Copilot:
 - **Skills**: Sync normally (compatible formats)
-- **Commands**: Skipped (no equivalent in Copilot)
+- **Commands**: Written as `prompts/<name>.prompt.md`
 - **Agents**: Sync with format transformation (Claude's `model`/`color` → Copilot's `target: github-copilot`)
 
-If you want command-like reusable prompts in Copilot, create an agent instead:
+You can also write a reusable prompt as an agent:
 
 ```yaml
 # ~/.copilot/agents/my-prompt.agent.md

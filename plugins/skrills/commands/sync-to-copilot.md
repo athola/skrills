@@ -11,12 +11,10 @@ Sync to GitHub Copilot CLI using the skrills MCP server.
 Use the `mcp__plugin_skrills_skrills__sync-to-copilot` tool with:
 - `from`: Source agent (claude or codex). Default: claude
 - `dry_run`: Preview changes without writing
-- `force`: Skip confirmation prompts
 
 Parse `$ARGUMENTS` for:
 - `--from <agent>` or `-f <agent>`: Source agent (default: claude)
 - `--dry-run` or `-n`: Preview mode
-- `--force`: Skip confirmations
 
 This syncs your skills to `~/.config/github-copilot/instructions/`.
 

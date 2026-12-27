@@ -400,8 +400,8 @@ The settings below apply to subagents run through the MCP server, not to
 3. Default: `cli`
 
 When `execution_mode=api` and no backend is specified, skrills checks:
-1. `default_backend` in the config file
-2. `SKRILLS_SUBAGENTS_DEFAULT_BACKEND` environment variable
+1. `SKRILLS_SUBAGENTS_DEFAULT_BACKEND` environment variable
+2. `default_backend` in the config file
 3. Default: `codex`
 
 In `cli` mode, when the run names no backend, skrills picks the binary in this order:
@@ -636,31 +636,30 @@ skrills skill-catalog --search git --source codex --limit 20
 ```
 
 Filters: `--search <TEXT>`, `--source claude|codex|copilot|cursor`,
-`--category <TAG>`, and `--limit <N>` (default: `50`).
+and `--limit <N>` (default: `50`). `--category` is not implemented (skills carry
+no category), so passing it is an error.
 
 ### skill-import
 
-Import a skill from a URL, git repository, or local path:
+Import a skill from a local path: a `SKILL.md`, a directory holding one, or a
+markdown file. URL and git sources are not supported; download or clone them
+first.
 
 ```bash
-skrills skill-import https://github.com/org/skills.git --target codex --dry-run
+skrills skill-import ./my-skill --target codex --dry-run
 skrills skill-import ./my-skill --force
 ```
 
 `--target` is `claude`, `codex`, `copilot`, or `cursor` (default: `claude`).
-`--force` overwrites an existing skill; `--dry-run` writes nothing.
+A Codex import goes to `~/.agents/skills`, where Codex loads skills.
+`--force` overwrites an existing skill; `--dry-run` writes nothing. Importing a
+skill from the directory it is already installed in is an error.
 
 ### sync-pull
 
-Pull skill updates from a remote source:
-
-```bash
-skrills sync-pull --source https://github.com/org/skills.git --skill commit --dry-run
-```
-
-`--source` is a git repository, HTTP endpoint, or registry; `--skill`
-limits the pull to one skill; `--target` takes the same values as
-`skill-import` (default: `claude`).
+Remote skill registries are not implemented. `skrills sync-pull` without
+`--source` prints the alternatives (`skill-import`, `sync`, `sync-all`); with
+`--source` it exits with an error.
 
 ### skill-deprecate
 
@@ -725,7 +724,13 @@ skrills prune --apply
 nothing. A skill that no mined session used is listed as "never used in
 mined sessions", with no date. Usage comes from the Claude and Codex session
 logs (`~/.claude/projects`, `~/.codex/sessions`). When they hold no skill use
-at all, `prune` stops with an error instead of calling every skill stale.
+at all, `prune` stops with an error instead of calling every skill stale. A
+skill preloaded into a subagent, and a skill call whose result was never
+recorded, count as uses.
+
+No use is recorded for Cursor or Copilot, so their skills are never called
+unused. Those with no recorded use are listed as protected and `--apply`
+leaves them alone.
 
 `--apply` lists the same skills, asks once for confirmation, takes a snapshot
 and deletes them, then names the snapshot. `skrills sync-rollback` restores
@@ -733,7 +738,8 @@ them. `--yes` skips the prompt; without `--yes` and without a terminal,
 `--apply` fails before deleting anything.
 
 The history of each CLI is checked on its own, so old Codex logs do not vouch
-for Claude Code. When one starts later than the threshold (10 days of
+for Claude Code. It starts at the first record in that CLI's logs, whether or
+not a skill was loaded then. When one starts later than the threshold (10 days of
 logs and `--older-than-days 90`), "never used" may only mean "older than the
 history", so `--apply` refuses, names the date the history starts and deletes
 nothing. `--ignore-short-history` deletes anyway and prints the warning.
@@ -747,6 +753,7 @@ stale when its last use is more than that many days ago, so one used exactly
 The browser dashboard's Cleanup section, and `GET /api/cleanup`, suggest more
 than `prune` deletes: old plugin versions with a newer one installed, copies
 within one tool, and skills whose description is missing or does not parse.
+Cursor and Copilot skills are never listed as unused there either.
 Those are for you to judge; the dashboard never deletes.
 
 Usage is matched to a skill by its directory name or frontmatter `name`,
@@ -829,7 +836,7 @@ skrills setup --universal                 # Also sync to ~/.agents/skills
 |--------|---------|
 | `--client` | `claude`, `codex`, `copilot`, `cursor`, `both` (Claude and Codex), or `all`. Prompts when omitted |
 | `--bin-dir` | Override install location |
-| `--reinstall` / `--uninstall` / `--add` | Control lifecycle |
+| `--reinstall` / `--uninstall` / `--add` | Control lifecycle. `--reinstall` also points an existing MCP registration at the new binary. `--uninstall` without `--client` removes every configured client, confirming each unless `--yes` |
 | `--yes` | Skip confirmation prompts |
 | `--universal` | Also sync skills to `~/.agents/skills` |
 | `--mirror-source` | Override source directory for mirroring (default: `~/.claude`) |
@@ -841,10 +848,10 @@ Launch the interactive terminal interface:
 
 ```bash
 skrills tui
-skrills tui --skill-dir ~/.custom/skills
 ```
 
-Provides a visual interface for sync management.
+Asks a few yes/no questions, then mirrors Claude's skills, agents, commands,
+MCP servers and preferences into Codex. `--skill-dir` is accepted but ignored.
 
 ### dashboard
 
@@ -946,8 +953,14 @@ When `subagents` feature is enabled:
 | `list-subagents` | List available subagent specifications |
 | `run-subagent` | Execute a subagent (cli or api mode) |
 | `get-run-status` | Check status of a running subagent |
+| `stop-run` | Stop a run this server started |
 
-**Note:** `run-subagent` accepts `execution_mode` (`cli` or `api`) and an optional `cli_binary` override. When `execution_mode=cli`, `backend` is ignored.
+A run belongs to the server that started it. `stop-run` on a run another live
+server owns returns an error naming that server's pid. When a server stops
+(SIGINT, SIGTERM, or the client closing stdin), it kills its `claude` and
+`codex` processes with everything they started and marks their runs failed.
+
+**Note:** `run-subagent` accepts `execution_mode` (`cli` or `api`) and an optional `cli_binary` override. In `cli` mode, `backend` (`codex` or `claude`) picks the binary to run, unless `cli_binary` or `SKRILLS_CLI_BINARY` names one.
 
 ### MCP Tool Input Examples
 

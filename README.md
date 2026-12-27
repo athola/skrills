@@ -32,8 +32,7 @@ curl -LsSf https://raw.githubusercontent.com/athola/skrills/HEAD/scripts/install
 
 **Windows PowerShell:**
 ```powershell
-powershell -ExecutionPolicy Bypass -NoLogo -NoProfile -Command ^
-"Remove-Item alias:curl -ErrorAction SilentlyContinue; iwr https://raw.githubusercontent.com/athola/skrills/HEAD/scripts/install.ps1 -UseBasicParsing | iex"
+powershell -ExecutionPolicy Bypass -NoLogo -NoProfile -Command "iwr https://raw.githubusercontent.com/athola/skrills/HEAD/scripts/install.ps1 -UseBasicParsing | iex"
 ```
 
 Or `cargo install skrills`. See the

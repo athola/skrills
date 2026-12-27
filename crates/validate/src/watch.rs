@@ -48,6 +48,14 @@ impl WatchConfig {
     }
 }
 
+/// Adds the paths `event` changed. Reads are left out: validating a skill
+/// opens it, which would report it changed again.
+fn add_changed(changed: &mut HashSet<PathBuf>, event: notify::Event) {
+    if !event.kind.is_access() {
+        changed.extend(event.paths);
+    }
+}
+
 /// Collects changed paths from pending events, applying debounce logic.
 ///
 /// Returns the set of unique file paths that changed, or `None` if the
@@ -64,9 +72,7 @@ pub fn collect_debounced_paths(
 
     let mut changed = HashSet::new();
     if let Ok(event) = first {
-        for p in event.paths {
-            changed.insert(p);
-        }
+        add_changed(&mut changed, event);
     }
 
     // Drain additional events within the debounce window.
@@ -77,11 +83,7 @@ pub fn collect_debounced_paths(
             break;
         }
         match rx.recv_timeout(remaining) {
-            Ok(Ok(event)) => {
-                for p in event.paths {
-                    changed.insert(p);
-                }
-            }
+            Ok(Ok(event)) => add_changed(&mut changed, event),
             Ok(Err(err)) => {
                 // notify backend hiccup; the next debounce window will
                 // pick up paths missed here. Trace so flapping watchers
@@ -113,6 +115,23 @@ pub fn validate_changed_file(path: &Path, target: ValidationTarget) -> Option<Va
     }
     let content = std::fs::read_to_string(path).ok()?;
     Some(validate_skill(path, &content, target))
+}
+
+/// Validates each skill behind `changed` once, however many of its files are
+/// in it.
+fn validate_changed(
+    changed: &HashSet<PathBuf>,
+    target: ValidationTarget,
+    errors_only: bool,
+) -> Vec<ValidationResult> {
+    let mut results: Vec<ValidationResult> = changed
+        .iter()
+        .filter_map(|path| validate_changed_file(path, target))
+        .filter(|result| !errors_only || result.has_errors())
+        .collect();
+    results.sort_by(|a, b| a.path.cmp(&b.path));
+    results.dedup_by(|a, b| a.path == b.path);
+    results
 }
 
 /// Formats and prints a single validation result with pass/fail indicators.
@@ -218,14 +237,7 @@ pub fn run_watch_loop(config: &WatchConfig) -> Result<()> {
         // Wait for file changes (with periodic check for Ctrl+C)
         match collect_debounced_paths_interruptible(&rx, &stop_rx, debounce) {
             WatchEvent::Changed(changed) => {
-                let mut results = Vec::new();
-                for path in &changed {
-                    if let Some(result) = validate_changed_file(path, config.target) {
-                        if !config.errors_only || result.has_errors() {
-                            results.push(result);
-                        }
-                    }
-                }
+                let results = validate_changed(&changed, config.target, config.errors_only);
 
                 if !results.is_empty() {
                     println!(
@@ -277,9 +289,7 @@ fn collect_debounced_paths_interruptible(
             Ok(first) => {
                 let mut changed = HashSet::new();
                 if let Ok(event) = first {
-                    for p in event.paths {
-                        changed.insert(p);
-                    }
+                    add_changed(&mut changed, event);
                 }
 
                 // Drain additional events within the debounce window
@@ -293,11 +303,7 @@ fn collect_debounced_paths_interruptible(
                         break;
                     }
                     match rx.recv_timeout(remaining.min(Duration::from_millis(100))) {
-                        Ok(Ok(event)) => {
-                            for p in event.paths {
-                                changed.insert(p);
-                            }
-                        }
+                        Ok(Ok(event)) => add_changed(&mut changed, event),
                         Ok(Err(err)) => {
                             // notify backend hiccup; the next debounce window
                             // will pick up paths missed here. Trace so flapping
@@ -538,6 +544,37 @@ mod tests {
         assert!(result.is_some());
         let paths = result.unwrap();
         assert_eq!(paths.len(), 1);
+    }
+
+    /// Validating a skill opens it, so counting reads as changes revalidates
+    /// it forever.
+    #[test]
+    fn reading_a_file_is_not_a_change() {
+        let (tx, rx) = mpsc::channel();
+        tx.send(Ok(notify::Event {
+            kind: notify::EventKind::Access(notify::event::AccessKind::Open(
+                notify::event::AccessMode::Any,
+            )),
+            paths: vec![PathBuf::from("/a/SKILL.md")],
+            attrs: Default::default(),
+        }))
+        .unwrap();
+
+        let paths = collect_debounced_paths(&rx, Duration::from_millis(20)).unwrap();
+
+        assert!(paths.is_empty(), "{paths:?}");
+    }
+
+    #[test]
+    fn a_skill_changed_with_its_neighbours_is_validated_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let skill = dir.path().join("SKILL.md");
+        std::fs::write(&skill, "---\nname: a\ndescription: d\n---\nbody\n").unwrap();
+        let changed = HashSet::from([skill, dir.path().join(".SKILL.md.swp")]);
+
+        let results = validate_changed(&changed, ValidationTarget::All, false);
+
+        assert_eq!(results.len(), 1);
     }
 
     #[test]

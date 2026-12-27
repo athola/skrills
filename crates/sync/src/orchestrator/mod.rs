@@ -115,6 +115,24 @@ impl Default for SyncParams {
 }
 
 impl SyncParams {
+    /// Every category off. A caller that syncs a narrow set starts here:
+    /// [`Default`] turns every phase on, including ones added later.
+    pub fn none() -> Self {
+        Self {
+            sync_commands: false,
+            sync_skills: false,
+            sync_mcp_servers: false,
+            sync_preferences: false,
+            sync_agents: false,
+            sync_hooks: false,
+            sync_instructions: false,
+            sync_plugin_assets: false,
+            ..Self::default()
+        }
+    }
+}
+
+impl SyncParams {
     /// Returns true if the given plugin name should be excluded from sync.
     pub fn is_plugin_excluded(&self, plugin_name: &str) -> bool {
         self.exclude_plugins

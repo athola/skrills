@@ -1236,28 +1236,37 @@ pub(crate) fn write_generated_skill(target: &Path, name: &str, content: &str) ->
     fs::create_dir_all(&skill_dir)
         .with_context(|| format!("Failed to create directory {}", skill_dir.display()))?;
     let skill_path = skill_dir.join("SKILL.md");
-    let mut file = match fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&skill_path)
-    {
-        Ok(file) => file,
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            return Err(anyhow!(
-                "{} already exists; remove it first to regenerate the skill",
-                skill_path.display()
-            ));
-        }
-        Err(e) => {
-            return Err(anyhow::Error::new(e).context(format!(
-                "Failed to write skill file {}",
-                skill_path.display()
-            )));
-        }
-    };
-    file.write_all(content.as_bytes())
-        .with_context(|| format!("Failed to write skill file {}", skill_path.display()))?;
-    Ok(skill_path)
+    match write_new_file(&skill_path, |file| file.write_all(content.as_bytes())) {
+        Ok(()) => Ok(skill_path),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(anyhow!(
+            "{} already exists; remove it first to regenerate the skill",
+            skill_path.display()
+        )),
+        Err(e) => Err(anyhow::Error::new(e).context(format!(
+            "Failed to write skill file {}",
+            skill_path.display()
+        ))),
+    }
+}
+
+/// Creates `path` with what `write` puts in it, never replacing a file. The
+/// content is staged in a sibling and linked into place, so a failed write
+/// leaves no truncated file that every retry would refuse.
+pub(crate) fn write_new_file(
+    path: &Path,
+    write: impl FnOnce(&mut fs::File) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let dir = path.parent().unwrap_or_else(|| Path::new("."));
+    let mut staged = tempfile::Builder::new();
+    staged.prefix(".SKILL.md.").suffix(".tmp");
+    // The mode an ordinary new file gets (subject to the umask), not the
+    // 0600 of a temporary one.
+    #[cfg(unix)]
+    staged.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666));
+    let mut staged = staged.tempfile_in(dir)?;
+    write(staged.as_file_mut())?;
+    staged.persist_noclobber(path).map_err(|e| e.error)?;
+    Ok(())
 }
 
 pub(crate) fn select_default_skill_root(

@@ -12,6 +12,10 @@ use std::path::{Path, PathBuf};
 pub const PLUGIN_REASON: &str = "managed by a plugin; the next plugin update would restore it";
 /// Why a sync mirror's skill is not deleted.
 pub const MIRROR_REASON: &str = "a sync mirror; the next sync would recreate it";
+/// Why a skill of a tool whose sessions are not read is not deleted as unused.
+pub const UNRECORDED_REASON: &str = "no use is recorded for Cursor or Copilot, so it may be in use";
+/// Undescribed files larger than this are not compared for copies.
+const MAX_COMPARED_BYTES: u64 = 1024 * 1024;
 
 /// When a skill was last used, as far as the recorded history shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,9 +74,28 @@ impl LastUses {
         [dir_name(skill), skill.frontmatter_name.as_deref()]
             .into_iter()
             .flatten()
+            // Reduced as `record` reduces a name.
+            .map(|name| name.rsplit(':').next().unwrap_or(name))
             .filter_map(|name| self.0.get(&name.to_ascii_lowercase()))
             .fold(LastUse::Never, |latest, &use_| latest.or(use_))
     }
+}
+
+/// Whether the tool that loads `skill` records loads that are read here. Only
+/// Claude Code and Codex sessions are; for the rest, no recorded use says
+/// nothing.
+pub fn records_usage(skill: &SkillMeta) -> bool {
+    if matches!(skill.source, SkillSource::Cursor | SkillSource::Copilot) {
+        return false;
+    }
+    // By path too: a `--skill-dir` root carries no tool's label.
+    let parts: Vec<_> = skill.path.iter().collect();
+    !parts
+        .iter()
+        .any(|part| *part == ".cursor" || *part == ".copilot")
+        && !parts
+            .windows(2)
+            .any(|pair| pair[0] == ".config" && pair[1] == "copilot")
 }
 
 fn dir_name(skill: &SkillMeta) -> Option<&str> {
@@ -124,11 +147,16 @@ pub fn suggest_cleanup<'a>(
         let name: Vec<_> = latest.iter().map(u64::to_string).collect();
         (*latest > version).then(|| plugin.join(name.join(".")))
     };
+    // Read once: an undescribed skill's key is its file.
+    let keys: Vec<_> = skills.iter().map(copy_key).collect();
     let mut copies: HashMap<_, &SkillMeta> = HashMap::new();
     // An old version is suggested itself, so it cannot be the copy to keep.
-    for skill in skills.iter().filter(|s| newer_version(s).is_none()) {
+    for (skill, key) in skills.iter().zip(&keys) {
+        if newer_version(skill).is_some() {
+            continue;
+        }
         copies
-            .entry(copy_key(skill))
+            .entry(key)
             .and_modify(|kept| {
                 if keep_rank(skill) > keep_rank(kept) {
                     *kept = skill;
@@ -139,17 +167,18 @@ pub fn suggest_cleanup<'a>(
 
     let mut items: Vec<_> = skills
         .iter()
-        .filter_map(|skill| {
+        .zip(&keys)
+        .filter_map(|(skill, key)| {
             let last_use = uses.of(skill);
             let stale = last_use.is_stale(cutoff);
-            let original = copies.get(&copy_key(skill)).map(|kept| &kept.path);
+            let original = copies.get(key).map(|kept| &kept.path);
             let (reason, kept) = if let Some(newer) = newer_version(skill) {
                 (CleanupReason::OldVersion, Some(newer))
             } else if let Some(original) = original.filter(|path| **path != skill.path) {
                 (CleanupReason::Copy, Some(original.clone()))
             } else if stale && !skill.has_valid_description() {
                 (CleanupReason::NoDescription, None)
-            } else if stale && !uses.is_empty() {
+            } else if stale && !uses.is_empty() && records_usage(skill) {
                 (CleanupReason::Unused, None)
             } else {
                 return None;
@@ -169,7 +198,7 @@ pub fn suggest_cleanup<'a>(
 /// Skills with equal keys do the same job for the same tool. Copies in two
 /// tools' directories are what sync makes, and each tool needs its own.
 /// Without a description only identical files match.
-fn copy_key(skill: &SkillMeta) -> (PathBuf, String, &str) {
+fn copy_key(skill: &SkillMeta) -> (PathBuf, String, Result<&str, Vec<u8>>) {
     let tool: PathBuf = {
         let is_tool = |part: &std::ffi::OsStr| {
             matches!(
@@ -186,8 +215,19 @@ fn copy_key(skill: &SkillMeta) -> (PathBuf, String, &str) {
         skill.path.iter().take(end).collect()
     };
     let name = dir_name(skill).unwrap_or(&skill.name).to_ascii_lowercase();
-    let content = skill.description.as_deref().unwrap_or(&skill.hash);
+    let content = match skill.description.as_deref() {
+        Some(description) => Ok(description),
+        // Not `hash` alone, which also covers the modification time.
+        None => Err(file_bytes(&skill.path).unwrap_or_else(|| skill.hash.clone().into_bytes())),
+    };
     (tool, name, content)
+}
+
+fn file_bytes(path: &Path) -> Option<Vec<u8>> {
+    let meta = std::fs::metadata(path).ok()?;
+    (meta.is_file() && meta.len() <= MAX_COMPARED_BYTES)
+        .then(|| std::fs::read(path).ok())
+        .flatten()
 }
 
 /// Of several copies, the plugin's newest is the one that gets updates; ties
@@ -428,5 +468,49 @@ mod tests {
     fn without_any_history_nothing_is_called_unused() {
         let skills = [skill("/h/.codex/skills/a", Some("d"))];
         assert!(suggest_cleanup(&skills, &LastUses::default(), CUTOFF).is_empty());
+    }
+
+    #[test]
+    fn a_namespaced_frontmatter_name_matches_its_uses() {
+        let mut skills = [skill("/h/.codex/skills/pensive-shared", Some("d"))];
+        skills[0].frontmatter_name = Some("pensive:shared".to_string());
+        let used = uses(&[("pensive:shared", Some(CUTOFF))]);
+        assert!(reasons(&skills, &used).is_empty());
+    }
+
+    #[test]
+    fn identical_undescribed_files_are_copies_whatever_their_hashes() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join(".codex/skills");
+        let skills = ["a", "group/a"].map(|dir| {
+            let dir = root.join(dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("SKILL.md"), "same body\n").unwrap();
+            // Discovery's hashes cover the mtime, so they differ.
+            skill(dir.to_str().unwrap(), None)
+        });
+        let used = uses(&[("a", Some(CUTOFF))]);
+        assert_eq!(
+            reasons(&skills, &used),
+            [(skills[1].name.clone(), CleanupReason::Copy)]
+        );
+    }
+
+    /// Cursor and Copilot sessions are not read, so nothing says their skills
+    /// go unused.
+    #[test]
+    fn a_skill_of_a_tool_without_recorded_usage_is_never_unused() {
+        let mut skills = [
+            skill("/h/.cursor/skills/a", Some("1")),
+            skill("/h/.copilot/skills/b", Some("2")),
+            skill("/h/.config/copilot/skills/c", Some("3")),
+            skill("/elsewhere/d", Some("4")),
+            skill("/h/.codex/skills/e", Some("5")),
+        ];
+        skills[3].source = SkillSource::Copilot;
+        assert_eq!(
+            reasons(&skills, &uses(&[("other", Some(CUTOFF))])),
+            [("/h/.codex/skills/e".to_string(), CleanupReason::Unused)]
+        );
     }
 }

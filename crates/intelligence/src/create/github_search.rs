@@ -1407,6 +1407,13 @@ This is a test skill."#;
         let result = search_github_skills("test repo:evil/repo stars:>10000", 10).await;
 
         result.expect("search with sanitized injected operators should succeed");
+        let requests = server.received_requests().await.unwrap();
+        let query = requests[0]
+            .url
+            .query_pairs()
+            .find(|(key, _)| key == "q")
+            .map(|(_, value)| value.into_owned());
+        assert_eq!(query.as_deref(), Some("test filename:SKILL.md"));
     }
 
     #[tokio::test]

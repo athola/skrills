@@ -386,7 +386,7 @@ fn without_identity_keys(raw_yaml: &str) -> String {
 /// Replaces `path` with `content` so a reader sees either the old file or the
 /// new one, never a truncated mix: the bytes go to a sibling temp file, are
 /// flushed, take the original's permissions, and are renamed over it.
-fn write_atomically(path: &Path, content: &str) -> std::io::Result<()> {
+pub fn write_atomically(path: &Path, content: &str) -> std::io::Result<()> {
     use std::io::Write;
 
     let file_name = path

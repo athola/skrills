@@ -1,6 +1,9 @@
 # Skill Dependency Resolution
 
-Skills declare dependencies on other skills via YAML frontmatter. The resolution engine handles circular dependency detection, semver version constraints, source pinning, and optional dependencies.
+Two mechanisms exist, and they do not share data:
+
+- **Links**: the MCP server and the `skrills` CLI treat a relative Markdown link to another skill's `SKILL.md` as a dependency. The `resolve-dependencies` tool, `?resolve=true` and the metrics use this graph.
+- **`depends` frontmatter**: `skrills-validate` parses it and the resolver in `skrills-analyze` resolves it, with cycle detection, semver constraints, source pinning and optional dependencies. This is a library API. No CLI command or MCP tool calls it yet, so a `depends` entry has no effect on them.
 
 ## Frontmatter Schema
 
@@ -27,9 +30,9 @@ depends:
 | Compact | `codex:auth@^1.0` | Pinned source and version |
 | Structured | `{ name, version, source, optional }` | Full control |
 
-## Resolution Algorithm
+## Resolution Algorithm (Library)
 
-The resolver performs a depth-first traversal with cycle detection:
+The `skrills-analyze` resolver performs a depth-first traversal with cycle detection:
 
 1. **Cycle detection**: Tracks in-progress nodes and errors if a node is revisited.
 2. **Version matching**: Validates semver constraints against skill versions.
@@ -79,47 +82,40 @@ resolve(skill, registry, options) -> Result<ResolutionResult>:
 
 ## MCP Tool: `resolve-dependencies`
 
+Walks the link graph from one skill.
+
+| Argument | Type | Default | Meaning |
+|----------|------|---------|---------|
+| `uri` | string | required | Skill URI, such as `skill://skrills/codex/my-skill/SKILL.md` |
+| `direction` | string | `dependencies` | `dependencies` (what this skill links to) or `dependents` (what links to it) |
+| `transitive` | boolean | `true` | Follow links beyond the first level |
+
+**Structured result:**
 ```json
 {
-  "name": "resolve-dependencies",
-  "description": "Resolve skill dependencies and return load order",
-  "inputSchema": {
-    "type": "object",
-    "properties": {
-      "skill": { "type": "string", "description": "Skill name or URI" },
-      "strict_optional": { "type": "boolean", "default": false },
-      "include_content": { "type": "boolean", "default": false }
-    },
-    "required": ["skill"]
-  }
+  "uri": "skill://skrills/codex/my-skill/SKILL.md",
+  "direction": "dependencies",
+  "transitive": true,
+  "results": [
+    "skill://skrills/codex/utility/SKILL.md",
+    "skill://skrills/codex/base-skill/SKILL.md"
+  ],
+  "count": 2
 }
 ```
 
-**Response format:**
-```json
-{
-  "success": true,
-  "resolved": [
-    { "uri": "skill://skrills/codex/base-skill/SKILL.md", "name": "base-skill", "depth": 2 },
-    { "uri": "skill://skrills/codex/utility/SKILL.md", "name": "utility", "depth": 1 },
-    { "uri": "skill://skrills/codex/my-skill/SKILL.md", "name": "my-skill", "depth": 0 }
-  ],
-  "warnings": ["Skipped optional dependency: optional-helper"],
-  "content": "..." // Only if include_content=true (concatenated)
-}
-```
+Results are breadth-first, nearest first. The skill itself is never listed, even when links form a cycle. A link to a file that is not a discovered skill is left out.
 
 ## Validation
 
-The `validate-skills` tool reports dependency issues when the `--check-deps` flag is enabled:
+`validate-skills` reports dependency problems when `check_dependencies` is `true`. Each entry has a `type` and a `target`; problems with a local file also have a `line`:
 
-| Issue | Severity | Description |
-|-------|----------|-------------|
-| `DependencyNotFound` | Error | Referenced skill doesn't exist |
-| `CircularDependency` | Error | Cycle detected in dependency graph |
-| `InvalidVersionConstraint` | Error | Malformed semver string |
-| `VersionMismatch` | Error | Constraint not satisfied |
-| `InvalidDependencyFormat` | Error | Can't parse dependency string |
+| Type | Meaning |
+|------|---------|
+| `missing_module`, `missing_reference`, `missing_script`, `missing_asset`, `missing_file` | The skill links to a local file that does not exist |
+| `unresolved_skill` | A dependency is not among the discovered skills |
+
+It does not check `depends` entries.
 
 ## Implementation Details
 
@@ -151,7 +147,7 @@ pub enum DeclaredDependency {
 pub struct NormalizedDependency {
     pub name: String,
     pub version_req: Option<semver::VersionReq>,
-    pub source: Option<SkillSource>,
+    pub source: Option<String>,
     pub optional: bool,
 }
 
@@ -169,16 +165,18 @@ pub struct SkillFrontmatter {
 }
 ```
 
-#### Resolution API (`crates/analyze/src/resolve.rs`)
+#### Resolution API (`crates/analyze/src/resolve/`)
 
 ```rust
 /// Resolution options.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct ResolveOptions {
     /// If true, treat missing optional deps as errors.
     pub strict_optional: bool,
     /// Maximum recursion depth (default: 50).
     pub max_depth: usize,
+    /// If true, skip version checking.
+    pub ignore_versions: bool,
 }
 
 /// A resolved dependency with metadata.
@@ -187,7 +185,7 @@ pub struct ResolvedDependency {
     pub uri: String,
     pub name: String,
     pub source: SkillSource,
-    pub version: Option<semver::Version>,
+    pub version: Option<String>,
     pub optional: bool,
     pub depth: usize,
 }
@@ -204,25 +202,21 @@ pub struct ResolutionResult {
 /// Errors during resolution.
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum ResolveError {
-    #[error("Circular dependency detected: {0}")]
-    CircularDependency(String),
-    #[error("Dependency not found: {name} (required by {required_by})")]
+    #[error("Circular dependency detected: {chain}")]
+    CircularDependency { chain: String },
+    #[error("Dependency not found: '{name}' (required by '{required_by}')")]
     NotFound { name: String, required_by: String },
-    #[error("Version mismatch: {name} requires {required} but found {found}")]
+    #[error("Version mismatch for '{name}': requires {required} but found {found}")]
     VersionMismatch { name: String, required: String, found: String },
-    #[error("Max resolution depth exceeded: {0}")]
+    #[error("Maximum resolution depth ({0}) exceeded")]
     MaxDepthExceeded(usize),
+    #[error("Failed to parse dependencies for '{skill}': {message}")]
+    ParseError { skill: String, message: String },
+    #[error("Skill '{0}' not found in dependency graph")]
+    SkillNotInGraph(String),
 }
 ```
 
-### MCP Resource Read Enhancement
+### MCP Resource Reads
 
-When `read_resource(uri)` is called with dependency resolution:
-
-1. Parse URI, lookup skill.
-2. Check for `?resolve=true` query parameter or header.
-3. If resolving:
-   - Run resolution algorithm.
-   - Return JSON with `resolved_uris`, `warnings`, and skill content.
-4. If not resolving:
-   - Return skill content as before.
+Reading `skill://skrills/<source>/<name>?resolve=true` (or `?resolve`) returns the skill's content followed by the content of each transitive dependency from the link graph, one entry per skill. Without the parameter only the skill's own content is returned.

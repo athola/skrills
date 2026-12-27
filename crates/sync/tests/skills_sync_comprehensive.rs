@@ -735,12 +735,11 @@ mod autofix_sync_tests {
 
         // THEN: Name is derived and added
         assert!(result.can_sync, "Should be able to sync after autofix");
-        if let Some(ref autofix) = result.autofix {
-            assert!(
-                autofix.content.contains("name:"),
-                "Should have added name field"
-            );
-        }
+        let autofix = result.autofix.expect("autofix result");
+        assert!(
+            autofix.content.contains("name:"),
+            "Should have added name field"
+        );
     }
 
     #[test]
@@ -754,12 +753,11 @@ mod autofix_sync_tests {
 
         // THEN: Description is derived and added
         assert!(result.can_sync, "Should be able to sync after autofix");
-        if let Some(ref autofix) = result.autofix {
-            assert!(
-                autofix.content.contains("description:"),
-                "Should have added description field"
-            );
-        }
+        let autofix = result.autofix.expect("autofix result");
+        assert!(
+            autofix.content.contains("description:"),
+            "Should have added description field"
+        );
     }
 
     #[test]

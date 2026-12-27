@@ -544,7 +544,9 @@ mod register_claude_mcp_tests {
         fs::create_dir_all(&claude_dir)?;
         let fake = FakeClaude::missing();
 
-        register_claude_mcp_with(&claude_dir, &temp.path().join("skrills"), &|a| fake.run(a))?;
+        register_claude_mcp_with(&claude_dir, &temp.path().join("skrills"), false, &|a| {
+            fake.run(a)
+        })?;
 
         let content = fs::read_to_string(claude_dir.join(".mcp.json"))?;
         let parsed: serde_json::Value = serde_json::from_str(&content)?;
@@ -564,7 +566,9 @@ mod register_claude_mcp_tests {
         )?;
         let fake = FakeClaude::answering(false);
 
-        register_claude_mcp_with(&claude_dir, &temp.path().join("skrills"), &|a| fake.run(a))?;
+        register_claude_mcp_with(&claude_dir, &temp.path().join("skrills"), false, &|a| {
+            fake.run(a)
+        })?;
 
         let parsed: serde_json::Value = serde_json::from_str(&fs::read_to_string(&mcp_path)?)?;
         assert!(parsed["mcpServers"]["skrills"].is_object());
@@ -580,7 +584,9 @@ mod register_claude_mcp_tests {
         fs::create_dir_all(&claude_dir)?;
         let fake = FakeClaude::answering(true);
 
-        register_claude_mcp_with(&claude_dir, Path::new("/opt/skrills"), &|a| fake.run(a))?;
+        register_claude_mcp_with(&claude_dir, Path::new("/opt/skrills"), false, &|a| {
+            fake.run(a)
+        })?;
 
         let calls = fake.calls.borrow();
         assert_eq!(
@@ -692,7 +698,7 @@ mod register_codex_mcp_tests {
         let skrills_bin = temp.path().join("skrills");
 
         // Register MCP (creates new config.toml)
-        register_codex_mcp(&codex_dir, &skrills_bin)?;
+        register_codex_mcp(&codex_dir, &skrills_bin, false)?;
 
         let config_path = codex_dir.join("config.toml");
         assert!(config_path.exists());
@@ -721,7 +727,7 @@ mod register_codex_mcp_tests {
         let skrills_bin = temp.path().join("skrills");
 
         // Should not duplicate
-        register_codex_mcp(&codex_dir, &skrills_bin)?;
+        register_codex_mcp(&codex_dir, &skrills_bin, false)?;
 
         let content = fs::read_to_string(&config_path)?;
         let count = content.matches("[mcp_servers.skrills]").count();
@@ -1009,7 +1015,7 @@ mod mcp_json_tests {
         let original = "{\"mcpServers\": {\"other\": {}},}";
         fs::write(temp.path().join("mcp.json"), original)?;
 
-        assert!(register_cursor_mcp(temp.path(), Path::new("/bin/skrills")).is_err());
+        assert!(register_cursor_mcp(temp.path(), Path::new("/bin/skrills"), false).is_err());
         assert_eq!(fs::read_to_string(temp.path().join("mcp.json"))?, original);
         Ok(())
     }
@@ -1022,7 +1028,7 @@ mod mcp_json_tests {
             r#"{"mcpServers": {"other": {"command": "other"}}, "keep": 1}"#,
         )?;
 
-        register_copilot_mcp(temp.path(), Path::new("/bin/skrills"))?;
+        register_copilot_mcp(temp.path(), Path::new("/bin/skrills"), false)?;
 
         let parsed: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(temp.path().join("mcp_servers.json"))?)?;
@@ -1050,7 +1056,7 @@ mod codex_toml_tests {
         let config_path = codex_dir.join("config.toml");
         fs::write(&config_path, "model = \"o3\"\n\n[other]\nkey = 1\n")?;
 
-        register_codex_mcp(&codex_dir, &temp.path().join("skrills"))?;
+        register_codex_mcp(&codex_dir, &temp.path().join("skrills"), false)?;
         assert!(is_setup(Client::Codex)?);
 
         uninstall_codex()?;
@@ -1095,7 +1101,7 @@ mod codex_toml_tests {
         let temp = create_test_home()?;
         let bin = PathBuf::from(r"C:\Users\me\.codex\bin\skrills.exe");
 
-        register_codex_mcp(temp.path(), &bin)?;
+        register_codex_mcp(temp.path(), &bin, false)?;
 
         let parsed: toml::Table =
             toml::from_str(&fs::read_to_string(temp.path().join("config.toml"))?)?;
@@ -1190,4 +1196,197 @@ mod codex_toml_tests {
         assert_eq!(parsed["features"]["skills"].as_bool(), Some(true));
         Ok(())
     }
+}
+
+/// F8: a reinstall with a new `--bin-dir` left every client starting the old
+/// binary.
+#[cfg(test)]
+mod reinstall_tests {
+    use super::*;
+
+    #[test]
+    fn replacing_a_json_registration_updates_only_the_command() -> Result<()> {
+        let temp = create_test_home()?;
+        let path = temp.path().join("mcp.json");
+        fs::write(
+            &path,
+            r#"{"mcpServers":{"skrills":{"type":"stdio","command":"/old/skrills","args":["serve"],"env":{"A":"1"}}}}"#,
+        )?;
+
+        register_json_mcp(&path, Path::new("/new/skrills"), true)?;
+
+        let value: serde_json::Value = serde_json::from_str(&fs::read_to_string(&path)?)?;
+        assert_eq!(value["mcpServers"]["skrills"]["command"], "/new/skrills");
+        assert_eq!(value["mcpServers"]["skrills"]["env"]["A"], "1");
+        Ok(())
+    }
+
+    #[test]
+    fn replacing_a_codex_registration_updates_only_the_command() -> Result<()> {
+        let temp = create_test_home()?;
+        let path = temp.path().join("config.toml");
+        fs::write(
+            &path,
+            "[mcp_servers.skrills]\n# pinned\ncommand = \"/old/skrills\"\nargs = [\"serve\"]\n\n[mcp_servers.other]\ncommand = \"o\"\n",
+        )?;
+
+        register_codex_mcp(temp.path(), Path::new("/new/skrills"), true)?;
+
+        let text = fs::read_to_string(&path)?;
+        let table: toml::Table = toml::from_str(&text)?;
+        let servers = &table["mcp_servers"];
+        assert_eq!(servers["skrills"]["command"].as_str(), Some("/new/skrills"));
+        assert_eq!(servers["other"]["command"].as_str(), Some("o"));
+        assert!(text.contains("# pinned"), "{text}");
+        Ok(())
+    }
+
+    /// `claude mcp add` refuses a name it already has ("already exists in
+    /// user config"), so a stale registration has to be removed first.
+    #[test]
+    fn replacing_a_claude_registration_removes_it_then_adds_the_new_command() -> Result<()> {
+        let temp = create_test_home()?;
+        let claude_dir = temp.path().join(".claude");
+        fs::create_dir_all(&claude_dir)?;
+        fs::write(
+            temp.path().join(".claude.json"),
+            r#"{"mcpServers":{"skrills":{"type":"stdio","command":"/old/skrills","args":["serve"],"env":{"A":"1"}}}}"#,
+        )?;
+        let calls = std::cell::RefCell::new(Vec::<Vec<String>>::new());
+
+        register_claude_mcp_with(&claude_dir, Path::new("/new/skrills"), true, &|args| {
+            calls.borrow_mut().push(
+                args.iter()
+                    .map(|a| a.to_string_lossy().into_owned())
+                    .collect(),
+            );
+            Ok(ClaudeCliOutcome {
+                success: true,
+                stderr: String::new(),
+            })
+        })?;
+
+        let calls = calls.into_inner();
+        assert_eq!(calls.len(), 2, "{calls:?}");
+        assert_eq!(calls[0], ["mcp", "remove", "--scope", "user", "skrills"]);
+        assert_eq!(
+            &calls[1][..5],
+            ["mcp", "add-json", "--scope", "user", "skrills"]
+        );
+        let entry: serde_json::Value = serde_json::from_str(&calls[1][5])?;
+        assert_eq!(entry["command"], "/new/skrills");
+        assert_eq!(entry["env"]["A"], "1");
+        assert!(!claude_dir.join(".mcp.json").exists());
+        Ok(())
+    }
+}
+
+/// F9: copying over a running binary fails with "Text file busy", and an
+/// MCP client keeps the installed one running.
+#[cfg(target_os = "linux")]
+#[test]
+fn install_binary_replaces_a_binary_that_is_running() -> Result<()> {
+    let _guard = env_guard();
+    let home = create_test_home()?;
+    let _home = set_test_home(&home);
+    let bin_dir = home.path().join("bin");
+    fs::create_dir_all(&bin_dir)?;
+    let installed = installed_binary_path(&bin_dir);
+    fs::copy("/bin/sleep", &installed)?;
+    let new_exe = home.path().join("new-skrills");
+    fs::write(&new_exe, b"new binary")?;
+    let mut running = Command::new(&installed).arg("30").spawn()?;
+
+    let result = install_binary(&bin_dir, &new_exe);
+    running.kill()?;
+    running.wait()?;
+
+    result?;
+    assert_eq!(fs::read(&installed)?, b"new binary");
+    assert_eq!(fs::read_dir(&bin_dir)?.count(), 1, "temp file left behind");
+    Ok(())
+}
+
+/// F11: the comment above the next table belongs to the user, not to us.
+#[test]
+fn removing_the_codex_table_keeps_the_comment_above_the_next_one() {
+    let content = "[mcp_servers.skrills]\ncommand = \"s\"\n\n# my note\n[mcp_servers.other]\ncommand = \"o\"\n";
+
+    let out = remove_codex_mcp_table(content).unwrap();
+
+    assert_eq!(out, "# my note\n[mcp_servers.other]\ncommand = \"o\"\n");
+}
+
+/// F12: `--uninstall` needs no client, bin dir or sync answer: it removes
+/// what is configured.
+#[test]
+fn uninstall_without_a_client_asks_nothing() -> Result<()> {
+    let config = interactive_setup(None, None, false, true, false, true, false, None, false)?;
+
+    assert!(config.clients.is_empty());
+    assert!(config.uninstall);
+    Ok(())
+}
+
+/// The CLI passes no client to `--uninstall`, so this is the path it takes:
+/// find what is configured and remove it. Claude is left unseeded, as
+/// removing it runs the `claude` CLI.
+#[test]
+fn uninstall_without_a_client_removes_every_configured_one() -> Result<()> {
+    let _guard = env_guard();
+    let home = create_test_home()?;
+    let _home = set_test_home(&home);
+    let cursor = home.path().join(".cursor/mcp.json");
+    let codex = home.path().join(".codex/config.toml");
+    fs::create_dir_all(cursor.parent().unwrap())?;
+    fs::create_dir_all(codex.parent().unwrap())?;
+    register_json_mcp(&cursor, Path::new("/opt/skrills"), false)?;
+    fs::write(&codex, "[mcp_servers.skrills]\ncommand = \"s\"\n")?;
+
+    run_setup(interactive_setup(
+        None, None, false, true, false, true, false, None, false,
+    )?)?;
+
+    assert!(!cursor.exists());
+    assert!(!codex.exists());
+    Ok(())
+}
+
+/// A rewrite replaces the file, so a crash part way cannot leave the user's
+/// config truncated; a symlinked config stays a link and keeps its mode.
+#[cfg(unix)]
+#[test]
+fn config_rewrite_is_atomic_and_keeps_a_symlink_and_its_mode() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = create_test_home()?;
+    let real = temp.path().join("dotfiles.json");
+    fs::write(&real, "{}")?;
+    fs::set_permissions(&real, fs::Permissions::from_mode(0o600))?;
+    let witness = temp.path().join("witness");
+    fs::hard_link(&real, &witness)?;
+    let link = temp.path().join("mcp.json");
+    std::os::unix::fs::symlink(&real, &link)?;
+
+    register_json_mcp(&link, Path::new("/opt/skrills"), false)?;
+
+    assert!(fs::symlink_metadata(&link)?.file_type().is_symlink());
+    assert!(fs::read_to_string(&real)?.contains("/opt/skrills"));
+    assert_eq!(fs::metadata(&real)?.permissions().mode() & 0o777, 0o600);
+    assert_eq!(fs::read_to_string(&witness)?, "{}", "rewritten in place");
+    Ok(())
+}
+
+#[test]
+fn replacing_a_codex_command_finds_a_header_with_a_trailing_comment() -> Result<()> {
+    let temp = create_test_home()?;
+    let config = temp.path().join("config.toml");
+    fs::write(
+        &config,
+        "[mcp_servers.skrills] # mine\ncommand = \"/old/skrills\"\n",
+    )?;
+
+    register_codex_mcp(temp.path(), Path::new("/new/skrills"), true)?;
+
+    assert!(fs::read_to_string(&config)?.contains("command = \"/new/skrills\""));
+    Ok(())
 }

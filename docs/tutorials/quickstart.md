@@ -25,7 +25,11 @@ First, see what skills you have in your Claude Code skills directory:
 ls ~/.claude/skills
 ```
 
-Skills can also be discovered from `~/.claude/plugins/cache/` if you have Claude Code plugins installed.
+Skrills leaves Claude Code's directories out of discovery by default. Include `~/.claude/skills/` and the plugin cache (`~/.claude/plugins/cache/`) for the steps below:
+
+```bash
+export SKRILLS_INCLUDE_CLAUDE=1
+```
 
 ### 2. Validate Skills
 
@@ -106,11 +110,10 @@ find ~/.agents/skills -name 'SKILL.md'
 
 ## Tips
 
-- Use `--dry-run` with any sync command to preview changes
+- Preview with `skrills sync-status`, or with `--dry-run` on `sync-all`, `sync-commands`, `sync-mcp-servers`, `sync-preferences` and `mirror`; `skrills sync` has no `--dry-run`
 - Run `skrills validate --autofix --backup` to automatically fix issues
 - Use `skrills tui` for interactive sync management
 - Check `skrills doctor` to diagnose MCP configuration issues
-- Set `SKRILLS_INCLUDE_CLAUDE=1` to include Claude plugin cache in discovery
 
 ## Requirements
 

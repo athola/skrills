@@ -57,7 +57,7 @@ fn print_action_needed(report: &skrills_sync::SyncReport) {
 ///
 /// A failed phase only sets `report.success` and leaves a warning, so a
 /// caller that returns `Ok` regardless exits 0 on a sync that did not happen.
-fn check_phases(report: &skrills_sync::SyncReport) -> Result<()> {
+pub(crate) fn check_phases(report: &skrills_sync::SyncReport) -> Result<()> {
     let phases = [
         &report.skills,
         &report.commands,
@@ -123,13 +123,12 @@ pub(crate) fn handle_sync_command(include_marketplace: bool) -> Result<()> {
         include_marketplace,
         false,
     )?;
-    print_skill_warnings(&report);
     println!(
         "copied: {}, skipped: {}",
         report.skills.written,
         report.skills.skipped.len()
     );
-    Ok(())
+    check_phases(&report)
 }
 
 pub(crate) fn handle_mirror_command(
@@ -303,6 +302,13 @@ fn source_validation_roots(
                 dirs.push(root.join("plugins/marketplaces"));
             }
             dirs
+        }
+        // Codex reads the shared root first, so a skill in both is the
+        // shared one.
+        (SyncEndpoint::Builtin(Platform::Codex), root) => {
+            std::iter::once(home.join(".agents/skills"))
+                .chain(root)
+                .collect()
         }
         (_, root) => root.into_iter().collect(),
     };
@@ -670,6 +676,15 @@ pub(crate) fn handle_sync_status_command(
         preferences = report.preferences.written,
         "pending changes"
     );
+
+    // Codex skills live in two roots, and the adapter knows which of them
+    // the sync reads.
+    if from == SyncEndpoint::Builtin(Platform::Codex) {
+        use skrills_sync::adapters::traits::AgentAdapter;
+        let skill_count = skrills_sync::CodexAdapter::new()?.read_skills()?.len();
+        tracing::info!(skill_count, "skills found in source");
+        return Ok(());
+    }
 
     let source_root = endpoint_skill_root(&from, &home_dir()?)?;
     if let Some(source_root) = source_root.filter(|root| root.exists()) {

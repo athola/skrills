@@ -7,6 +7,10 @@
 //! refuses while that file names a live process. A marker whose process has
 //! died (a crash, `kill -9`) is stale; it is removed and ignored.
 //!
+//! Two cold-window processes share the one file, which names whichever wrote
+//! it last. Each removes only its own pid, and one still engaged writes the
+//! file again when it finds it gone ([`EngagedMarker::ensure_present`]).
+//!
 //! A pid the system has reused for another process makes a stale marker look
 //! live until the file is removed by hand.
 
@@ -48,8 +52,9 @@ pub fn marker_path() -> Option<PathBuf> {
         .map(|h| h.join(".skrills").join(MARKER_FILE))
 }
 
-/// The marker of an engaged kill switch. Dropping it removes the file, so a
-/// normal exit, an error return and an aborted task all clear it.
+/// The marker of an engaged kill switch. Dropping it removes the file unless
+/// another process has written it since, so a normal exit, an error return
+/// and an aborted task all clear it.
 #[derive(Debug)]
 pub struct EngagedMarker {
     path: PathBuf,
@@ -58,18 +63,43 @@ pub struct EngagedMarker {
 impl EngagedMarker {
     /// Writes this process's pid to `path`, creating its directory.
     pub fn create(path: &Path) -> std::io::Result<Self> {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        std::fs::write(path, std::process::id().to_string())?;
+        write_pid(path)?;
         Ok(Self {
             path: path.to_path_buf(),
         })
     }
+
+    /// Writes the marker again if it is gone or names no live process.
+    /// Another live holder's marker stops syncs just as well and is left.
+    pub fn ensure_present(&self) -> std::io::Result<()> {
+        if self.is_ours() || live_holder(&self.path).is_some() {
+            return Ok(());
+        }
+        write_pid(&self.path)
+    }
+
+    /// Whether the file names this process.
+    fn is_ours(&self) -> bool {
+        std::fs::read_to_string(&self.path)
+            .is_ok_and(|text| text.trim() == std::process::id().to_string())
+    }
+}
+
+/// Writes this process's pid to `path`, creating its directory. Renamed into
+/// place: a sync that read a half-written marker would take it for a stale
+/// one and delete it.
+fn write_pid(path: &Path) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    crate::adapters::utils::atomic_write(path, std::process::id().to_string().as_bytes(), false)
 }
 
 impl Drop for EngagedMarker {
     fn drop(&mut self) {
+        if !self.is_ours() {
+            return;
+        }
         if let Err(e) = std::fs::remove_file(&self.path) {
             if e.kind() != std::io::ErrorKind::NotFound {
                 tracing::warn!(

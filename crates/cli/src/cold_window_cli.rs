@@ -23,6 +23,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::shutdown_signal::StopSignals;
 use anyhow::{Context, Result};
 use clap::Args;
 use skrills_analyze::cold_window::alert::LayeredAlertPolicy;
@@ -200,6 +201,10 @@ pub async fn run(args: ColdWindowArgs) -> Result<()> {
         );
     }
 
+    // Listened for from here on, whichever surface runs, so a signal ends
+    // the run in order instead of killing the process mid-way.
+    let mut signals = StopSignals::listen().context("listening for SIGINT and SIGTERM")?;
+
     // Shutdown channel: producer and server both watch this.
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
@@ -238,13 +243,16 @@ pub async fn run(args: ColdWindowArgs) -> Result<()> {
         // Hand the dispatcher to the dashboard so the status bar
         // reflects live drain state, not a frozen snapshot.
         let state = ColdWindowDashboardState::new(bus.clone(), args.alert_budget)
-            .with_research_quota_source(Arc::clone(&dispatcher));
+            .with_research_quota_source(Arc::clone(&dispatcher))
+            .with_shutdown(shutdown_rx.clone());
         let shutdown_rx = shutdown_rx.clone();
         tokio::spawn(async move { run_browser(state, listener, shutdown_rx).await })
     });
 
     // TUI surface owns the foreground when requested: it watches the
-    // same shutdown channel and also quits on `q`/`Ctrl-C`. When it
+    // same shutdown channel and also quits on `q`/`Ctrl-C`. Raw mode turns
+    // Ctrl-C into a key, so a signal here comes from another process; the
+    // TUI still has to return for the terminal to be restored. When it
     // returns, tear the producer/browser down through the shared
     // 2-second budget and surface any TUI error.
     #[cfg(feature = "dashboard")]
@@ -266,7 +274,17 @@ pub async fn run(args: ColdWindowArgs) -> Result<()> {
             budget_ceiling: args.alert_budget,
             bell_enabled: !args.no_bell,
         };
-        let tui_result = run_tui(engine.subscribe(), shutdown_rx.clone(), Some(quota), opts).await;
+        let tui = run_tui(engine.subscribe(), shutdown_rx.clone(), Some(quota), opts);
+        tokio::pin!(tui);
+        let tui_result = tokio::select! {
+            result = &mut tui => result,
+            signal = signals.recv() => {
+                tracing::info!(?signal, "shutdown signal received; closing the TUI");
+                let _ = shutdown_tx.send(true);
+                tokio::spawn(signals.exit_on_next());
+                tui.await
+            }
+        };
 
         let _ = shutdown_tx.send(true);
         shut_down(producer_handle, server_handle).await;
@@ -284,11 +302,11 @@ pub async fn run(args: ColdWindowArgs) -> Result<()> {
     let mut server_handle = server_handle;
     let server_ended = match server_handle.as_mut() {
         Some(server) => tokio::select! {
-            _ = wait_for_shutdown_signal() => None,
+            _ = signals.recv() => None,
             joined = server => Some(joined),
         },
         None => {
-            wait_for_shutdown_signal().await;
+            signals.recv().await;
             None
         }
     };
@@ -302,6 +320,7 @@ pub async fn run(args: ColdWindowArgs) -> Result<()> {
         };
     }
     tracing::info!("shutdown signal received; tearing down");
+    tokio::spawn(signals.exit_on_next());
     let _ = shutdown_tx.send(true);
     shut_down(producer_handle, server_handle).await;
     Ok(())
@@ -343,22 +362,24 @@ async fn shut_down(
 /// `<plugins_dir>/*/health.toml` cold and feeds the result to the
 /// engine. Token attribution from real discovery is a follow-up.
 /// Keeps the kill-switch marker at `path` in step with the switch: created
-/// once it engages, removed when it releases.
+/// once it engages, removed when it releases. Another cold-window shares the
+/// path and removes the marker when it releases, so one still engaged puts it
+/// back on its next tick.
 fn hold_marker(engaged: bool, path: &std::path::Path, held: &mut Option<EngagedMarker>) {
     if !engaged {
         *held = None;
         return;
     }
-    if held.is_some() {
-        return;
-    }
-    match EngagedMarker::create(path) {
-        Ok(marker) => *held = Some(marker),
-        Err(e) => tracing::error!(
+    let written = match held {
+        Some(marker) => marker.ensure_present(),
+        None => EngagedMarker::create(path).map(|marker| *held = Some(marker)),
+    };
+    if let Err(e) = written {
+        tracing::error!(
             path = %path.display(),
             error = %e,
             "kill switch engaged but its marker could not be written; syncs in other processes are not stopped"
-        ),
+        );
     }
 }
 
@@ -768,27 +789,6 @@ async fn run_browser(
         .await
         .context("axum::serve")?;
     Ok(())
-}
-
-/// Block until SIGINT or (on unix) SIGTERM arrives.
-async fn wait_for_shutdown_signal() {
-    let ctrl_c = async {
-        let _ = tokio::signal::ctrl_c().await;
-    };
-    #[cfg(unix)]
-    let terminate = async {
-        use tokio::signal::unix::{signal, SignalKind};
-        if let Ok(mut sigterm) = signal(SignalKind::terminate()) {
-            sigterm.recv().await;
-        }
-    };
-    #[cfg(not(unix))]
-    let terminate = std::future::pending::<()>();
-
-    tokio::select! {
-        _ = ctrl_c => tracing::info!("received SIGINT"),
-        _ = terminate => tracing::info!("received SIGTERM"),
-    }
 }
 
 #[cfg(test)]
@@ -1320,6 +1320,26 @@ mod tests {
         let _ = tx.send(true);
         let _ = tokio::time::timeout(Duration::from_secs(2), handle).await;
         assert!(!marker.exists(), "marker must be removed on shutdown");
+    }
+
+    /// Another cold-window that releases removes the marker both share, so a
+    /// process still engaged has to put it back.
+    #[test]
+    fn hold_marker_restores_a_marker_that_went_away() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("kill-switch.pid");
+        let mut held = None;
+        hold_marker(true, &path, &mut held);
+        std::fs::remove_file(&path).unwrap();
+
+        hold_marker(true, &path, &mut held);
+
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            std::process::id().to_string()
+        );
+        hold_marker(false, &path, &mut held);
+        assert!(!path.exists());
     }
 
     #[test]

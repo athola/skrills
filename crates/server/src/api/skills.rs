@@ -227,7 +227,9 @@ async fn list_skills(
 /// rather than stalling an async worker; the write lock is taken there too,
 /// which keeps concurrent misses from scanning twice.
 pub(crate) async fn load_skills(state: &Arc<ApiState>) -> Result<Vec<SkillMeta>, StatusCode> {
-    if let Some(cached) = state.cache.read().get_cached() {
+    // `try_read`: a rescan holds the write lock for as long as it walks, and
+    // waiting for it here would park the worker.
+    if let Some(cached) = state.cache.try_read().and_then(|c| c.get_cached()) {
         return Ok(cached);
     }
     let state = Arc::clone(state);
@@ -442,6 +444,39 @@ mod tests {
         let result = cache.get_or_refresh(&bad_roots);
         // Should return stale cache (empty vec) rather than panic
         assert!(result.is_empty());
+    }
+
+    /// A request arriving during a rescan must not park the async worker on
+    /// the cache lock. The lock here is held until another future on the same
+    /// (only) worker has run.
+    #[test]
+    fn load_skills_does_not_block_the_worker_on_a_rescan() {
+        // The root settings are read from HOME.
+        let _env = crate::test_support::env_guard();
+        let temp = tempfile::tempdir().unwrap();
+        let _home = crate::test_support::set_env_var("HOME", temp.path().to_str());
+        let state = Arc::new(ApiState::new(vec![temp.path().to_path_buf()]));
+        let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let cache = state.cache.clone();
+        let scanner = std::thread::spawn(move || {
+            let _guard = cache.write();
+            locked_tx.send(()).unwrap();
+            release_rx.recv_timeout(Duration::from_secs(5)).is_ok()
+        });
+        locked_rx.recv().unwrap();
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let (skills, ()) = runtime.block_on(async {
+            tokio::join!(load_skills(&state), async {
+                release_tx.send(()).unwrap_or_default();
+            })
+        });
+
+        assert!(skills.is_ok());
+        assert!(scanner.join().unwrap(), "the worker was parked on the lock");
     }
 
     #[test]

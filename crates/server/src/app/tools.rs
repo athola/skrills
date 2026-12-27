@@ -128,7 +128,12 @@ impl SkillService {
                 let opts = AutofixOptions {
                     create_backup: true,
                     write_changes: true,
-                    suggested_name: Some(meta.name.clone()),
+                    // The directory name, not the discovery key `bad/SKILL.md`.
+                    suggested_name: meta
+                        .path
+                        .parent()
+                        .and_then(|dir| dir.file_name())
+                        .map(|name| name.to_string_lossy().into_owned()),
                     suggested_description: None,
                 };
                 match autofix_frontmatter(&meta.path, &content, &opts) {
@@ -324,7 +329,8 @@ impl SkillService {
         Ok(tool_ok(vec![ContentBlock::text(text)], Some(structured)))
     }
 
-    /// Compares a skill across Claude, Codex, and Copilot to show differences.
+    /// Compares a skill across Claude, Codex, Copilot and Cursor to show
+    /// differences.
     ///
     /// # Arguments
     ///
@@ -364,6 +370,7 @@ impl SkillService {
         let skills = match cached {
             Some(skills) => skills,
             None => {
+                let roots = diff_roots(roots, &std::env::current_dir().unwrap_or_default());
                 let mut skills = Vec::new();
                 for root in &roots {
                     match skrills_discovery::discover_skills(std::slice::from_ref(root), None) {
@@ -382,155 +389,110 @@ impl SkillService {
         let wanted = skill_dir_name(name);
 
         // Find matching skills across each source
-        let mut claude_skill: Option<(String, String)> = None;
-        let mut codex_skill: Option<(String, String)> = None;
-        let mut copilot_skill: Option<(String, String)> = None;
+        let mut copies: [(&str, Option<(String, String)>); 4] = [
+            ("claude", None),
+            ("codex", None),
+            ("copilot", None),
+            ("cursor", None),
+        ];
+        let mut unreadable = Vec::new();
 
         for meta in &skills {
-            if meta.name == name || skill_dir_name(&meta.name) == wanted {
-                let content = fs::read_to_string(&meta.path).ok();
-                if let Some(c) = content {
-                    let path_str = meta.path.display().to_string();
-                    match meta.source {
-                        SkillSource::Claude | SkillSource::Marketplace | SkillSource::Cache
-                            if claude_skill.is_none() =>
-                        {
-                            claude_skill = Some((path_str, c));
-                        }
-                        // `~/.agents/skills` is where Codex loads user skills.
-                        SkillSource::Codex | SkillSource::Agent | SkillSource::Mirror
-                            if codex_skill.is_none() =>
-                        {
-                            codex_skill = Some((path_str, c));
-                        }
-                        SkillSource::Copilot if copilot_skill.is_none() => {
-                            copilot_skill = Some((path_str, c));
-                        }
-                        _ => {}
+            if meta.name != name && skill_dir_name(&meta.name) != wanted {
+                continue;
+            }
+            let slot = match meta.source {
+                SkillSource::Claude | SkillSource::Marketplace | SkillSource::Cache => 0,
+                // `~/.agents/skills` is where Codex loads user skills.
+                SkillSource::Codex | SkillSource::Agent | SkillSource::Mirror => 1,
+                SkillSource::Copilot => 2,
+                SkillSource::Cursor => 3,
+                _ => continue,
+            };
+            let path = meta.path.display().to_string();
+            match fs::read_to_string(&meta.path) {
+                Ok(content) => {
+                    if copies[slot].1.is_none() {
+                        copies[slot].1 = Some((path, content));
                     }
                 }
+                Err(e) => unreadable.push(json!({
+                    "source": copies[slot].0,
+                    "path": path,
+                    "error": e.to_string()
+                })),
             }
         }
 
+        let found: Vec<(&str, &str, &str)> = copies
+            .iter()
+            .filter_map(|(label, copy)| {
+                copy.as_ref()
+                    .map(|(path, content)| (*label, path.as_str(), content.as_str()))
+            })
+            .collect();
+        let unreadable_lines: String = unreadable
+            .iter()
+            .map(|u| {
+                format!(
+                    "\n  Could not read {}: {}",
+                    u["path"].as_str().unwrap_or_default(),
+                    u["error"].as_str().unwrap_or_default()
+                )
+            })
+            .collect();
+
         // Check if skill exists anywhere
-        if claude_skill.is_none() && codex_skill.is_none() && copilot_skill.is_none() {
+        if found.is_empty() {
+            let (error, text) = if unreadable.is_empty() {
+                (
+                    "skill_not_found",
+                    format!("Skill '{name}' not found in any location"),
+                )
+            } else {
+                (
+                    "skill_unreadable",
+                    format!("Skill '{name}' could not be read:{unreadable_lines}"),
+                )
+            };
             return Ok(tool_err(
-                vec![ContentBlock::text(format!(
-                    "Skill '{}' not found in any location",
-                    name
-                ))],
+                vec![ContentBlock::text(text)],
                 Some(json!({
-                    "error": "skill_not_found",
-                    "name": name
+                    "error": error,
+                    "name": name,
+                    "unreadable": unreadable
                 })),
             ));
         }
 
         // Generate diffs
+        let locations: Vec<Value> = found
+            .iter()
+            .map(|(source, path, _)| json!({"source": source, "path": path}))
+            .collect();
         let mut diffs = Vec::new();
-        let mut locations = Vec::new();
-
-        if let Some((path, _)) = &claude_skill {
-            locations.push(json!({"source": "claude", "path": path}));
-        }
-        if let Some((path, _)) = &codex_skill {
-            locations.push(json!({"source": "codex", "path": path}));
-        }
-        if let Some((path, _)) = &copilot_skill {
-            locations.push(json!({"source": "copilot", "path": path}));
-        }
-
-        // Count tokens (simple word count approximation)
-        fn estimate_tokens(content: &str) -> usize {
-            content.split_whitespace().count()
-        }
-
-        let mut token_counts = json!({});
-
-        // Compare Claude vs Codex
-        if let (Some((_, claude_content)), Some((_, codex_content))) = (&claude_skill, &codex_skill)
-        {
-            let diff = unified_diff(
-                claude_content,
-                codex_content,
-                "claude",
-                "codex",
-                context_lines,
-            );
-            if !diff.is_empty() {
-                diffs.push(json!({
-                    "comparison": "claude_vs_codex",
-                    "diff": diff,
-                    "identical": false
-                }));
-            } else {
-                diffs.push(json!({
-                    "comparison": "claude_vs_codex",
-                    "identical": true
-                }));
+        for (i, (label_a, _, a)) in found.iter().enumerate() {
+            for (label_b, _, b) in &found[i + 1..] {
+                let comparison = format!("{label_a}_vs_{label_b}");
+                let diff = unified_diff(a, b, label_a, label_b, context_lines);
+                diffs.push(if diff.is_empty() {
+                    json!({"comparison": comparison, "identical": true})
+                } else {
+                    json!({"comparison": comparison, "diff": diff, "identical": false})
+                });
             }
         }
 
-        // Compare Claude vs Copilot
-        if let (Some((_, claude_content)), Some((_, copilot_content))) =
-            (&claude_skill, &copilot_skill)
-        {
-            let diff = unified_diff(
-                claude_content,
-                copilot_content,
-                "claude",
-                "copilot",
-                context_lines,
-            );
-            if !diff.is_empty() {
-                diffs.push(json!({
-                    "comparison": "claude_vs_copilot",
-                    "diff": diff,
-                    "identical": false
-                }));
-            } else {
-                diffs.push(json!({
-                    "comparison": "claude_vs_copilot",
-                    "identical": true
-                }));
-            }
-        }
-
-        // Compare Codex vs Copilot
-        if let (Some((_, codex_content)), Some((_, copilot_content))) =
-            (&codex_skill, &copilot_skill)
-        {
-            let diff = unified_diff(
-                codex_content,
-                copilot_content,
-                "codex",
-                "copilot",
-                context_lines,
-            );
-            if !diff.is_empty() {
-                diffs.push(json!({
-                    "comparison": "codex_vs_copilot",
-                    "diff": diff,
-                    "identical": false
-                }));
-            } else {
-                diffs.push(json!({
-                    "comparison": "codex_vs_copilot",
-                    "identical": true
-                }));
-            }
-        }
-
-        // Calculate token counts
-        if let Some((_, content)) = &claude_skill {
-            token_counts["claude"] = json!(estimate_tokens(content));
-        }
-        if let Some((_, content)) = &codex_skill {
-            token_counts["codex"] = json!(estimate_tokens(content));
-        }
-        if let Some((_, content)) = &copilot_skill {
-            token_counts["copilot"] = json!(estimate_tokens(content));
-        }
+        // The analyzer's estimate, so it agrees with `analyze` and the CLI.
+        let token_counts: JsonMap<String, Value> = found
+            .iter()
+            .map(|(source, _, content)| {
+                (
+                    (*source).to_string(),
+                    json!(skrills_analyze::estimate_tokens(content.len())),
+                )
+            })
+            .collect();
 
         // Generate summary text
         let identical_count = diffs
@@ -547,16 +509,14 @@ impl SkillService {
             summary.push_str("  All versions are identical\n");
         }
 
+        summary.push_str(&unreadable_lines);
+
         // Add token summary
         summary.push_str("\nToken counts:\n");
-        if let Some(c) = token_counts.get("claude").and_then(|v| v.as_u64()) {
-            summary.push_str(&format!("  Claude: ~{} tokens\n", c));
-        }
-        if let Some(c) = token_counts.get("codex").and_then(|v| v.as_u64()) {
-            summary.push_str(&format!("  Codex: ~{} tokens\n", c));
-        }
-        if let Some(c) = token_counts.get("copilot").and_then(|v| v.as_u64()) {
-            summary.push_str(&format!("  Copilot: ~{} tokens\n", c));
+        for (source, count) in &token_counts {
+            let mut label = source.clone();
+            label[..1].make_ascii_uppercase();
+            summary.push_str(&format!("  {label}: ~{count} tokens\n"));
         }
 
         // Add diff output
@@ -575,7 +535,8 @@ impl SkillService {
                 "locations": locations,
                 "comparisons": diffs,
                 "token_counts": token_counts,
-                "context_lines": context_lines
+                "context_lines": context_lines,
+                "unreadable": unreadable
             })),
         ))
     }
@@ -603,19 +564,11 @@ impl SkillService {
                 .unwrap_or("claude"),
             args.get("to").and_then(|v| v.as_str()),
         )?;
-        let dry_run = args
-            .get("dry_run")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        let include_marketplace = args
-            .get("include_marketplace")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
+        let dry_run = crate::handler::bool_arg(Some(&args), "dry_run")?;
+        let include_marketplace = crate::handler::bool_arg(Some(&args), "include_marketplace")?;
 
-        let skip_existing_commands = args
-            .get("skip_existing_commands")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
+        let skip_existing_commands =
+            crate::handler::bool_arg(Some(&args), "skip_existing_commands")?;
 
         // One rule for every caller, so `sync-all`, `sync-to-cursor` and the CLI
         // cannot drift apart again.
@@ -880,10 +833,7 @@ impl SkillService {
         };
 
         let to = args.get("to").and_then(|v| v.as_str()).unwrap_or("claude");
-        let dry_run = args
-            .get("dry_run")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
+        let dry_run = crate::handler::bool_arg(Some(&args), "dry_run")?;
 
         let params = SyncParams {
             from: Some("copilot".to_string()),
@@ -941,10 +891,7 @@ impl SkillService {
             .get("from")
             .and_then(|v| v.as_str())
             .unwrap_or("claude");
-        let dry_run = args
-            .get("dry_run")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
+        let dry_run = crate::handler::bool_arg(Some(&args), "dry_run")?;
 
         let params = SyncParams {
             from: Some(from.to_string()),
@@ -994,10 +941,7 @@ impl SkillService {
         use skrills_sync::{create_adapter, CursorAdapter, Platform, SyncOrchestrator, SyncParams};
 
         let to = args.get("to").and_then(|v| v.as_str()).unwrap_or("claude");
-        let dry_run = args
-            .get("dry_run")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
+        let dry_run = crate::handler::bool_arg(Some(&args), "dry_run")?;
 
         let params = SyncParams {
             from: Some("cursor".to_string()),
@@ -1049,10 +993,7 @@ impl SkillService {
             .get("from")
             .and_then(|v| v.as_str())
             .unwrap_or("claude");
-        let dry_run = args
-            .get("dry_run")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
+        let dry_run = crate::handler::bool_arg(Some(&args), "dry_run")?;
 
         let from = check_sync_peer(
             "from",
@@ -1116,24 +1057,19 @@ impl SkillService {
                 .unwrap_or("claude"),
             args.get("to").and_then(|v| v.as_str()),
         )?;
-        let dry_run = args
-            .get("dry_run")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        let include_marketplace = args
-            .get("include_marketplace")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
+        let dry_run = crate::handler::bool_arg(Some(&args), "dry_run")?;
+        let include_marketplace = crate::handler::bool_arg(Some(&args), "include_marketplace")?;
 
+        // Cursor gets plugin skills from the plugin mirror, as in sync-all.
+        let delivery = skrills_sync::skill_delivery(from, to);
         let params = SyncParams {
             from: Some(from.to_string()),
             dry_run,
-            sync_commands: false,
-            sync_mcp_servers: false,
-            sync_preferences: false,
-            sync_skills: true,
+            sync_skills: delivery.sync_skills,
+            full_plugin_mirror: delivery.full_plugin_mirror,
+            sync_plugin_assets: delivery.full_plugin_mirror,
             include_marketplace,
-            ..Default::default()
+            ..SyncParams::none()
         };
 
         let report = sync_between(from, to, &params)?;
@@ -1188,6 +1124,23 @@ fn autofix_may_write(source: &skrills_discovery::SkillSource) -> bool {
         source,
         SkillSource::Marketplace | SkillSource::Cache | SkillSource::Mirror
     )
+}
+
+/// The roots `skill-diff` searches: the cache's, and as the CLI does the
+/// Cursor rules of the project in `cwd`.
+pub(crate) fn diff_roots(
+    roots: Vec<skrills_discovery::SkillRoot>,
+    cwd: &std::path::Path,
+) -> Vec<skrills_discovery::SkillRoot> {
+    let mut roots = roots;
+    let cursor_rules = cwd.join(".cursor/rules");
+    if cursor_rules.exists() {
+        roots.push(skrills_discovery::SkillRoot {
+            root: cursor_rules,
+            source: skrills_discovery::SkillSource::Cursor,
+        });
+    }
+    roots
 }
 
 /// The skill's directory name: `review/SKILL.md` and `plugins/x/review` both

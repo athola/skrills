@@ -97,10 +97,9 @@ files.
 Snapshots work as for built-ins: files a sync overwrites or creates are
 recorded, and `skrills sync-rollback` restores or removes them. `--interactive`
 asks one question per category for custom targets. Rejecting a single item
-writes back the target's own copy, which an adapter allows only once a
-round-trip test shows that leaves the file as it was. The custom adapter has
-no such test, and it merges the instructions and MCP files rather than copying
-them.
+leaves it out of what is written, which an adapter allows only when its writer
+leaves absent items alone and a test shows it. The custom adapter has no such
+test, and it merges the instructions and MCP files rather than copying them.
 
 ## Validate with doctor
 

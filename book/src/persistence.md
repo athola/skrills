@@ -62,8 +62,9 @@ Usage analytics are stored when you run analytics-building commands with persist
 Enable automatic persistence with:
 - `--auto-persist` flag on `recommend-skills-smart`
 - `SKRILLS_AUTO_PERSIST=1` environment variable. With it set, `skrills serve`
-  also saves analytics when the server exits, over stdio or HTTP, including
-  when it exits with an error.
+  also saves analytics when the server exits, over stdio or HTTP: on SIGINT
+  (Ctrl-C) or SIGTERM, when the client closes stdin, and when it exits with an
+  error. A second signal during the save exits at once without it.
 
 Manual persistence:
 ```bash
@@ -95,7 +96,8 @@ Skrills keeps these things temporary:
 
 - **Validation results**: Run `skrills validate` each time
 - **Analysis results**: Run `skrills analyze` each time
-- **User prompts**: Never written to disk
+
+Prompt text is saved in two places: subagent runs keep their prompt and output in `~/.codex/subagents/runs.json`, and the [analytics cache](#analytics-cache) keeps Claude and Codex command history and keywords from prompts. Both files are readable only by their owner on Unix.
 
 ## Checking What's Stored
 
@@ -147,6 +149,7 @@ rm ~/.codex/skills-manifest.json
 rm ~/.codex/subagents.toml
 rm ~/.claude/subagents.toml
 rm ~/.skrills/analytics_cache.json
+rm ~/.codex/subagents/runs.json
 ```
 
 After a full reset, run `skrills setup` to reconfigure.

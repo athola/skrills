@@ -71,7 +71,8 @@ fn looks_secret(name: &str) -> bool {
 ///
 /// Handles `--flag value`, `--flag=value`, `NAME=value`, header-style
 /// arguments such as `Authorization: Bearer ...`, and URLs (bare or as the
-/// value of `name=`), whose user info and query values are removed.
+/// value of `name=`), whose user info and query values are removed. A
+/// `user:password` after curl's `-u` or `--user` keeps only the user.
 fn redact_args(args: &[String]) -> Vec<String> {
     let mut out = Vec::with_capacity(args.len());
     let mut redact_next = false;
@@ -99,6 +100,11 @@ fn redact_args(args: &[String]) -> Vec<String> {
             continue;
         }
         if let Some((name, _)) = arg.split_once(':') {
+            let after_user_flag = matches!(out.last().map(String::as_str), Some("-u" | "--user"));
+            if after_user_flag || name.starts_with("-u") || name.starts_with("--user=") {
+                out.push(format!("{name}:{REDACTED}"));
+                continue;
+            }
             if !arg.contains("://") && looks_secret(name) {
                 out.push(format!("{name}: {REDACTED}"));
                 continue;
@@ -119,12 +125,29 @@ fn redact_args(args: &[String]) -> Vec<String> {
 /// Redacts a shell command line the way [`redact_args`] redacts argv. The
 /// line is split on whitespace with quotes dropped, so the result is for
 /// display, not for running.
+///
+/// A secret header (`X-Api-Key: value`) spans words and the split loses where
+/// it ends, so everything after its name is withheld.
 pub(crate) fn redact_command_line(command: &str) -> String {
     let words: Vec<String> = command
         .split_whitespace()
         .map(|w| w.trim_matches(|c| c == '\'' || c == '"').to_string())
         .collect();
-    redact_args(&words).join(" ")
+    let header = words.iter().enumerate().find_map(|(at, word)| {
+        let (head, value) = word.split_once(':')?;
+        // `--header='Name:` carries the flag in front of the header.
+        let header = head.rsplit('=').next().unwrap_or(head);
+        // Not a URL (`scheme://`).
+        (!value.starts_with("//") && looks_secret(header)).then_some((at, head))
+    });
+    match header {
+        Some((at, name)) => {
+            let mut out = redact_args(&words[..at]);
+            out.push(format!("{name}: {REDACTED}"));
+            out.join(" ")
+        }
+        None => redact_args(&words).join(" "),
+    }
 }
 
 /// Strip credentials from a URL: user info, and the value of every query

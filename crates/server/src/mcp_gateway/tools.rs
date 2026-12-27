@@ -48,12 +48,16 @@ pub fn mcp_gateway_tools() -> Vec<Tool> {
             "Get the full JSON schema for a specific MCP tool. Use this when you need \
                  to invoke a tool and want to see its complete parameter specification. \
                  Only loads the schema for the requested tool, preserving context.",
-            schema(json!({
-                "tool_name": {
-                    "type": "string",
-                    "description": "Name of the tool to describe"
-                }
-            })),
+            {
+                let mut map = schema(json!({
+                    "tool_name": {
+                        "type": "string",
+                        "description": "Name of the tool to describe"
+                    }
+                }));
+                Arc::make_mut(&mut map).insert("required".into(), json!(["tool_name"]));
+                map
+            },
         )
         .with_title("Get full schema for an MCP tool")
         .with_annotations(ToolAnnotations::default()),
@@ -282,6 +286,16 @@ mod tests {
         args.insert("tool_name".into(), json!("unknown_tool"));
         let result = describe_mcp_tool(Some(&args), finder).unwrap();
         assert_eq!(result.is_error, Some(true));
+    }
+
+    #[test]
+    fn describe_mcp_tool_schema_requires_the_tool_name() {
+        let tools = mcp_gateway_tools();
+        let describe = tools
+            .iter()
+            .find(|t| t.name == "describe-mcp-tool")
+            .unwrap();
+        assert_eq!(describe.input_schema["required"], json!(["tool_name"]));
     }
 
     #[test]

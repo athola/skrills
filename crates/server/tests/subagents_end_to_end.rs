@@ -3,16 +3,10 @@
 //! These tests verify the complete integration between the skrills server,
 //! subagent backends, and MCP protocol for subagent execution.
 //!
-//! Every test here is `#[ignore]`d and CI therefore only compile-checks this
-//! file. `TokioChildProcess` races the child's stdout close against the MCP
-//! initialize response on macOS, so the client sees EOF instead of a handshake
-//! and the test hangs until its timeout. Un-ignoring them needs that race
-//! fixed, not a longer timeout. Run them deliberately on a host where the race
-//! does not appear with:
-//!
-//! ```text
-//! cargo test -p skrills-server --test subagents_end_to_end -- --ignored
-//! ```
+//! The tests are ignored on macOS only. `TokioChildProcess` races the child's
+//! stdout close against the MCP initialize response there, so the client sees
+//! EOF instead of a handshake and the test hangs until its timeout.
+//! Un-ignoring them on macOS needs that race fixed, not a longer timeout.
 
 use rmcp::transport::TokioChildProcess;
 use rmcp::{model::CallToolRequestParams, service::serve_client};
@@ -43,11 +37,20 @@ fn target_dir() -> PathBuf {
 }
 
 async fn ensure_skrills_binary() -> anyhow::Result<PathBuf> {
-    let binary_path = target_dir().join("debug").join(if cfg!(windows) {
-        "skrills.exe"
-    } else {
-        "skrills"
-    });
+    let name = format!("skrills{}", std::env::consts::EXE_SUFFIX);
+    // Beside this test first: `cargo llvm-cov` builds into its own target
+    // directory, and `target/debug` may be missing or older.
+    let test_exe = std::env::current_exe()?;
+    if let Some(found) = test_exe
+        .ancestors()
+        .skip(1)
+        .map(|dir| dir.join(&name))
+        .find(|path| path.is_file())
+    {
+        return Ok(found);
+    }
+
+    let binary_path = target_dir().join("debug").join(name);
     if binary_path.exists() {
         return Ok(binary_path);
     }
@@ -114,7 +117,10 @@ async fn wait_for_run_succeeded(
     }
 }
 
-#[ignore = "TokioChildProcess pipe race on macOS: child stdout closes before the MCP initialize response"]
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "TokioChildProcess pipe race: child stdout closes before the MCP initialize response"
+)]
 #[tokio::test]
 async fn given_skrills_server_with_subagents_when_executing_run_subagent_then_completes_successfully(
 ) -> anyhow::Result<()> {
@@ -238,7 +244,10 @@ async fn given_skrills_server_with_subagents_when_executing_run_subagent_then_co
     Ok(())
 }
 
-#[ignore = "TokioChildProcess pipe race on macOS: child stdout closes before the MCP initialize response"]
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "TokioChildProcess pipe race: child stdout closes before the MCP initialize response"
+)]
 #[tokio::test]
 async fn given_server_with_multiple_backends_when_switching_default_then_routes_correctly(
 ) -> anyhow::Result<()> {
@@ -321,12 +330,16 @@ async fn given_server_with_multiple_backends_when_switching_default_then_routes_
     Ok(())
 }
 
-#[ignore = "TokioChildProcess pipe race on macOS: child stdout closes before the MCP initialize response"]
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "TokioChildProcess pipe race: child stdout closes before the MCP initialize response"
+)]
 #[tokio::test]
 async fn given_server_when_streaming_enabled_then_emits_events() -> anyhow::Result<()> {
     // GIVEN a running skrills server
-    // WHEN executing a subagent with streaming enabled
-    // THEN it should emit streaming events during execution
+    // WHEN executing an API-mode subagent with streaming requested
+    // THEN get-run-events returns the run's start and its whole reply: the
+    // HTTP backends do not stream, so there are no "stream" events
     let _guard = TEST_LOCK.lock().await;
 
     let tmp = tempfile::tempdir()?;
@@ -398,12 +411,9 @@ async fn given_server_when_streaming_enabled_then_emits_events() -> anyhow::Resu
         .cloned()
         .unwrap_or_default();
 
-    assert!(
-        events
-            .iter()
-            .any(|e| e.get("kind").and_then(|v| v.as_str()) == Some("stream")),
-        "expected at least one stream event"
-    );
+    let kinds: Vec<_> = events.iter().map(|e| e["kind"].as_str()).collect();
+    assert_eq!(kinds, [Some("start"), Some("completion")], "{events:?}");
+    assert_eq!(events[1]["data"]["text"], "streaming reply");
 
     client.cancel().await?;
     Ok(())

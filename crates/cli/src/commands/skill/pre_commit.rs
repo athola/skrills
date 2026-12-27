@@ -67,7 +67,16 @@ fn staged_skill_files(dir: &Path) -> Result<Vec<(PathBuf, Result<String, String>
 
     let names = git_stdout(
         &top,
-        &["diff", "--cached", "--name-only", "-z", "--diff-filter=ACM"],
+        // Without rename detection a moved skill is listed as added; as a
+        // rename it matched no filter letter and was never read.
+        &[
+            "diff",
+            "--cached",
+            "--name-only",
+            "-z",
+            "--no-renames",
+            "--diff-filter=ACM",
+        ],
     )?;
 
     let mut files = Vec::new();
@@ -246,5 +255,32 @@ mod tests {
             Some(dir.path().parent().unwrap().to_str().unwrap()),
         );
         assert!(staged_skill_files(dir.path()).is_err());
+    }
+
+    /// A renamed and edited skill is status `R`, which `--diff-filter=ACM`
+    /// left out, so the hook passed a file it never read.
+    #[test]
+    fn a_renamed_skill_is_still_validated() {
+        if !git_available() {
+            return;
+        }
+        let repo = tempfile::tempdir().unwrap();
+        git(repo.path(), &["init", "-q"]);
+        let body = "line\n".repeat(40);
+        std::fs::create_dir_all(repo.path().join("a")).unwrap();
+        std::fs::write(repo.path().join("a/SKILL.md"), format!("{VALID}{body}")).unwrap();
+        git(repo.path(), &["add", "."]);
+        git(
+            repo.path(),
+            &["-c", "core.hooksPath=/dev/null", "commit", "-qm", "add"],
+        );
+        git(repo.path(), &["mv", "a", "b"]);
+        std::fs::write(repo.path().join("b/SKILL.md"), body).unwrap();
+        git(repo.path(), &["add", "."]);
+
+        let files = staged_skill_files(repo.path()).unwrap();
+
+        assert_eq!(files.len(), 1, "{files:?}");
+        assert!(files[0].0.ends_with("b/SKILL.md"), "{files:?}");
     }
 }

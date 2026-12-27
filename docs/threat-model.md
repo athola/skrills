@@ -93,14 +93,14 @@ flowchart TD
 - **Threat**: Accessing files or directories outside authorized skill directories.
 - **Scenarios**: A malicious skill defines a path like `../../etc/passwd`, uses symlinks, or an MCP client requests a resource with traversal sequences.
 - **Impact**: Medium. Information disclosure, unauthorized access to configuration, credential theft.
-- **Mitigations**: Canonicalize paths in `resolve_skill()`, strict validation, prevent arbitrary file access, restrict skill roots to trusted locations.
+- **Mitigations**: MCP clients name skills by URI, looked up in the list of discovered skills, so they cannot pass a file path. The MCP `create-skill` tool refuses `..` in names and target directories outside the writable skill roots. Restrict skill roots to trusted locations.
 - **Residual Risk**: Low.
 
 ### 3. Denial of Service (DoS)
 - **Threat**: Resource exhaustion via malicious or excessive requests.
 - **Scenarios**: Uploading large skill files, cache poisoning (memory exhaustion), or intensive embedding generation (CPU exhaustion).
 - **Impact**: Medium. Service unavailability, performance degradation, resource consumption.
-- **Mitigations**: Enforce file size limits, cache TTL, request timeouts, and concurrent request limits.
+- **Mitigations**: MCP request bodies over HTTP are limited to 4 MiB and live HTTP sessions to 64. Discovery reads only the start of skill files over 1 MiB. There is no request rate limit.
 - **Residual Risk**: Medium.
 
 ### 4. Information Disclosure
@@ -128,7 +128,7 @@ flowchart TD
 - **Threat**: Unauthorized modification of system settings.
 - **Scenarios**: Direct file modification, malicious environment variables, runtime overrides.
 - **Impact**: High. Privilege escalation, security bypass, misconfiguration.
-- **Mitigations**: Restrictive permissions, validation, secure defaults, configuration signing, immutable mode.
+- **Mitigations**: Restrictive file permissions and validation at startup. Configuration is not signed.
 - **Residual Risk**: Medium.
 
 ---
@@ -139,22 +139,21 @@ flowchart TD
 
 #### Authentication & Authorization
 - **Process Isolation (Local Stdio Mode)**: Local deployments rely on process isolation and filesystem permissions. The MCP server runs as the user's process.
-- **Future: Network Authentication**: mTLS and API key authentication are planned for network exposures.
+- **Bearer Token (HTTP Mode)**: Off by default. With `SKRILLS_AUTH_TOKEN`, `[serve] auth_token` or `--auth-token` set, the MCP endpoint and REST API need the token. It is one shared secret, with no scopes, expiry or lockout. mTLS is not supported. See [Security](security.md#authentication--authorization).
+- **Host Allow-List (HTTP Mode)**: Requests naming a host other than loopback or one from `--allowed-hosts` are refused, which stops DNS rebinding.
 
 #### Network Security
-- **TLS 1.3 Enforcement**: Strict enforcement of TLS 1.3.
-- **Strong Cipher Suites**: Uses AES-256-GCM and ChaCha20-Poly1305.
-- **Certificate Validation**: Validates chain-of-trust and expiration.
+- **Optional TLS**: `--tls-cert` with `--tls-key`, or `--tls-auto`, serves HTTPS with rustls defaults (TLS 1.3 and 1.2, AES-GCM and ChaCha20-Poly1305). Without them HTTP is unencrypted.
+- **Certificate Validation**: Outbound HTTPS requests verify the peer's certificate. Client certificates are not checked.
 - **Configurable Bind Addresses**: Flexible configuration for security and deployment.
 
 #### Input Validation
-- **Path Canonicalization**: Prevents traversal vulnerabilities.
-- **File Size Limits**: Prevents resource exhaustion.
-- **JSON Schema Validation**: Validates MCP messages.
-- **Skill Metadata Validation**: Verifies metadata integrity.
+- **Skill Lookup by URI**: Clients cannot name a file path to read.
+- **Size Limits**: 4 MiB per MCP request body over HTTP; bounded reads during discovery.
+- **Argument Checks**: Each tool checks the arguments it reads. Calls are not validated against the published JSON schema.
 
 #### Data Protection
-- **No Persistent User Prompt Storage**: Prompts are ephemeral.
+- **Owner-Only Records**: Subagent prompts and outputs are saved in `~/.codex/subagents/runs.json`; command history text and prompt keywords are saved in `~/.skrills/analytics_cache.json` when analytics are persisted. Both files are readable only by their owner on Unix.
 - **Ephemeral Cache with TTL**: Manages transient data efficiently.
 - **Secure File Permissions**: Recommendations provided for data at rest.
 
@@ -176,7 +175,7 @@ flowchart TD
 **See**: Rate Limiting Configuration (TODO: create docs/rate-limiting.md)
 
 #### Audit Logging
-- Authentication failure logging.
+- Authentication failures at a level that is on by default (they are logged at `debug` today).
 - Authorization decision recording.
 - Configuration change tracking.
 - Skill access auditing.
@@ -228,7 +227,7 @@ flowchart TD
 ## Compliance Considerations
 
 ### GDPR (User Prompts as Personal Data)
-Skrills does not store user prompts persistently, processing them ephemerally. Cache TTL limits data retention.
+Subagent runs keep their prompts and outputs in `~/.codex/subagents/runs.json`, and persisted analytics keep command history text in `~/.skrills/analytics_cache.json`. Delete those files to remove the data.
 
 ### Security Frameworks
 - **OWASP Top 10**: Mitigations address Injection, Broken Authentication, and Sensitive Data Exposure.

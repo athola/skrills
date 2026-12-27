@@ -191,6 +191,23 @@ pub fn interactive_setup(
     mirror_source: Option<PathBuf>,
     include_marketplace: bool,
 ) -> Result<SetupConfig> {
+    // Uninstall removes what is configured, so it has nothing to ask here:
+    // `run_setup` detects the clients and confirms each one.
+    if uninstall {
+        let clients = client_arg.as_deref().map(parse_clients).transpose()?;
+        return Ok(SetupConfig {
+            clients: clients.unwrap_or_default(),
+            bin_dir: bin_dir_arg.unwrap_or_default(),
+            reinstall,
+            uninstall,
+            add,
+            yes,
+            universal,
+            mirror_source,
+            include_marketplace,
+        });
+    }
+
     let clients = if let Some(ref client_str) = client_arg {
         parse_clients(client_str)?
     } else if !yes {
@@ -339,6 +356,8 @@ pub fn run_setup(config: SetupConfig) -> Result<()> {
         std::env::current_exe().context("Failed to determine current executable path")?;
 
     for client in &config.clients {
+        // Whether an existing registration is pointed at the new binary.
+        let mut replace = config.reinstall;
         if !config.reinstall && !config.add && is_setup(*client)? {
             if !config.yes {
                 let proceed = Confirm::new(&format!(
@@ -352,6 +371,7 @@ pub fn run_setup(config: SetupConfig) -> Result<()> {
                     println!("Skipping {} setup", client.as_str());
                     continue;
                 }
+                replace = true;
             } else {
                 println!(
                     "{} is already set up, skipping (use --reinstall to override)",
@@ -364,10 +384,10 @@ pub fn run_setup(config: SetupConfig) -> Result<()> {
         println!("\nSetting up skrills for {}...", client.as_str());
 
         match client {
-            Client::Claude => setup_claude(&config.bin_dir, &current_exe)?,
-            Client::Codex => setup_codex(&config.bin_dir, &current_exe)?,
-            Client::Copilot => setup_copilot(&config.bin_dir, &current_exe)?,
-            Client::Cursor => setup_cursor(&config.bin_dir, &current_exe)?,
+            Client::Claude => setup_claude(&config.bin_dir, &current_exe, replace)?,
+            Client::Codex => setup_codex(&config.bin_dir, &current_exe, replace)?,
+            Client::Copilot => setup_copilot(&config.bin_dir, &current_exe, replace)?,
+            Client::Cursor => setup_cursor(&config.bin_dir, &current_exe, replace)?,
         }
 
         println!("{} setup complete!", client.as_str());
@@ -418,6 +438,30 @@ fn same_file(a: &Path, b: &Path) -> bool {
         )
 }
 
+/// Copies `source` over `dest` through a temp file and a rename. Writing into
+/// `dest` fails with "Text file busy" while it runs, as it does whenever an
+/// MCP client has the server open.
+fn replace_binary(source: &Path, dest: &Path) -> std::io::Result<()> {
+    // A symlinked destination keeps its link.
+    let dest = dest.canonicalize().unwrap_or_else(|_| dest.to_path_buf());
+    let name = dest.file_name().unwrap_or_default().to_string_lossy();
+    let tmp = dest.with_file_name(format!(".{name}.skrills-tmp-{}", std::process::id()));
+    let replaced = (|| {
+        fs::copy(source, &tmp)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755))?;
+        }
+        fs::rename(&tmp, &dest)
+    })();
+    if replaced.is_err() {
+        // The copy or rename error is the one worth reporting.
+        let _ = fs::remove_file(&tmp);
+    }
+    replaced
+}
+
 /// Copies the running binary into `bin_dir` (and `~/.cargo/bin`) and returns
 /// the installed path.
 fn install_binary(bin_dir: &Path, current_exe: &Path) -> Result<PathBuf> {
@@ -426,16 +470,8 @@ fn install_binary(bin_dir: &Path, current_exe: &Path) -> Result<PathBuf> {
 
     let target_bin = installed_binary_path(bin_dir);
     if !same_file(&target_bin, current_exe) {
-        fs::copy(current_exe, &target_bin)
+        replace_binary(current_exe, &target_bin)
             .context(format!("Failed to copy binary to {}", target_bin.display()))?;
-
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mut perms = fs::metadata(&target_bin)?.permissions();
-            perms.set_mode(0o755);
-            fs::set_permissions(&target_bin, perms)?;
-        }
 
         println!("  Installed binary to {}", target_bin.display());
     }
@@ -445,18 +481,33 @@ fn install_binary(bin_dir: &Path, current_exe: &Path) -> Result<PathBuf> {
 }
 
 /// Sets up Claude Code integration.
-fn setup_claude(bin_dir: &Path, current_exe: &Path) -> Result<()> {
+fn setup_claude(bin_dir: &Path, current_exe: &Path, replace: bool) -> Result<()> {
     let home = dirs::home_dir().ok_or_else(|| anyhow!("Cannot determine home directory"))?;
     let target_bin = install_binary(bin_dir, current_exe)?;
-    register_claude_mcp(&home.join(".claude"), &target_bin)
+    register_claude_mcp(&home.join(".claude"), &target_bin, replace)
 }
 
 /// Registers `skrills` MCP server with Claude Code.
-fn register_claude_mcp(base_dir: &Path, bin_path: &Path) -> Result<()> {
-    register_claude_mcp_with(base_dir, bin_path, &run_claude_cli)
+fn register_claude_mcp(base_dir: &Path, bin_path: &Path, replace: bool) -> Result<()> {
+    register_claude_mcp_with(base_dir, bin_path, replace, &run_claude_cli)
 }
 
-fn register_claude_mcp_with(base_dir: &Path, bin_path: &Path, claude: ClaudeCli) -> Result<()> {
+fn register_claude_mcp_with(
+    base_dir: &Path,
+    bin_path: &Path,
+    replace: bool,
+    claude: ClaudeCli,
+) -> Result<()> {
+    // `claude mcp add` refuses a name it already has, so an existing user
+    // registration is kept or replaced here.
+    if let Some(entry) = base_dir.parent().and_then(claude_json_skrills_entry) {
+        let command = bin_path.display().to_string();
+        if !replace || entry["command"] == command.as_str() {
+            println!("  MCP server already registered in ~/.claude.json");
+            return Ok(());
+        }
+        return replace_claude_entry(entry, &command, claude);
+    }
     // User scope, so the registration lands in ~/.claude.json where
     // `is_setup` looks for it. The CLI default (local scope) registers the
     // server for the current directory only.
@@ -502,6 +553,37 @@ fn register_claude_mcp_with(base_dir: &Path, bin_path: &Path, claude: ClaudeCli)
     Ok(())
 }
 
+/// Re-registers the user-scope server with a new `command`, keeping the rest
+/// of `entry` (`env`, `args`).
+fn replace_claude_entry(entry: serde_json::Value, command: &str, claude: ClaudeCli) -> Result<()> {
+    let run = |args: &[&str]| -> Result<()> {
+        let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
+        let outcome = claude(&args).context("could not run the 'claude' command")?;
+        if !outcome.success {
+            return Err(anyhow!("'claude' failed: {}", outcome.stderr));
+        }
+        Ok(())
+    };
+    let add = |entry: &serde_json::Value| {
+        let json = entry.to_string();
+        run(&["mcp", "add-json", "--scope", "user", "skrills", &json])
+    };
+
+    let mut updated = entry.clone();
+    updated["command"] = command.into();
+    run(&["mcp", "remove", "--scope", "user", "skrills"])
+        .context("could not replace the MCP registration; it was left unchanged")?;
+    if let Err(e) = add(&updated) {
+        let restored = match add(&entry) {
+            Ok(()) => "the previous registration was restored",
+            Err(_) => "the previous registration was removed; run setup again",
+        };
+        return Err(e.context(format!("could not register the new binary; {restored}")));
+    }
+    println!("  Updated the MCP server registration with 'claude mcp add-json --scope user'");
+    Ok(())
+}
+
 /// Reads a client's MCP JSON config as an object.
 ///
 /// A missing file is an empty object. A file that does not parse, or whose
@@ -529,8 +611,42 @@ pub(crate) fn read_mcp_json(path: &Path) -> Result<serde_json::Map<String, serde
 }
 
 fn write_mcp_json(path: &Path, config: &serde_json::Map<String, serde_json::Value>) -> Result<()> {
-    fs::write(path, serde_json::to_string_pretty(config)?)
-        .with_context(|| format!("Failed to write {}", path.display()))
+    write_user_file(path, &serde_json::to_string_pretty(config)?)
+}
+
+/// Replaces a user's config file through a synced temp file and a rename, so
+/// a crash part way leaves the old file whole. A symlink (a dotfiles
+/// checkout) is followed, and an existing file keeps its permissions.
+fn write_user_file(path: &Path, content: &str) -> Result<()> {
+    use std::io::Write;
+
+    let mut dest = path.to_path_buf();
+    // By hand rather than `canonicalize`, which fails on a dangling link.
+    for _ in 0..40 {
+        let Ok(target) = fs::read_link(&dest) else {
+            break;
+        };
+        dest = dest.parent().unwrap_or(Path::new("")).join(target);
+    }
+    let name = dest.file_name().unwrap_or_default().to_string_lossy();
+    let tmp = dest.with_file_name(format!(".{name}.skrills-tmp-{}", std::process::id()));
+    let written = (|| {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
+        if let Ok(meta) = fs::metadata(&dest) {
+            file.set_permissions(meta.permissions())?;
+        }
+        file.write_all(content.as_bytes())?;
+        file.sync_all()?;
+        fs::rename(&tmp, &dest)
+    })();
+    if written.is_err() {
+        // The write error is the one worth reporting.
+        let _ = fs::remove_file(&tmp);
+    }
+    written.with_context(|| format!("Failed to write {}", path.display()))
 }
 
 /// Inserts (or replaces) the `skrills` entry under `mcpServers`.
@@ -555,22 +671,24 @@ pub(crate) fn add_mcp_server_entry(
     Ok(())
 }
 
-/// Whether `mcpServers.skrills` exists in a parsed MCP config.
-fn has_skrills_entry(config: &serde_json::Map<String, serde_json::Value>) -> bool {
-    config
-        .get("mcpServers")
-        .and_then(|servers| servers.get("skrills"))
-        .is_some()
-}
-
 /// Registers in a JSON MCP config unless already registered.
-fn register_json_mcp(mcp_path: &Path, skrills_bin: &Path) -> Result<()> {
+fn register_json_mcp(mcp_path: &Path, skrills_bin: &Path, replace: bool) -> Result<()> {
     let mut mcp_config = read_mcp_json(mcp_path)?;
-    if has_skrills_entry(&mcp_config) {
-        println!("  MCP server already registered in {}", mcp_path.display());
-        return Ok(());
+    let command = skrills_bin.display().to_string();
+    let existing = mcp_config
+        .get_mut("mcpServers")
+        .and_then(|servers| servers.get_mut("skrills"));
+    match existing {
+        Some(entry) if !replace || entry["command"] == command.as_str() => {
+            println!("  MCP server already registered in {}", mcp_path.display());
+            return Ok(());
+        }
+        // Only the command is stale; `env` and the like are the user's.
+        Some(serde_json::Value::Object(entry)) => {
+            entry.insert("command".to_string(), command.into());
+        }
+        _ => add_mcp_server_entry(&mut mcp_config, skrills_bin)?,
     }
-    add_mcp_server_entry(&mut mcp_config, skrills_bin)?;
     write_mcp_json(mcp_path, &mcp_config)?;
     println!("  Registered MCP server in {}", mcp_path.display());
     Ok(())
@@ -606,12 +724,12 @@ fn unregister_json_mcp(mcp_path: &Path) -> Result<()> {
 }
 
 /// Sets up Codex integration.
-fn setup_codex(bin_dir: &Path, current_exe: &Path) -> Result<()> {
+fn setup_codex(bin_dir: &Path, current_exe: &Path, replace: bool) -> Result<()> {
     let home = dirs::home_dir().ok_or_else(|| anyhow!("Cannot determine home directory"))?;
     let base_dir = home.join(".codex");
     fs::create_dir_all(&base_dir).context("Failed to create .codex directory")?;
     let target_bin = install_binary(bin_dir, current_exe)?;
-    register_codex_mcp(&base_dir, &target_bin)
+    register_codex_mcp(&base_dir, &target_bin, replace)
 }
 
 /// Header of the table setup writes into Codex's config.toml.
@@ -640,7 +758,7 @@ fn codex_mcp_entry(skrills_bin: &Path) -> String {
 }
 
 /// Registers `skrills` MCP server in Codex's config.toml.
-fn register_codex_mcp(base_dir: &Path, skrills_bin: &Path) -> Result<()> {
+fn register_codex_mcp(base_dir: &Path, skrills_bin: &Path, replace: bool) -> Result<()> {
     let config_path = base_dir.join("config.toml");
 
     // Read existing config or create new
@@ -652,7 +770,11 @@ fn register_codex_mcp(base_dir: &Path, skrills_bin: &Path) -> Result<()> {
 
     // Check if skrills MCP is already registered
     if content.contains(CODEX_MCP_HEADER) {
-        println!("  MCP server already registered in config.toml");
+        if replace {
+            set_codex_mcp_command(&config_path, &content, skrills_bin)?;
+        } else {
+            println!("  MCP server already registered in config.toml");
+        }
         // Still ensure Codex skills feature flag is enabled.
         ensure_codex_skills_feature_enabled(&config_path)?;
         return Ok(());
@@ -663,11 +785,55 @@ fn register_codex_mcp(base_dir: &Path, skrills_bin: &Path) -> Result<()> {
     }
     content.push_str(&codex_mcp_entry(skrills_bin));
 
-    fs::write(&config_path, content)?;
+    write_user_file(&config_path, &content)?;
     println!("  Registered MCP server in {}", config_path.display());
 
     ensure_codex_skills_feature_enabled(&config_path)?;
 
+    Ok(())
+}
+
+/// Points an existing `[mcp_servers.skrills]` table at `skrills_bin`, leaving
+/// its other lines as the user has them.
+fn set_codex_mcp_command(config_path: &Path, content: &str, skrills_bin: &Path) -> Result<()> {
+    let command = skrills_bin.display().to_string();
+    let line = format!("command = {}", toml::Value::String(command.clone()));
+    let mut lines: Vec<&str> = content.lines().collect();
+    let Some(header) = lines
+        .iter()
+        .position(|l| l.trim().starts_with(CODEX_MCP_HEADER))
+    else {
+        return Ok(());
+    };
+    let existing = lines[header + 1..]
+        .iter()
+        .take_while(|l| !is_toml_header(l))
+        .position(|l| {
+            l.split_once('=')
+                .is_some_and(|(k, _)| k.trim() == "command")
+        });
+    match existing {
+        Some(at) => lines[header + 1 + at] = &line,
+        None => lines.insert(header + 1, &line),
+    }
+    let updated = lines.join("\n") + "\n";
+    let registered = toml::from_str::<toml::Table>(&updated).is_ok_and(|table| {
+        table
+            .get("mcp_servers")
+            .and_then(|servers| servers.get("skrills")?.get("command")?.as_str())
+            == Some(command.as_str())
+    });
+    if !registered {
+        return Err(anyhow!(
+            "could not update the skrills command in {} without breaking it; edit it by hand",
+            config_path.display()
+        ));
+    }
+    write_user_file(config_path, &updated)?;
+    println!(
+        "  Updated the MCP server command in {}",
+        config_path.display()
+    );
     Ok(())
 }
 
@@ -686,6 +852,14 @@ fn remove_codex_mcp_table(content: &str) -> Option<String> {
     let mut end = start + 1;
     while end < lines.len() && (!is_toml_header(lines[end]) || in_skrills_table(lines[end])) {
         end += 1;
+    }
+    // Comments and blank lines just before the next table describe it.
+    while end > start + 1 {
+        let line = lines[end - 1].trim();
+        if !(line.is_empty() || line.starts_with('#')) {
+            break;
+        }
+        end -= 1;
     }
 
     let mut cut_from = start;
@@ -715,13 +889,13 @@ fn remove_codex_mcp_table(content: &str) -> Option<String> {
 }
 
 /// Sets up GitHub Copilot integration.
-fn setup_copilot(bin_dir: &Path, current_exe: &Path) -> Result<()> {
+fn setup_copilot(bin_dir: &Path, current_exe: &Path, replace: bool) -> Result<()> {
     let base_dir = Client::Copilot.base_dir()?;
     fs::create_dir_all(&base_dir).context("Failed to create copilot directory")?;
     let target_bin = install_binary(bin_dir, current_exe)?;
 
     // Register MCP server in mcp_servers.json
-    register_copilot_mcp(&base_dir, &target_bin)?;
+    register_copilot_mcp(&base_dir, &target_bin, replace)?;
 
     // Create skills directory if needed
     let skills_dir = base_dir.join("skills");
@@ -734,21 +908,21 @@ fn setup_copilot(bin_dir: &Path, current_exe: &Path) -> Result<()> {
 }
 
 /// Sets up Cursor IDE integration.
-fn setup_cursor(bin_dir: &Path, current_exe: &Path) -> Result<()> {
+fn setup_cursor(bin_dir: &Path, current_exe: &Path, replace: bool) -> Result<()> {
     let base_dir = Client::Cursor.base_dir()?;
     fs::create_dir_all(&base_dir).context("Failed to create .cursor directory")?;
     let target_bin = install_binary(bin_dir, current_exe)?;
-    register_cursor_mcp(&base_dir, &target_bin)
+    register_cursor_mcp(&base_dir, &target_bin, replace)
 }
 
 /// Registers `skrills` MCP server in Cursor's mcp.json.
-fn register_cursor_mcp(base_dir: &Path, skrills_bin: &Path) -> Result<()> {
-    register_json_mcp(&base_dir.join("mcp.json"), skrills_bin)
+fn register_cursor_mcp(base_dir: &Path, skrills_bin: &Path, replace: bool) -> Result<()> {
+    register_json_mcp(&base_dir.join("mcp.json"), skrills_bin, replace)
 }
 
 /// Registers `skrills` MCP server in Copilot's mcp_servers.json.
-fn register_copilot_mcp(base_dir: &Path, skrills_bin: &Path) -> Result<()> {
-    register_json_mcp(&base_dir.join("mcp_servers.json"), skrills_bin)
+fn register_copilot_mcp(base_dir: &Path, skrills_bin: &Path, replace: bool) -> Result<()> {
+    register_json_mcp(&base_dir.join("mcp_servers.json"), skrills_bin, replace)
 }
 
 /// Whether the `[features]` table already sets `skills = true`, in any of the
@@ -851,7 +1025,7 @@ pub fn ensure_codex_skills_feature_enabled(config_path: &Path) -> Result<()> {
         ));
     }
 
-    fs::write(config_path, updated)?;
+    write_user_file(config_path, &updated)?;
     // Logged rather than printed: this also runs under the MCP stdio
     // transport, where anything on stdout corrupts the JSON-RPC stream.
     tracing::debug!(
@@ -878,20 +1052,12 @@ fn copy_to_cargo_bin(source_bin: &Path) -> Result<()> {
     }
 
     // Try to copy, but don't fail if it doesn't work
-    match fs::copy(source_bin, &cargo_bin) {
-        Ok(_) => {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                if let Ok(mut perms) = fs::metadata(&cargo_bin).map(|m| m.permissions()) {
-                    perms.set_mode(0o755);
-                    let _ = fs::set_permissions(&cargo_bin, perms);
-                }
-            }
+    match replace_binary(source_bin, &cargo_bin) {
+        Ok(()) => {
             println!("  Also installed binary to {}", cargo_bin.display());
         }
         Err(e) => {
-            // Not fatal (e.g. the file is in use), but say so.
+            // Not fatal (e.g. the directory is read-only), but say so.
             println!(
                 "  Note: could not update {} ({e}); it may be out of date",
                 cargo_bin.display()
@@ -1055,15 +1221,14 @@ fn uninstall_claude_with(claude: ClaudeCli) -> Result<()> {
 
 /// Whether `~/.claude.json` holds a user-scope `skrills` MCP registration.
 fn claude_json_has_skrills(home: &Path) -> bool {
-    fs::read_to_string(home.join(".claude.json"))
-        .ok()
-        .and_then(|content| serde_json::from_str::<serde_json::Value>(&content).ok())
-        .is_some_and(|value| {
-            value
-                .get("mcpServers")
-                .and_then(|servers| servers.get("skrills"))
-                .is_some()
-        })
+    claude_json_skrills_entry(home).is_some()
+}
+
+/// The user-scope `skrills` entry in `~/.claude.json`.
+fn claude_json_skrills_entry(home: &Path) -> Option<serde_json::Value> {
+    let content = fs::read_to_string(home.join(".claude.json")).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&content).ok()?;
+    value.get("mcpServers")?.get("skrills").cloned()
 }
 
 /// Removes the text between `start_marker` and the first `end_marker` after
@@ -1117,7 +1282,7 @@ fn uninstall_codex() -> Result<()> {
                 fs::remove_file(&agents_path)?;
                 println!("  Removed AGENTS.md: {}", agents_path.display());
             } else {
-                fs::write(&agents_path, format!("{}\n", updated.trim_end()))?;
+                write_user_file(&agents_path, &format!("{}\n", updated.trim_end()))?;
                 println!(
                     "  Removed skrills sections from AGENTS.md: {}",
                     agents_path.display()
@@ -1142,7 +1307,7 @@ fn uninstall_codex() -> Result<()> {
                 fs::remove_file(&config_path)?;
                 println!("  Removed config.toml: {}", config_path.display());
             } else {
-                fs::write(&config_path, new_content)?;
+                write_user_file(&config_path, &new_content)?;
                 println!(
                     "  Removed skrills MCP server from config.toml: {}",
                     config_path.display()

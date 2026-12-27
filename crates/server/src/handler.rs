@@ -21,7 +21,7 @@
 //! incoming names to support both conventions for compatibility.
 
 use crate::app::SkillService;
-use crate::mcp_result::tool_ok;
+use crate::mcp_result::{tool_err, tool_ok};
 use crate::tool_schemas;
 use anyhow::Result;
 use rmcp::model::{
@@ -47,27 +47,32 @@ struct SyncToolArgs {
 }
 
 impl SyncToolArgs {
-    fn from_request(request: &CallToolRequestParams) -> Self {
+    fn from_request(request: &CallToolRequestParams) -> Result<Self> {
         let args = request.arguments.as_ref();
-        Self {
+        Ok(Self {
             from: args
                 .and_then(|obj| obj.get("from"))
                 .and_then(|v| v.as_str())
                 .unwrap_or("claude")
                 .to_string(),
-            dry_run: args
-                .and_then(|obj| obj.get("dry_run"))
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false),
-            include_marketplace: args
-                .and_then(|obj| obj.get("include_marketplace"))
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false),
-            skip_existing_commands: args
-                .and_then(|obj| obj.get("skip_existing_commands"))
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false),
-        }
+            dry_run: bool_arg(args, "dry_run")?,
+            include_marketplace: bool_arg(args, "include_marketplace")?,
+            skip_existing_commands: bool_arg(args, "skip_existing_commands")?,
+        })
+    }
+}
+
+/// An optional boolean argument of a tool that writes. Another type is
+/// refused: reading `"dry_run": "true"` as false would write.
+pub(crate) fn bool_arg(
+    args: Option<&serde_json::Map<String, serde_json::Value>>,
+    name: &str,
+) -> Result<bool> {
+    match args.and_then(|obj| obj.get(name)) {
+        None | Some(serde_json::Value::Null) => Ok(false),
+        Some(value) => value
+            .as_bool()
+            .ok_or_else(|| invalid_params(format!("{name} must be a boolean, got {value}"))),
     }
 }
 
@@ -394,12 +399,14 @@ impl ServerHandler for SkillService {
                 let result = run_blocking(|| -> Result<CallToolResult> {
                     match canonical_name.as_str() {
                     "sync-from-claude" => {
-                        let include_marketplace = request
-                            .arguments
-                            .as_ref()
-                            .and_then(|obj| obj.get("include_marketplace"))
-                            .and_then(|v| v.as_bool())
-                            .unwrap_or(false);
+                        let args = request.arguments.as_ref();
+                        if bool_arg(args, "dry_run")? {
+                            return Err(invalid_params(
+                                "sync-from-claude has no dry run; \
+                                 use sync-skills with dry_run",
+                            ));
+                        }
+                        let include_marketplace = bool_arg(args, "include_marketplace")?;
                         let home = home_dir()?;
                         let claude_root = mirror_source_root(&home);
                         let report = skrills_sync::sync_claude_skills_to_codex(
@@ -418,9 +425,9 @@ impl ServerHandler for SkillService {
                             text.push_str(&format!("\nwarning: {warning}"));
                         }
                         let (priority, rank_map) = priority_labels_and_rank_map();
-                        Ok(tool_ok(
-                            vec![ContentBlock::text(text)],
-                            Some(json!({
+                        let succeeded = report.success;
+                        let content = vec![ContentBlock::text(text)];
+                        let structured = Some(json!({
                                 "report": {
                                     "copied": skills.written,
                                     "skipped": skills.skipped.len(),
@@ -430,8 +437,12 @@ impl ServerHandler for SkillService {
                                     "priority": priority,
                                     "priority_rank_by_source": rank_map
                                 }
-                            })),
-                        ))
+                            }));
+                        Ok(if succeeded {
+                            tool_ok(content, structured)
+                        } else {
+                            tool_err(content, structured)
+                        })
                     }
                     // Copilot-specific sync tools
                     "sync-from-copilot" => {
@@ -459,7 +470,7 @@ impl ServerHandler for SkillService {
                     "sync-commands" => {
                         use skrills_sync::{sync_between, SyncParams};
 
-                        let args = SyncToolArgs::from_request(&request);
+                        let args = SyncToolArgs::from_request(&request)?;
                         let (from, to) = sync_pair(
                             &args.from,
                             request
@@ -474,32 +485,31 @@ impl ServerHandler for SkillService {
                             dry_run: args.dry_run,
                             sync_commands: true,
                             skip_existing_commands: args.skip_existing_commands,
-                            sync_mcp_servers: false,
-                            sync_preferences: false,
-                            sync_skills: false,
-                            sync_agents: false,
-                            sync_instructions: false,
                             include_marketplace: args.include_marketplace,
-                            ..Default::default()
+                            ..SyncParams::none()
                         };
 
                         let report = sync_between(from, to, &params)?;
 
-                        Ok(tool_ok(
-                            vec![ContentBlock::text(report.summary.clone())],
-                            Some(json!({
+                        let succeeded = report.success;
+                        let content = vec![ContentBlock::text(report.summary.clone())];
+                        let structured = Some(json!({
                                 "from": args.from,
                                 "to": to.as_str(),
                                 "report": report,
                                 "dry_run": args.dry_run,
                                 "skip_existing_commands": args.skip_existing_commands
-                            })),
-                        ))
+                        }));
+                        Ok(if succeeded {
+                            tool_ok(content, structured)
+                        } else {
+                            tool_err(content, structured)
+                        })
                     }
                     "sync-mcp-servers" => {
                         use skrills_sync::{sync_between, SyncParams};
 
-                        let args = SyncToolArgs::from_request(&request);
+                        let args = SyncToolArgs::from_request(&request)?;
                         let (from, to) = sync_pair(
                             &args.from,
                             request
@@ -512,31 +522,30 @@ impl ServerHandler for SkillService {
                         let params = SyncParams {
                             from: Some(args.from.clone()),
                             dry_run: args.dry_run,
-                            sync_commands: false,
                             sync_mcp_servers: true,
-                            sync_preferences: false,
-                            sync_skills: false,
-                            sync_agents: false,
-                            sync_instructions: false,
-                            ..Default::default()
+                            ..SyncParams::none()
                         };
 
                         let report = sync_between(from, to, &params)?;
 
-                        Ok(tool_ok(
-                            vec![ContentBlock::text(report.summary.clone())],
-                            Some(json!({
+                        let succeeded = report.success;
+                        let content = vec![ContentBlock::text(report.summary.clone())];
+                        let structured = Some(json!({
                                 "from": args.from,
                                 "to": to.as_str(),
                                 "report": report,
                                 "dry_run": args.dry_run
-                            })),
-                        ))
+                        }));
+                        Ok(if succeeded {
+                            tool_ok(content, structured)
+                        } else {
+                            tool_err(content, structured)
+                        })
                     }
                     "sync-preferences" => {
                         use skrills_sync::{sync_between, SyncParams};
 
-                        let args = SyncToolArgs::from_request(&request);
+                        let args = SyncToolArgs::from_request(&request)?;
                         let (from, to) = sync_pair(
                             &args.from,
                             request
@@ -549,26 +558,25 @@ impl ServerHandler for SkillService {
                         let params = SyncParams {
                             from: Some(args.from.clone()),
                             dry_run: args.dry_run,
-                            sync_commands: false,
-                            sync_mcp_servers: false,
                             sync_preferences: true,
-                            sync_skills: false,
-                            sync_agents: false,
-                            sync_instructions: false,
-                            ..Default::default()
+                            ..SyncParams::none()
                         };
 
                         let report = sync_between(from, to, &params)?;
 
-                        Ok(tool_ok(
-                            vec![ContentBlock::text(report.summary.clone())],
-                            Some(json!({
+                        let succeeded = report.success;
+                        let content = vec![ContentBlock::text(report.summary.clone())];
+                        let structured = Some(json!({
                                 "from": args.from,
                                 "to": to.as_str(),
                                 "report": report,
                                 "dry_run": args.dry_run
-                            })),
-                        ))
+                        }));
+                        Ok(if succeeded {
+                            tool_ok(content, structured)
+                        } else {
+                            tool_err(content, structured)
+                        })
                     }
                     "sync-all" => {
                         let args = request.arguments.clone().unwrap_or_default();
@@ -577,7 +585,7 @@ impl ServerHandler for SkillService {
                     "sync-status" => {
                         use skrills_sync::{sync_between, SyncParams};
 
-                        let args = SyncToolArgs::from_request(&request);
+                        let args = SyncToolArgs::from_request(&request)?;
 
                         let (from, to) = sync_pair(
                             &args.from,
@@ -588,13 +596,16 @@ impl ServerHandler for SkillService {
                                 .and_then(|v| v.as_str()),
                         )?;
 
+                        // Same rule as sync-all, so the preview matches the run.
+                        let delivery = skrills_sync::skill_delivery(from, to);
                         let params = SyncParams {
                             from: Some(args.from.clone()),
                             dry_run: true, // Always dry run for status
                             sync_commands: true,
                             sync_mcp_servers: true,
                             sync_preferences: true,
-                            sync_skills: true,
+                            sync_skills: delivery.sync_skills,
+                            full_plugin_mirror: delivery.full_plugin_mirror,
                             sync_agents: true,
                             sync_instructions: true,
                             ..Default::default()
@@ -1467,6 +1478,206 @@ mod tests {
             set_env_var("XDG_CACHE_HOME", cache.to_str()),
             set_env_var("LOCALAPPDATA", cache.to_str()),
         ]
+    }
+
+    fn put(path: std::path::PathBuf, body: &str) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, body).unwrap();
+    }
+
+    /// [`isolate_home`], with the variables that move a CLI's config cleared.
+    fn sync_home(temp: &tempfile::TempDir) -> Vec<skrills_test_utils::EnvVarGuard> {
+        let mut env = isolate_home(temp);
+        for name in [
+            "XDG_CONFIG_HOME",
+            "COPILOT_HOME",
+            "CODEX_HOME",
+            "CLAUDE_CONFIG_DIR",
+            "SKRILLS_MIRROR_SOURCE",
+        ] {
+            env.push(set_env_var(name, None));
+        }
+        env
+    }
+
+    fn outcome(temp: &tempfile::TempDir, name: &'static str, args: serde_json::Value) -> bool {
+        let response = call(build_service(temp), name, args.clone())
+            .unwrap_or_else(|e| panic!("{name} {args}: {}", e.message));
+        let CallToolResponse::Complete(result) = response else {
+            panic!("{name}: expected a tool result");
+        };
+        result.is_error != Some(true)
+    }
+
+    fn files_holding(dir: &std::path::Path, needle: &str) -> Vec<std::path::PathBuf> {
+        let mut found = Vec::new();
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                found.extend(files_holding(&path, needle));
+            } else if std::fs::read_to_string(&path).is_ok_and(|body| body.contains(needle)) {
+                found.push(path);
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn a_narrow_sync_tool_writes_no_other_category() {
+        let _guard = test_support::env_guard();
+        let mut leaked = Vec::new();
+        // Claude takes Cursor's hooks and Codex takes Claude's agents; a
+        // narrow tool writes neither.
+        for (name, from, to) in [
+            ("sync-commands", "cursor", "claude"),
+            ("sync-mcp-servers", "cursor", "claude"),
+            ("sync-preferences", "cursor", "claude"),
+            ("sync-skills", "claude", "codex"),
+        ] {
+            let temp = tempdir().expect("tempdir");
+            let _env = sync_home(&temp);
+            put(
+                temp.path().join(".claude/agents/rev.md"),
+                "---\nname: rev\ndescription: d\n---\nBODY-MARKER\n",
+            );
+            put(
+                temp.path().join(".cursor/hooks.json"),
+                r#"{"version":1,"hooks":{"stop":[{"command":"BODY-MARKER"}]}}"#,
+            );
+            let before = files_holding(temp.path(), "BODY-MARKER");
+
+            let args = json!({"from": from, "to": to});
+            let result = structured(call(build_service(&temp), name, args).expect(name));
+
+            if files_holding(temp.path(), "BODY-MARKER") != before {
+                leaked.push(format!("{name}: wrote a copy"));
+            }
+            // Claude's writer only reports hooks, so a hooks phase that ran
+            // shows here and not on disk.
+            let hooks = &result["report"]["hooks"]["skipped"];
+            if hooks.as_array().is_some_and(|skipped| !skipped.is_empty()) {
+                leaked.push(format!("{name}: ran the hooks phase"));
+            }
+        }
+        assert!(leaked.is_empty(), "{leaked:#?}");
+    }
+
+    #[test]
+    fn a_sync_tool_whose_phase_fails_is_an_error() {
+        let _guard = test_support::env_guard();
+        let mut reported_ok = Vec::new();
+        for name in [
+            "sync-commands",
+            "sync-mcp-servers",
+            "sync-preferences",
+            "sync-from-claude",
+        ] {
+            let temp = tempdir().expect("tempdir");
+            let _env = sync_home(&temp);
+            let home = temp.path();
+            put(home.join(".claude/commands/c.md"), "body\n");
+            put(
+                home.join(".claude/skills/s/SKILL.md"),
+                "---\nname: s\ndescription: d\n---\nbody\n",
+            );
+            put(home.join(".claude/settings.json"), r#"{"model":"opus"}"#);
+            put(
+                home.join(".claude.json"),
+                r#"{"mcpServers":{"x":{"command":"echo"}}}"#,
+            );
+            // Each phase's destination is unusable.
+            put(home.join(".codex/config.toml"), "[unclosed");
+            put(home.join(".codex/prompts"), "a file");
+            put(home.join(".agents/skills"), "a file");
+
+            // A Claude model id has no Codex equivalent, so preferences go
+            // from Codex to a Copilot config that does not parse.
+            let args = if name == "sync-preferences" {
+                put(home.join(".codex/config.toml"), "model = \"gpt-5\"\n");
+                put(home.join(".copilot/config.json"), "[unclosed");
+                json!({"from": "codex", "to": "copilot"})
+            } else {
+                json!({})
+            };
+
+            if outcome(&temp, name, args) {
+                reported_ok.push(name);
+            }
+        }
+        assert!(reported_ok.is_empty(), "{reported_ok:?}");
+    }
+
+    #[test]
+    fn a_dry_run_that_is_not_a_boolean_is_refused_before_anything_is_written() {
+        let _guard = test_support::env_guard();
+        let temp = tempdir().expect("tempdir");
+        let _env = sync_home(&temp);
+        put(
+            temp.path().join(".claude/skills/alpha/SKILL.md"),
+            "---\nname: alpha\ndescription: a\n---\nbody\n",
+        );
+        let mut cases: Vec<(&'static str, serde_json::Value)> = [
+            "sync-from-claude",
+            "sync-from-copilot",
+            "sync-to-copilot",
+            "sync-from-cursor",
+            "sync-to-cursor",
+            "sync-skills",
+            "sync-commands",
+            "sync-mcp-servers",
+            "sync-preferences",
+            "sync-all",
+        ]
+        .into_iter()
+        .map(|name| (name, json!({"dry_run": "true"})))
+        .collect();
+        // It has no preview, so asking for one must not copy.
+        cases.push(("sync-from-claude", json!({"dry_run": true})));
+
+        let mut accepted = Vec::new();
+        for (name, args) in cases {
+            let shown = args.to_string();
+            match call(build_service(&temp), name, args) {
+                Err(e) if e.code == rmcp::model::ErrorCode::INVALID_PARAMS => {}
+                _ => accepted.push(format!("{name} {shown}")),
+            }
+        }
+        assert!(accepted.is_empty(), "{accepted:#?}");
+        for target in [".agents", ".cursor", ".copilot", ".codex/prompts"] {
+            assert!(!temp.path().join(target).exists(), "{target} was written");
+        }
+    }
+
+    /// Plugin skills reach Cursor through the plugin mirror, so these tools
+    /// follow `skill_delivery` as `sync-all` does.
+    #[test]
+    fn cursor_skill_sync_and_status_carry_plugin_skills_in_the_mirror() {
+        let _guard = test_support::env_guard();
+        let temp = tempdir().expect("tempdir");
+        let _env = sync_home(&temp);
+        let plugin = temp.path().join(".claude/plugins/cache/pub/plug/1.0.0");
+        put(
+            plugin.join(".claude-plugin/plugin.json"),
+            r#"{"name":"plug","version":"1.0.0"}"#,
+        );
+        put(
+            plugin.join("skills/foo/SKILL.md"),
+            "---\nname: foo\ndescription: d\n---\nbody\n",
+        );
+
+        let status = structured(
+            call(build_service(&temp), "sync-status", json!({"to": "cursor"})).expect("status"),
+        );
+        assert_eq!(status["report"]["skills"]["written"], 0, "{status}");
+        assert_ne!(status["report"]["plugin_assets"]["written"], 0, "{status}");
+
+        assert!(outcome(&temp, "sync-skills", json!({"to": "cursor"})));
+
+        let cursor = temp.path().join(".cursor");
+        assert!(cursor
+            .join("plugins/local/plug/skills/foo/SKILL.md")
+            .is_file());
+        assert!(!cursor.join("skills/foo").exists());
     }
 
     /// Every tool `list_tools` advertises must reach a handler; a name that

@@ -94,11 +94,11 @@ This provides the same experience as Notion, Sentry, and other plugin MCP server
 
 ### Method 2: CLI Commands
 
-The most reliable way to use skrills functionality is via CLI commands. Each MCP tool has a corresponding CLI command:
+The most reliable way to use skrills functionality is via CLI commands. Many MCP tools have a corresponding CLI command:
 
 | MCP Tool | CLI Command | Example |
 |----------|-------------|---------|
-| `search-skills-fuzzy` | N/A (MCP only) | Use Method 1 or 3 |
+| `search-skills-fuzzy` | `skrills search-skills` | `skrills search-skills databas` |
 | `validate-skills` | `skrills validate` | `skrills validate --target all` |
 | `analyze-skills` | `skrills analyze` | `skrills analyze --min-tokens 500` |
 | `skill-metrics` | `skrills metrics` | `skrills metrics` |
@@ -156,7 +156,7 @@ All tools accept both kebab-case (`search-papers`) and snake_case
 
 | Tool | Description |
 |------|-------------|
-| `sync-from-claude` | Copy skills from ~/.claude to ~/.codex |
+| `sync-from-claude` | Copy skills from ~/.claude to ~/.agents/skills, where Codex loads them |
 | `sync-from-copilot` | Sync from GitHub Copilot CLI |
 | `sync-from-cursor` | Sync from Cursor IDE |
 | `sync-to-copilot` | Sync to GitHub Copilot CLI |
@@ -172,7 +172,7 @@ All tools accept both kebab-case (`search-papers`) and snake_case
 
 | Tool | Description |
 |------|-------------|
-| `validate-skills` | Validate for Claude/Codex/Copilot/Cursor compatibility |
+| `validate-skills` | Validate for Claude/Codex/Copilot compatibility |
 | `analyze-skills` | Analyze token usage and optimization |
 | `search-skills-fuzzy` | Typo-tolerant skill search |
 

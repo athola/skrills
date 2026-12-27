@@ -13,9 +13,9 @@
 
 use crate::cli::{CertAction, Cli, Commands};
 use crate::commands::{
-    handle_agent_command, handle_analyze_command, handle_analyze_project_context_command,
-    handle_cert_install_command, handle_cert_renew_command, handle_cert_status_command,
-    handle_create_skill_command, handle_create_skill_template_command,
+    check_phases, handle_agent_command, handle_analyze_command,
+    handle_analyze_project_context_command, handle_cert_install_command, handle_cert_renew_command,
+    handle_cert_status_command, handle_create_skill_command, handle_create_skill_template_command,
     handle_export_analytics_command, handle_import_analytics_command, handle_metrics_command,
     handle_mirror_command, handle_multi_cli_agent_command, handle_pre_commit_validate_command,
     handle_prune_command, handle_recommend_command, handle_recommend_skills_smart_command,
@@ -202,11 +202,8 @@ pub fn run() -> Result<()> {
                 dry_run,
                 sync_commands: true,
                 skip_existing_commands,
-                sync_mcp_servers: false,
-                sync_preferences: false,
-                sync_skills: false,
                 include_marketplace,
-                ..Default::default()
+                ..SyncParams::none()
             };
 
             let report = run_sync_with_adapters(from, target, &params)?;
@@ -219,7 +216,7 @@ pub fn run() -> Result<()> {
             if dry_run {
                 tracing::info!("(dry run - no changes made)");
             }
-            Ok(())
+            check_phases(&report)
         }
         Commands::SyncMcpServers { from, to, dry_run } => {
             use skrills_sync::SyncParams;
@@ -229,11 +226,8 @@ pub fn run() -> Result<()> {
             let params = SyncParams {
                 from: Some(from.as_str().to_string()),
                 dry_run,
-                sync_commands: false,
                 sync_mcp_servers: true,
-                sync_preferences: false,
-                sync_skills: false,
-                ..Default::default()
+                ..SyncParams::none()
             };
 
             let report = run_sync_with_adapters(from, target, &params)?;
@@ -242,7 +236,7 @@ pub fn run() -> Result<()> {
             if dry_run {
                 tracing::info!("(dry run - no changes made)");
             }
-            Ok(())
+            check_phases(&report)
         }
         Commands::SyncPreferences { from, to, dry_run } => {
             use skrills_sync::SyncParams;
@@ -252,11 +246,8 @@ pub fn run() -> Result<()> {
             let params = SyncParams {
                 from: Some(from.as_str().to_string()),
                 dry_run,
-                sync_commands: false,
-                sync_mcp_servers: false,
                 sync_preferences: true,
-                sync_skills: false,
-                ..Default::default()
+                ..SyncParams::none()
             };
 
             let report = run_sync_with_adapters(from, target, &params)?;
@@ -265,7 +256,7 @@ pub fn run() -> Result<()> {
             if dry_run {
                 tracing::info!("(dry run - no changes made)");
             }
-            Ok(())
+            check_phases(&report)
         }
         Commands::SyncAll {
             from,
@@ -577,7 +568,10 @@ pub fn run() -> Result<()> {
                 .map_err(|e| {
                     anyhow::anyhow!("failed to build tokio runtime for cold-window: {e}")
                 })?;
-            runtime.block_on(crate::cold_window_cli::run(args))
+            let result = runtime.block_on(crate::cold_window_cli::run(args));
+            // Dropping the runtime would wait for a blocking task that hangs.
+            runtime.shutdown_timeout(std::time::Duration::from_millis(500));
+            result
         }
     }
 }

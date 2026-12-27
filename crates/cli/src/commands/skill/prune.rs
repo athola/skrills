@@ -1,6 +1,8 @@
 use anyhow::{anyhow, bail, Context, Result};
 use serde::Serialize;
-use skrills_discovery::cleanup::{dir_refusal, removal_refusal, LastUse, LastUses};
+use skrills_discovery::cleanup::{
+    dir_refusal, records_usage, removal_refusal, LastUse, LastUses, UNRECORDED_REASON,
+};
 use skrills_discovery::{discover_skills, SkillMeta};
 use skrills_intelligence::{
     load_or_build_analytics, Harness, LoadScanner, SkillLoad, UsageAnalytics,
@@ -135,13 +137,19 @@ fn is_interactive() -> bool {
 fn load_usage() -> Result<(UsageAnalytics, HistoryStarts)> {
     let mut analytics = load_or_build_analytics(false, false)
         .context("Failed to read session history for skill usage")?;
-    let mut starts = HistoryStarts::new();
+    let mut scanner = LoadScanner::default();
     if let Some(home) = dirs::home_dir() {
-        LoadScanner::default().scan(&home, |loads| {
-            add_loads(&mut analytics, &mut starts, loads);
+        scanner.scan(&home, |loads| {
+            add_loads(&mut analytics, loads);
             Ok(())
         })?;
     }
+    // A call with no result yet, or ever, may still be a use: keep the skill.
+    add_loads(&mut analytics, scanner.unconfirmed());
+    let mut starts: HistoryStarts = scanner
+        .history_starts()
+        .map(|(harness, start)| (cli_name(harness), start))
+        .collect();
     if analytics.recency.is_empty() {
         bail!(
             "no skill usage found in session history (~/.claude/projects, ~/.codex/sessions); \
@@ -149,7 +157,7 @@ fn load_usage() -> Result<(UsageAnalytics, HistoryStarts)> {
         );
     }
     // The analytics do not say which CLI a use came from, so their range only
-    // helps when no load does.
+    // helps when no transcript gives a time.
     if starts.is_empty() {
         let start = analytics.time_range.as_ref().map(|range| range.start);
         starts.extend(start.filter(|&at| at > 0).map(|at| ("Session", at)));
@@ -157,9 +165,16 @@ fn load_usage() -> Result<(UsageAnalytics, HistoryStarts)> {
     Ok((analytics, starts))
 }
 
+fn cli_name(harness: Harness) -> &'static str {
+    match harness {
+        Harness::Claude => "Claude Code",
+        Harness::Codex => "Codex",
+    }
+}
+
 /// Adds uses the analytics miss, such as slash commands and `SKILL.md` files
 /// Codex read through a shell, so a skill used only that way is not stale.
-fn add_loads(analytics: &mut UsageAnalytics, starts: &mut HistoryStarts, loads: &[SkillLoad]) {
+fn add_loads<'a>(analytics: &mut UsageAnalytics, loads: impl IntoIterator<Item = &'a SkillLoad>) {
     for load in loads {
         let name = load.skill.rsplit(':').next().unwrap_or(&load.skill);
         let time = load.loaded_at.unwrap_or(0);
@@ -175,16 +190,6 @@ fn add_loads(analytics: &mut UsageAnalytics, starts: &mut HistoryStarts, loads: 
                 }
             })
             .or_insert(time);
-        let cli = match load.harness {
-            Harness::Claude => "Claude Code",
-            Harness::Codex => "Codex",
-        };
-        if let Some(at) = load.loaded_at {
-            starts
-                .entry(cli)
-                .and_modify(|start| *start = at.min(*start))
-                .or_insert(at);
-        }
     }
 }
 
@@ -222,7 +227,9 @@ fn plan(
             .parent()
             .map_or_else(|| skill.path.clone(), Path::to_path_buf);
         let name = skill_dir_name(skill);
-        match removal_refusal(skill, &all_dirs) {
+        let refusal = removal_refusal(skill, &all_dirs)
+            .or_else(|| (!records_usage(skill)).then_some(UNRECORDED_REASON));
+        match refusal {
             Some(reason) => plan.skipped.push(Skipped { name, path, reason }),
             None => plan.candidates.push(Candidate {
                 name,
@@ -480,19 +487,11 @@ mod tests {
             skill: "plugin:slash".into(),
             loaded_at,
         };
-        add_loads(
-            &mut analytics,
-            &mut HistoryStarts::new(),
-            &[load(Some(NOW))],
-        );
+        add_loads(&mut analytics, &[load(Some(NOW))]);
         assert!(plan(&skills, &analytics, NOW, 90).candidates.is_empty());
 
         let mut undated = used(&[("slash", 1_700_000_000)]);
-        add_loads(
-            &mut undated,
-            &mut HistoryStarts::new(),
-            &[load(None), load(Some(1))],
-        );
+        add_loads(&mut undated, &[load(None), load(Some(1))]);
         assert!(plan(&skills, &undated, NOW, 90).candidates.is_empty());
     }
 

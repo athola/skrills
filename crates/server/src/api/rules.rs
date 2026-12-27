@@ -238,6 +238,24 @@ mod tests {
             ("API_KEY=sk-live-1 ./notify.sh", "sk-live-1"),
             ("notify --token tok-2 --channel ops", "tok-2"),
             ("psql postgresql://user:hunter2@db/app", "hunter2"),
+            ("curl -u me:hunter2 https://h", "hunter2"),
+            ("curl -ume:hunter2 https://h", "hunter2"),
+            ("curl --user 'me:hunter2' https://h", "hunter2"),
+            ("curl --user=me:hunter2 https://h", "hunter2"),
+            // The value is the word after the header name.
+            ("curl -H 'X-Api-Key: sk-live-2' https://h", "sk-live-2"),
+            ("curl -H 'Private-Token: glpat-3' https://h", "glpat-3"),
+            ("curl -H 'Authorization: token ghp-4' https://h", "ghp-4"),
+            ("curl -H 'Authorization:Bearer tok-5' https://h", "tok-5"),
+            ("curl -H 'X-Api-Key:sk6pad=' https://h", "sk6pad"),
+            (
+                "wget --header='X-Api-Key: sk-live-7' https://h",
+                "sk-live-7",
+            ),
+            (
+                r#"curl --header="Authorization: token ghp-8" https://h"#,
+                "ghp-8",
+            ),
         ] {
             rule.command = Some(command.to_string());
             let response = RuleResponse::from(rule.clone());

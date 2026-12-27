@@ -142,14 +142,30 @@ pub enum ActivityStatus {
     Pending,
 }
 
+/// `time` as the feed shows it: `HH:MM:SS` in the local zone.
+fn clock(time: time::OffsetDateTime) -> String {
+    let offset = time::UtcOffset::local_offset_at(time).unwrap_or(time::UtcOffset::UTC);
+    let local = time.to_offset(offset);
+    format!(
+        "{:02}:{:02}:{:02}",
+        local.hour(),
+        local.minute(),
+        local.second()
+    )
+}
+
+/// A metric event's `created_at`, which SQLite writes in UTC as
+/// `YYYY-MM-DD HH:MM:SS`. `None` for a row without a usable time.
+fn event_time(created_at: &str) -> Option<time::OffsetDateTime> {
+    let rfc3339 = format!("{}Z", created_at.trim().replacen(' ', "T", 1));
+    time::OffsetDateTime::parse(&rfc3339, &time::format_description::well_known::Rfc3339).ok()
+}
+
 impl ActivityEntry {
     fn new(message: String) -> Self {
-        let now =
-            time::OffsetDateTime::now_local().unwrap_or_else(|_| time::OffsetDateTime::now_utc());
-        let timestamp = format!("{:02}:{:02}:{:02}", now.hour(), now.minute(), now.second());
         Self {
             message,
-            timestamp,
+            timestamp: clock(time::OffsetDateTime::now_utc()),
             count: 1,
             key: None,
             status: ActivityStatus::Info,
@@ -424,10 +440,7 @@ impl App {
     /// Bump an existing activity entry: update count, timestamp, message, and
     /// move it to the front of the list.
     fn bump_activity(&mut self, idx: usize, msg: String) {
-        let now =
-            time::OffsetDateTime::now_local().unwrap_or_else(|_| time::OffsetDateTime::now_utc());
-        self.activity[idx].timestamp =
-            format!("{:02}:{:02}:{:02}", now.hour(), now.minute(), now.second());
+        self.activity[idx].timestamp = clock(time::OffsetDateTime::now_utc());
         self.activity[idx].count += 1;
         self.activity[idx].message = msg;
         if idx > 0 {
@@ -456,6 +469,11 @@ impl App {
 
     /// Update from metric event.
     pub fn on_metric_event(&mut self, event: MetricEvent) {
+        let (MetricEvent::SkillInvocation { created_at, .. }
+        | MetricEvent::Validation { created_at, .. }
+        | MetricEvent::Sync { created_at, .. }
+        | MetricEvent::RuleTrigger { created_at, .. }) = &event;
+        let happened = event_time(created_at);
         let (msg, status) = match event {
             MetricEvent::SkillInvocation {
                 skill_name,
@@ -517,6 +535,11 @@ impl App {
         // `add_activity` leaves the new or bumped entry at the front.
         self.add_activity(msg);
         self.activity[0].status = status;
+        // Events are read some time after they happen, and the ones from
+        // before the dashboard started are replayed on the first refresh.
+        if let Some(happened) = happened {
+            self.activity[0].timestamp = clock(happened);
+        }
     }
 
     /// Take the validation counts from a summary read, or clear them and name
@@ -560,6 +583,27 @@ impl App {
             }
         }
     }
+}
+
+/// Starts listening for SIGINT and SIGTERM (Ctrl-C where there are no
+/// signals); the returned future resolves on the first one.
+fn stop_signal() -> io::Result<impl std::future::Future<Output = ()>> {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        let mut interrupt = signal(SignalKind::interrupt())?;
+        let mut terminate = signal(SignalKind::terminate())?;
+        Ok(async move {
+            tokio::select! {
+                _ = interrupt.recv() => {}
+                _ = terminate.recv() => {}
+            }
+        })
+    }
+    #[cfg(not(unix))]
+    Ok(async {
+        let _ = tokio::signal::ctrl_c().await;
+    })
 }
 
 /// Dashboard runner.
@@ -681,6 +725,11 @@ impl Dashboard {
     const REFRESH_INTERVAL_TICKS: u32 = 20;
 
     async fn run_inner(self, terminal: &mut Terminal<CrosstermBackend<io::Stdout>>) -> Result<()> {
+        // SIGINT or SIGTERM leaves the loop below, so the terminal is
+        // restored. Listened for before the first scan, which can be slow.
+        let stop = stop_signal()?;
+        tokio::pin!(stop);
+
         // Create app state
         let mut app = App::new();
         if let Some(notice) = &self.startup_notice {
@@ -692,10 +741,6 @@ impl Dashboard {
 
         // Event handler
         let mut events = EventHandler::new(Duration::from_millis(250));
-
-        // Ctrl+C signal handler for graceful shutdown
-        let sigint = tokio::signal::ctrl_c();
-        tokio::pin!(sigint);
 
         let mut tick_count: u32 = 0;
         // Discovery, config reads and SQLite queries run on a blocking thread;
@@ -746,10 +791,7 @@ impl Dashboard {
                         ),
                     }
                 }
-                _ = &mut sigint => {
-                    // Graceful shutdown on Ctrl+C
-                    break;
-                }
+                _ = &mut stop => break,
             }
         }
 
@@ -1996,6 +2038,44 @@ mod tests {
             .collect();
         assert_eq!(inv.len(), 1);
         assert_eq!(inv[0].count, 1, "{:?}", app.activity);
+    }
+
+    /// The unix time in the local zone, as the activity feed shows it.
+    fn local_clock(unix: i64) -> String {
+        let time = time::OffsetDateTime::from_unix_timestamp(unix).unwrap();
+        let offset = time::UtcOffset::local_offset_at(time).unwrap_or(time::UtcOffset::UTC);
+        let local = time.to_offset(offset);
+        format!(
+            "{:02}:{:02}:{:02}",
+            local.hour(),
+            local.minute(),
+            local.second()
+        )
+    }
+
+    /// Events recorded before the dashboard started are replayed into the
+    /// feed; each shows when it happened, not when it was read. A repeat
+    /// shows the time of the latest one.
+    #[test]
+    fn a_replayed_event_shows_when_it_happened() {
+        let event = |id, created_at: &str| MetricEvent::SkillInvocation {
+            id,
+            skill_name: "earlier".into(),
+            plugin: None,
+            duration_ms: 1,
+            success: true,
+            tokens_used: None,
+            created_at: created_at.into(),
+        };
+        let mut app = App::new();
+
+        // The database stores UTC as `YYYY-MM-DD HH:MM:SS`.
+        app.on_metric_event(event(1, "2024-01-15 03:04:05"));
+        assert_eq!(app.activity[0].timestamp, local_clock(1_705_287_845));
+
+        app.on_metric_event(event(2, "2024-07-15 13:14:15"));
+        assert_eq!(app.activity[0].count, 2);
+        assert_eq!(app.activity[0].timestamp, local_clock(1_721_049_255));
     }
 
     #[test]

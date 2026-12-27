@@ -20,6 +20,78 @@
 
 - **Docs**: `docs/FAQ.md`, `docs/persistence.md` and `docs/mcp-token-optimization.md` are removed in favour of the book pages that covered the same ground.
 
+- **Docs**: the security pages no longer claim a TLS 1.3 minimum, audit-log settings, `--max-bytes` or that prompts are never saved; they describe the bearer token, TLS, limits and stored files as they are. Sync, validation, dependency-resolution and tutorial pages match the CLI and MCP tools, and commands that never existed are gone.
+
+- **Help text**: `skrills sync --help` and the MCP sync tool descriptions name the directories they really use; `disable-skill-trace` says it removes markers.
+
+- **Fix: Windows install**: `install.ps1` had syntax errors and never ran. It now installs the release zip, verifies its checksum and runs `skrills setup` instead of editing client config files itself. The default directory is `~/.skrills/bin`, and it takes the same `SKRILLS_*` variables as `install.sh`.
+
+- **Fix: `install.sh` on an unsupported platform**: it stops, where it used to install a binary built for another OS or CPU over a working one.
+
+- **Fix: validate-skills action**: it fails when `skrills validate` prints no JSON array, instead of passing with a blank total.
+
+- **Release and CI**: a tag that does not match the crate version is refused before a GitHub release exists. The subagent end-to-end tests run on Linux, the coverage job that ran no tests is gone, and a manual integration run honours `test_type`. `update_plugin_registrations.py` exits 1 for an unreadable `plugin.json` or an unknown plugin name.
+
+- **Security: `/api/rules`**: hook commands no longer show the value of a secret header such as `X-Api-Key` (everything after the header name is withheld) or the password in `curl -u user:password`.
+
+- **Security: dashboard auth**: only the dashboard's own files skip the auth token; any other `/static/` path used to reach the MCP service without it.
+
+- **Fix: dashboard token prompt**: every section loads once the token is entered, where all but one kept an error until the next refresh.
+
+- **Fix: MCP `skill-diff`**: it compares Cursor skills and project rules, estimates tokens as the CLI does, and reports a file it cannot read (`unreadable`, `skill_unreadable`) instead of "not found".
+
+- **Fix: MCP `validate-skills` autofix** names a skill after its directory, not `<directory>-skill-md`.
+
+- **Fix: MCP arguments**: `query-knowledge-graph` rejects an unknown `direction`, `describe-mcp-tool` marks `tool_name` required, and the one-way Copilot and Cursor sync tools list only the platforms they accept.
+
+- **Fix: half-written skill files**: a failed `create-skill` leaves no partial `SKILL.md` that blocks the retry, and skill trace replaces files atomically. Library: `skrills_validate::autofix::write_atomically` is public.
+
+- **Fix: `/api/skills`** no longer stalls other requests while a rescan runs.
+
+- **Fix: `skill-import` could empty a skill**: importing a skill onto itself with `--force`, directly or through a symlink, truncated its scripts; it is now refused. `--target codex` installs into `~/.agents/skills`, where Codex loads skills, and `skill-import .` takes the directory's name instead of `imported-skill`.
+
+- **Fix: `setup --reinstall`** points the registered MCP command at the new binary for every client, and works on Linux and macOS while skrills is running. Setup writes client config files atomically and keeps symlinks and permissions. `setup --uninstall` no longer needs `--client`, and keeps your comments above the next Codex table.
+
+- **Fix: TUI sync**: one `sync-rollback` undoes all of it, and a failed phase is an error instead of "Sync complete".
+
+- **Fix: `pre-commit-validate --staged`** checks renamed skills, which it skipped. `skill-usage-report --skill-dir` no longer returns an empty report.
+
+- **Fix: closed pipes**: output piped into a command that ends early, such as `head`, exits 141 instead of panicking.
+
+- **Fix: `prune --apply` could delete skills in use**: skills in the Cursor and Copilot directories were always "never used", though no use is recorded for those tools; they are now protected, and the dashboard no longer calls them unused. Each CLI's history is dated from its first log record, not its first skill load, so a CLI with short logs and no loads is no longer skipped by the short-history check.
+
+- **Fix: skill loads miscounted**: skills preloaded into Claude subagents and Codex reads with stderr redirected now count; a Claude skill call counts only once its result is recorded, so a failed call does not.
+
+- **Fix: Cleanup missed old plugin versions**: discovery hid the newer version, so the dashboard called the old one unused. It now sees every copy, recognises identical skills without a description, and matches namespaced frontmatter names to their uses.
+
+- **Fix: `validate --watch`** revalidated forever after one change.
+
+- **Fix: runs outlived the server**: stopping `skrills serve` (Ctrl-C, SIGTERM or a closed stdin) kills the `claude` and `codex` runs it started, with everything they launched, and marks them interrupted. A second signal ends a stuck shutdown at once. A server stopped by SIGINT or SIGTERM exits 0, and `SKRILLS_AUTO_PERSIST=1` now saves analytics when a signal stops an HTTP server.
+
+- **Fix: `stop-run`** returns an error naming the owning server when another live server started the run, instead of claiming to stop it. It kills the process even when the run store cannot be written, and a run that could not be saved at creation no longer stays Pending.
+
+- **Fix: `cold-window` shutdown**: SIGTERM with `--tui` restores the terminal and removes the kill-switch marker, a connected browser no longer delays the exit by two seconds, and a second cold-window that exits no longer lifts the kill switch of one still engaged.
+
+- **Fix: dashboard activity** shows when each event happened, in local time, and SIGTERM restores the terminal.
+
+- **Fix: `sync-all --interactive`**: rejecting a changed item leaves the target's file or MCP entry untouched. It used to be rewritten from what sync could read of it, which lost fields, and a nested Claude command was copied to the top level.
+
+- **Fix: sync to Cursor could delete the only copy of a skill**: a flat skill copy goes only once the plugin mirror or Cursor's own import holds that skill, and a local skill that shares a plugin skill's folder name is kept.
+
+- **Security: Codex `config.toml`** created by a skill sync is private (0600). It was readable by other users, and the MCP phase then wrote server secrets into it.
+
+- **Fix: `${VAR}` in MCP servers synced to Codex**: Codex does not expand it, so a server with one in `command`, `args`, `env` or `url` is skipped and reported instead of being written literally.
+
+- **Fix: narrow sync commands stay narrow**: `sync-commands`, `sync-mcp-servers`, `sync-preferences` and the MCP `sync-skills` no longer write other categories such as agents. `sync-skills` to Cursor also mirrors plugins, as `sync-all` does, because that is how plugin skills reach Cursor; MCP `sync-status` previews the same.
+
+- **Fix: failed sync phases are errors**: `skrills sync`, the three narrow commands and the MCP sync tools report a failed phase as an error. **Exit-code change:** these commands used to exit 0.
+
+- **Fix: sync from Codex** validates and counts skills in `~/.agents/skills` as well as `~/.codex/skills`, so `--autofix` can now rewrite files there.
+
+- **Fix: MCP sync arguments**: a `dry_run`, `include_marketplace` or `skip_existing_commands` that is not a boolean is refused; `"dry_run": "true"` used to write. `sync-from-claude` refuses `dry_run: true`, which it ignored.
+
+- **Fix: sync autofix** names a skill after its folder, not its file path.
+
 ## 0.10.0 - 2026-12-04
 
 - **custom sync adapters (#209)**: register a tool skrills does not know with one file, `~/.skrills/adapters/<name>.toml`, and use its name for `--from` and `--to` of `sync-all`, `sync-commands`, `sync-mcp-servers`, `sync-preferences` and `sync-status`. A file gives `name`, `root` and optional `skills_dir`, `commands_dir`, `agents_dir`, `instructions_file` and an `[mcp]` table (`path`, `servers_key`); only the kinds it names are synced, and the orchestrator skips the rest as unsupported. Every path must stay inside `root` (no `..`, no absolute path, no symlink out), at load time and in `skrills doctor`, which now reports parse errors, missing keys, name clashes with a built-in or another file, escaping paths, a missing `root` (warning) and the supported categories for each file. Snapshots, `sync-rollback` and `--interactive` work as for built-ins. See [Custom Adapters](../book/src/custom-adapters.md). **API change (additive for library users):** `Platform` is unchanged; new `skrills_sync::SyncEndpoint` (`Builtin(Platform)` or `Custom(name)`), `ConfigAdapter`, `AdapterConfig`, `load_adapter_files`, `load_adapter`, `create_endpoint_adapter`, `sync_between_endpoints` (+ `_with_decider`) and `skill_delivery_for`. **CLI-crate break:** `SyncAllArgs::from`/`to` and the `from`/`to` fields of the five sync subcommands are now `SyncEndpoint`, so an unknown `--from`/`--to` value is rejected when sync looks it up, not by clap, and `--help` no longer lists the values. `skrills_sync` gains a `toml` dependency.

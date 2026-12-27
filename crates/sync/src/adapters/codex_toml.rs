@@ -97,6 +97,24 @@ pub(crate) fn merge_servers(
         .into_iter()
         .filter(|name| {
             let server = &servers[*name];
+            let placeholder = |value: &String| value.contains("${");
+            let unexpanded = if server.transport == McpTransport::Http {
+                server.url.as_ref().is_some_and(placeholder)
+            } else {
+                placeholder(&server.command)
+                    || server.args.iter().any(placeholder)
+                    || server.env.values().any(placeholder)
+            };
+            if unexpanded {
+                report.skipped.push(SkipReason::AgentSpecificFeature {
+                    item: (*name).clone(),
+                    feature: "an environment variable placeholder".to_string(),
+                    suggestion: "codex expands no ${VAR} in command, args, env or url; add this \
+                                 server by hand (`env_vars` forwards a variable by name)"
+                        .to_string(),
+                });
+                return false;
+            }
             if server.transport != McpTransport::Http {
                 return true;
             }

@@ -516,3 +516,106 @@ fn skill_diff_reads_the_shared_agents_dir_as_codex() {
         "{structured}"
     );
 }
+
+/// Autofix names a skill after its directory, not the discovery key
+/// `alpha/SKILL.md`, which kebab-cases to `alpha-skill-md`.
+#[test]
+fn validate_skills_tool_autofix_names_a_skill_after_its_directory() {
+    let _guard = crate::test_support::env_guard();
+    let temp = tempdir().unwrap();
+    let _home = crate::test_support::set_env_var("HOME", temp.path().to_str());
+    let root = temp.path().join("skills");
+    let body = [
+        ("alpha", "A skill without frontmatter"),
+        ("beta", "---\ndescription: no name\n---\nbody\n"),
+    ];
+    for (dir, content) in body {
+        std::fs::create_dir_all(root.join(dir)).unwrap();
+        std::fs::write(root.join(dir).join("SKILL.md"), content).unwrap();
+    }
+
+    let service = SkillService::new_with_ttl(vec![root.clone()], Duration::from_secs(1)).unwrap();
+    service
+        .validate_skills_tool(
+            json!({"target": "codex", "autofix": true})
+                .as_object()
+                .cloned()
+                .unwrap(),
+        )
+        .unwrap();
+
+    for (dir, _) in body {
+        let fixed = std::fs::read_to_string(root.join(dir).join("SKILL.md")).unwrap();
+        assert!(fixed.contains(&format!("name: {dir}\n")), "{fixed}");
+    }
+}
+
+fn skill_diff(service: &SkillService, name: &str) -> rmcp::model::CallToolResult {
+    service
+        .skill_diff_tool(json!({"name": name}).as_object().cloned().unwrap())
+        .unwrap()
+}
+
+#[test]
+fn skill_diff_compares_cursor_copies_by_estimated_tokens() {
+    let _guard = crate::test_support::env_guard();
+    let temp = tempdir().unwrap();
+    let _home = crate::test_support::set_env_var("HOME", temp.path().to_str());
+    for (root, body) in [
+        (".codex/skills", "one two"),
+        (".cursor/skills", "onetwothreefour"),
+    ] {
+        let dir = temp.path().join(root).join("shared");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("SKILL.md"), body).unwrap();
+    }
+    let service = SkillService::new_with_ttl(Vec::new(), Duration::from_secs(1)).unwrap();
+
+    let found = skill_diff(&service, "shared").structured_content.unwrap();
+
+    assert_eq!(
+        found["comparisons"][0]["comparison"], "codex_vs_cursor",
+        "{found}"
+    );
+    assert_eq!(
+        found["token_counts"]["cursor"],
+        json!(skrills_analyze::estimate_tokens("onetwothreefour".len()))
+    );
+}
+
+/// An unreadable copy is not a missing one.
+#[test]
+fn skill_diff_reports_a_copy_it_cannot_read() {
+    let _guard = crate::test_support::env_guard();
+    let temp = tempdir().unwrap();
+    let _home = crate::test_support::set_env_var("HOME", temp.path().to_str());
+    let dir = temp.path().join(".codex/skills/binary");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("SKILL.md"), [0xff, 0xfe, 0x00]).unwrap();
+    let service = SkillService::new_with_ttl(Vec::new(), Duration::from_secs(1)).unwrap();
+
+    let result = skill_diff(&service, "binary");
+
+    let found = result.structured_content.unwrap();
+    assert_eq!(found["error"], "skill_unreadable", "{found}");
+    assert!(
+        found["unreadable"][0]["error"]
+            .as_str()
+            .unwrap()
+            .contains("UTF-8"),
+        "{found}"
+    );
+}
+
+#[test]
+fn skill_diff_searches_the_projects_cursor_rules() {
+    let project = tempdir().unwrap();
+    assert!(super::super::tools::diff_roots(Vec::new(), project.path()).is_empty());
+
+    let rules = project.path().join(".cursor/rules");
+    std::fs::create_dir_all(&rules).unwrap();
+
+    let roots = super::super::tools::diff_roots(Vec::new(), project.path());
+    assert_eq!(roots.len(), 1);
+    assert_eq!(roots[0].root, rules);
+}

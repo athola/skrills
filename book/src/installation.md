@@ -56,10 +56,10 @@ The installer accepts environment variables to customize behavior:
 | `SKRILLS_VERSION` | Install a specific version (tag without the leading `v`) | Latest |
 | `SKRILLS_NO_HOOK` | Set to `1` to skip `skrills setup` | Unset |
 | `SKRILLS_UNIVERSAL` | Set to `1` to also sync Claude skills into `~/.agents/skills` | Unset |
-| `SKRILLS_TARGET` | Target triple of the release asset | Detected from `uname` |
+| `SKRILLS_TARGET` | Target triple of the release asset | Detected from the host |
 | `SKRILLS_SKIP_CHECKSUM` | Set to `1` to install without verifying the release checksum | Unset |
 
-Set the variables on the `sh` side of the pipe; a variable placed before `curl` reaches only `curl`.
+Set the variables on the `sh` side of the pipe; a variable placed before `curl` reaches only `curl`. In PowerShell, set them first, for example `$env:SKRILLS_CLIENT = "claude"`, then run the install command.
 
 ### Examples
 

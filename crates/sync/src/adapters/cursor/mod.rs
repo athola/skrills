@@ -216,6 +216,29 @@ impl AgentAdapter for CursorAdapter {
         Ok(skills::remove_flat_copies(&self.root, folders, dry_run))
     }
 
+    fn mirrored_skill_folders(&self) -> Option<std::collections::HashSet<String>> {
+        use crate::adapters::utils::{sanitize_name_kebab, SYNCED_MARKER};
+
+        let imported = self
+            .claude_dir
+            .as_deref()
+            .map(native_import::imported_skill_dirs)
+            .unwrap_or_default();
+        // The marker tells a skill the mirror wrote from the user's own.
+        let mirrored = walkdir::WalkDir::new(self.root.join("plugins/local"))
+            .into_iter()
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| entry.file_name() == SYNCED_MARKER)
+            .filter_map(|entry| entry.path().parent().map(PathBuf::from))
+            .filter(|dir| dir.join("SKILL.md").is_file());
+        Some(
+            mirrored
+                .chain(imported)
+                .filter_map(|dir| Some(sanitize_name_kebab(dir.file_name()?.to_str()?)))
+                .collect(),
+        )
+    }
+
     /// The default byte compare, plus the skills Cursor will not load, so a
     /// dry run names them before anything is written.
     fn preview_skills(&self, skills: &[Command]) -> Result<WriteReport> {

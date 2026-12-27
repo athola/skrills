@@ -7,6 +7,9 @@
 //! skills it put back in an `invoked_skills` attachment. Those stay loaded and
 //! are not counted again. Codex records no such list, so its compactions
 //! unload everything.
+//!
+//! A Claude tool call loads nothing until its result is seen: it may fail, and
+//! a stored load is never withdrawn.
 
 use super::claude_parser::{
     for_each_session_line, parse_timestamp, MAX_SESSION_FILES, MAX_SESSION_FILE_BYTES,
@@ -130,6 +133,8 @@ struct Context {
     session_id: String,
     loaded: HashSet<String>,
     loads: Vec<SkillLoad>,
+    /// Tool calls without a result yet, by call id.
+    pending: Vec<(String, SkillLoad)>,
 }
 
 impl Context {
@@ -139,39 +144,66 @@ impl Context {
             session_id,
             loaded: HashSet::new(),
             loads: Vec::new(),
+            pending: Vec::new(),
         }
     }
 
-    /// Records a load unless the skill is already in context. `id` is the
-    /// transcript's own id for the record; `line` stands in when it has none.
-    fn load(&mut self, reference: &str, id: Option<&str>, line: usize, at: Option<u64>) {
+    /// The load of `reference`, or `None` if it names nothing or the skill is
+    /// already in context. `id` is the transcript's own id for the record;
+    /// `line` stands in when it has none.
+    fn new_load(
+        &self,
+        reference: &str,
+        id: Option<&str>,
+        line: usize,
+        at: Option<u64>,
+    ) -> Option<SkillLoad> {
         let skill = skill_identity(reference);
-        if skill.is_empty() || !self.loaded.insert(skill.clone()) {
-            return;
+        if skill.is_empty() || self.loaded.contains(&skill) {
+            return None;
         }
         let harness = self.harness.as_str();
         let event_key = match id {
             Some(id) => format!("{harness}:{id}:{skill}"),
             None => format!("{harness}:{}:{line}:{skill}", self.session_id),
         };
-        self.loads.push(SkillLoad {
+        Some(SkillLoad {
             event_key,
             harness: self.harness,
             session_id: self.session_id.clone(),
             skill,
             loaded_at: at,
-        });
+        })
     }
 
-    /// Withdraws the load made by a tool call that turned out to fail.
-    fn failed(&mut self, id: &str) {
-        let prefix = format!("{}:{id}:", self.harness.as_str());
-        if let Some(at) = self
-            .loads
-            .iter()
-            .rposition(|load| load.event_key.starts_with(&prefix))
-        {
-            self.loaded.remove(&self.loads.remove(at).skill);
+    /// Records a load unless the skill is already in context.
+    fn load(&mut self, reference: &str, id: Option<&str>, line: usize, at: Option<u64>) {
+        if let Some(load) = self.new_load(reference, id, line, at) {
+            self.loaded.insert(load.skill.clone());
+            self.loads.push(load);
+        }
+    }
+
+    /// Holds a tool call's load until [`Self::result`]. The skill does not
+    /// count as in context meanwhile, so an abandoned call hides no later one.
+    fn call(&mut self, reference: &str, id: Option<&str>, line: usize, at: Option<u64>) {
+        let Some(id) = id else {
+            // No result could be matched to it.
+            return self.load(reference, None, line, at);
+        };
+        if let Some(load) = self.new_load(reference, Some(id), line, at) {
+            self.pending.push((id.to_string(), load));
+        }
+    }
+
+    /// Ends the tool call `id`, counting its load unless it failed.
+    fn result(&mut self, id: &str, failed: bool) {
+        let Some(at) = self.pending.iter().position(|(call, _)| call == id) else {
+            return;
+        };
+        let (_, load) = self.pending.remove(at);
+        if !failed && self.loaded.insert(load.skill.clone()) {
+            self.loads.push(load);
         }
     }
 
@@ -192,16 +224,31 @@ fn timestamp(entry: &Value) -> Option<u64> {
     Some(parse_timestamp(text(entry, "timestamp"))).filter(|at| *at > 0)
 }
 
-fn claude_file_loads(path: &Path, session_id: String) -> Result<Vec<SkillLoad>> {
+/// What one transcript holds.
+struct FileLoads {
+    loads: Vec<SkillLoad>,
+    /// Calls with no result: still running, or abandoned.
+    unconfirmed: Vec<SkillLoad>,
+    /// Time of the earliest record, whether or not it loaded anything.
+    first_record: Option<u64>,
+}
+
+fn earliest(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+    a.into_iter().chain(b).min()
+}
+
+fn claude_file_loads(path: &Path, session_id: String) -> Result<FileLoads> {
     let mut context = Context::new(Harness::Claude, session_id);
     // A slash command whose expansion has not been seen yet: name and uuid.
     let mut pending: Option<(String, Option<String>)> = None;
     let mut line = 0usize;
+    let mut first_record = None;
     for_each_session_line(path, MAX_SESSION_FILE_BYTES, |raw| {
         line += 1;
         let Ok(entry) = serde_json::from_str::<Value>(raw) else {
             return;
         };
+        first_record = earliest(first_record, timestamp(&entry));
         match text(&entry, "type") {
             Some("system") => {
                 pending = None;
@@ -232,9 +279,13 @@ fn claude_file_loads(path: &Path, session_id: String) -> Result<Vec<SkillLoad>> 
                     pending = Some((name, text(&entry, "uuid").map(str::to_string)));
                 }
                 for block in content.as_array().into_iter().flatten() {
-                    if block["is_error"] == true {
-                        if let Some(id) = text(block, "tool_use_id") {
-                            context.failed(id);
+                    if let Some(id) = text(block, "tool_use_id") {
+                        context.result(id, block["is_error"] == true);
+                    }
+                    // A preloaded skill has no tool call, only this record.
+                    if entry["isMeta"] == true {
+                        if let Some(name) = text(block, "text").and_then(slash_command) {
+                            context.load(&name, text(&entry, "uuid"), line, timestamp(&entry));
                         }
                     }
                 }
@@ -244,7 +295,7 @@ fn claude_file_loads(path: &Path, session_id: String) -> Result<Vec<SkillLoad>> 
                 let blocks = entry["message"]["content"].as_array();
                 for block in blocks.into_iter().flatten() {
                     if let Some(reference) = claude_tool_skill(block) {
-                        context.load(reference, text(block, "id"), line, timestamp(&entry));
+                        context.call(reference, text(block, "id"), line, timestamp(&entry));
                     }
                 }
             }
@@ -253,7 +304,11 @@ fn claude_file_loads(path: &Path, session_id: String) -> Result<Vec<SkillLoad>> 
             _ => {}
         }
     })?;
-    Ok(context.loads)
+    Ok(FileLoads {
+        loads: context.loads,
+        unconfirmed: context.pending.into_iter().map(|(_, load)| load).collect(),
+        first_record,
+    })
 }
 
 /// The command in a typed slash command's record.
@@ -282,14 +337,16 @@ fn claude_tool_skill(block: &Value) -> Option<&str> {
     }
 }
 
-fn codex_file_loads(path: &Path, session_id: String) -> Result<Vec<SkillLoad>> {
+fn codex_file_loads(path: &Path, session_id: String) -> Result<FileLoads> {
     let mut context = Context::new(Harness::Codex, session_id);
     let mut line = 0usize;
+    let mut first_record = None;
     for_each_session_line(path, MAX_SESSION_FILE_BYTES, |raw| {
         line += 1;
         let Ok(entry) = serde_json::from_str::<Value>(raw) else {
             return;
         };
+        first_record = earliest(first_record, timestamp(&entry));
         let payload = &entry["payload"];
         let kind = text(payload, "type");
         if text(&entry, "type") == Some("compacted") || kind == Some("context_compacted") {
@@ -327,7 +384,11 @@ fn codex_file_loads(path: &Path, session_id: String) -> Result<Vec<SkillLoad>> {
             context.load(path, id, line, at);
         }
     })?;
-    Ok(context.loads)
+    Ok(FileLoads {
+        loads: context.loads,
+        unconfirmed: Vec::new(),
+        first_record,
+    })
 }
 
 /// Installed `SKILL.md` files that a shell command prints. Codex has no skill
@@ -345,7 +406,12 @@ fn skill_files_read(command: &str) -> Vec<&str> {
         // `sed -i` edits; `cat > SKILL.md` writes.
         if words
             .iter()
-            .any(|w| w.starts_with("-i") || w.contains('>') || w.starts_with("<<"))
+            // `2>` only silences errors; splitting on `&` leaves `2>&1` as `2>`.
+            .any(|w| {
+                w.starts_with("-i")
+                    || (w.contains('>') && !w.starts_with("2>"))
+                    || w.starts_with("<<")
+            })
         {
             continue;
         }
@@ -359,9 +425,25 @@ fn skill_files_read(command: &str) -> Vec<&str> {
 #[derive(Debug, Default)]
 pub struct LoadScanner {
     done: HashMap<PathBuf, (SystemTime, u64)>,
+    unconfirmed: HashMap<PathBuf, Vec<SkillLoad>>,
+    history_starts: HashMap<Harness, u64>,
 }
 
 impl LoadScanner {
+    /// Tool calls seen with no result yet, as of the last scan. They are not
+    /// stored, but a caller about to delete skills should count them as uses.
+    pub fn unconfirmed(&self) -> impl Iterator<Item = &SkillLoad> {
+        self.unconfirmed.values().flatten()
+    }
+
+    /// The time of each CLI's earliest record read: how far back the lack of a
+    /// load says anything.
+    pub fn history_starts(&self) -> impl Iterator<Item = (Harness, u64)> + '_ {
+        self.history_starts
+            .iter()
+            .map(|(&harness, &at)| (harness, at))
+    }
+
     /// Passes each new or changed transcript's loads to `store`.
     ///
     /// A file counts as read only once `store` succeeds, so a failed write is
@@ -387,13 +469,23 @@ impl LoadScanner {
                 Harness::Claude => claude_file_loads(&file.path, session),
                 Harness::Codex => codex_file_loads(&file.path, session),
             };
-            match loads {
-                Ok(loads) if loads.is_empty() => {}
-                Ok(loads) => store(&loads)?,
+            let found = match loads {
+                Ok(found) => found,
                 Err(e) => {
                     warn!(path = %file.path.display(), error = %e, "Skipping unreadable session file");
                     continue;
                 }
+            };
+            if let Some(at) = found.first_record {
+                self.history_starts
+                    .entry(file.harness)
+                    .and_modify(|start| *start = at.min(*start))
+                    .or_insert(at);
+            }
+            self.unconfirmed
+                .insert(file.path.clone(), found.unconfirmed);
+            if !found.loads.is_empty() {
+                store(&found.loads)?;
             }
             self.done.insert(file.path, file.stamp);
         }

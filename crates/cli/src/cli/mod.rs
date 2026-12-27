@@ -191,7 +191,7 @@ pub enum Commands {
         #[arg(long = "skill-dir", value_name = "DIR")]
         skill_dirs: Vec<PathBuf>,
     },
-    /// Copies skills from `~/.claude` into `~/.codex/skills` (Codex discovery root).
+    /// Copies skills from `~/.claude` into `~/.agents/skills`, where Codex loads user skills.
     #[command(alias = "sync-from-claude")]
     Sync {
         /// Include marketplace content (uninstalled plugins).

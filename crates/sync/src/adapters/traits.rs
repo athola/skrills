@@ -149,6 +149,13 @@ pub trait AgentAdapter: Send + Sync {
         Ok(WriteReport::default())
     }
 
+    /// Folder names of the plugin skills this target can load from a mirrored
+    /// or imported plugin. A flat copy outside this set may be the only one.
+    /// `None` when the target cannot tell.
+    fn mirrored_skill_folders(&self) -> Option<std::collections::HashSet<String>> {
+        None
+    }
+
     /// Removes the folders an older skrills release wrote for `skills`, given
     /// as `(skill name, folder it is written to now)`, under the names that
     /// release used. With `dry_run` only names them in warnings. Only a target
@@ -230,13 +237,12 @@ pub trait AgentAdapter: Send + Sync {
 
     /// Whether an interactive sync may ask about `kind` one item at a time.
     ///
-    /// Rejecting a changed item hands the writer the target's own read-back
-    /// copy, which is only safe when writing it back leaves the file as it
-    /// was. A target that rewrites on write (names, frontmatter, merged
-    /// blocks) keeps the default: one question for the whole category, and a
-    /// rejection skips the category's writer entirely. An adapter opts a
-    /// category in only after `tests/interactive_round_trip.rs` shows
-    /// byte-identical round trips for it.
+    /// A rejected item is left out of the batch, which is only safe when the
+    /// writer leaves absent items as they are. A target that sweeps or
+    /// rewrites them (merged blocks, stale copies) keeps the default: one
+    /// question for the whole category, and a rejection skips the category's
+    /// writer entirely. An adapter opts a category in only after
+    /// `tests/interactive_round_trip.rs` covers it.
     fn decision_scope(&self, _kind: crate::decision::ItemKind) -> crate::decision::DecisionScope {
         crate::decision::DecisionScope::WholeCategory
     }
@@ -314,6 +320,9 @@ impl AgentAdapter for Box<dyn AgentAdapter> {
     }
     fn remove_flat_skill_copies(&self, folders: &[String], dry_run: bool) -> Result<WriteReport> {
         (**self).remove_flat_skill_copies(folders, dry_run)
+    }
+    fn mirrored_skill_folders(&self) -> Option<std::collections::HashSet<String>> {
+        (**self).mirrored_skill_folders()
     }
     fn remove_legacy_skill_folders(
         &self,

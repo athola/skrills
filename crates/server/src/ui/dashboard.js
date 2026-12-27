@@ -60,18 +60,20 @@
     let askedForToken = false;
 
     async function apiFetch(url) {
-        const headers = authToken ? { 'Authorization': 'Bearer ' + authToken } : {};
-        const res = await fetch(url, { headers });
-        if (res.status === 401 && !askedForToken) {
+        const sent = authToken;
+        const send = token => fetch(url, { headers: token ? { 'Authorization': 'Bearer ' + token } : {} });
+        const res = await send(sent);
+        if (res.status !== 401) return res;
+        if (authToken === sent && !askedForToken) {
             askedForToken = true;
             const entered = window.prompt('This skrills server needs its auth token:');
             if (entered) {
                 authToken = entered.trim();
                 try { sessionStorage.setItem(TOKEN_KEY, authToken); } catch (e) { /* storage blocked: keep it in memory */ }
-                return fetch(url, { headers: { 'Authorization': 'Bearer ' + authToken } });
             }
         }
-        return res;
+        // Requests already in flight when the token was entered retry with it.
+        return authToken === sent ? res : send(authToken);
     }
 
     const byId = id => document.getElementById(id);

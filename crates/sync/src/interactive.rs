@@ -12,11 +12,11 @@
 //! nobody agreed to it, so it is treated as rejected and reported as
 //! [`SkipReason::Unconfirmed`].
 //!
-//! A rejected item is never simply dropped from what the writer sees. Writers
-//! sweep what is absent from their input (stale copies, `.skrills-synced`
-//! markers), so a dropped changed item would be deleted from the target.
-//! Rejecting a changed item substitutes the target's own copy; only a new
-//! item, which has no target copy to lose, is dropped.
+//! A rejected item is left out of what the writer is given, so the target's
+//! copy is not rewritten: reading it and writing it back loses what the
+//! adapter's reader does not carry. Only a category whose writer leaves
+//! absent items alone may be asked per item; one that sweeps them is a single
+//! question, and a rejection skips the writer.
 
 use crate::common::{Command, McpServer};
 use crate::conflict::{item_hash, server_hash, Ledger};
@@ -235,9 +235,6 @@ impl<'a> Gate<'a> {
                 None => &mut resolved.unconfirmed,
             };
             turned_down.push(item.name.clone());
-            if let Some(current) = existing {
-                resolved.items.push(current.clone());
-            }
         }
         Ok(resolved)
     }
@@ -338,14 +335,7 @@ impl<'a> Gate<'a> {
                 None => &mut unconfirmed,
             };
             turned_down.push(name.clone());
-            match existing {
-                Some(current) => {
-                    kept.insert(name.clone(), current.clone());
-                }
-                None => {
-                    kept.remove(name);
-                }
-            }
+            kept.remove(name);
         }
         Ok((kept, declined, unconfirmed))
     }

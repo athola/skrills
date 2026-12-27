@@ -332,13 +332,33 @@ fn collect_skills_from(
     collect_skills_with_hasher(roots, dup_log, max_depth, file_hash)
 }
 
+/// Which skills that stand for the same one are dropped.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Dedup {
+    /// Same relative path, or same frontmatter name and similar description.
+    ByIdentity,
+    /// Only a file already listed.
+    ByPath,
+}
+
 fn collect_skills_with_hasher(
+    roots: &[SkillRoot],
+    dup_log: Option<&mut Vec<DuplicateInfo>>,
+    max_depth: usize,
+    hash_fn: HashFn,
+) -> Result<Vec<SkillMeta>> {
+    collect_deduped(roots, dup_log, max_depth, hash_fn, Dedup::ByIdentity)
+}
+
+fn collect_deduped(
     roots: &[SkillRoot],
     mut dup_log: Option<&mut Vec<DuplicateInfo>>,
     max_depth: usize,
     hash_fn: HashFn,
+    dedup: Dedup,
 ) -> Result<Vec<SkillMeta>> {
     let mut skills = Vec::new();
+    let mut listed = std::collections::HashSet::new();
     let mut seen: std::collections::HashMap<String, (String, String)> =
         std::collections::HashMap::new(); // name -> (source, root)
                                           // Frontmatter-name-based dedup: catches duplicates across roots with different paths
@@ -441,6 +461,20 @@ fn collect_skills_with_hasher(
             .collect::<Result<Vec<_>>>()?;
 
         for (name, path, hash, frontmatter_name, description) in metas.into_iter().flatten() {
+            if dedup == Dedup::ByPath {
+                if listed.insert(path.clone()) {
+                    skills.push(SkillMeta {
+                        name,
+                        path,
+                        source: root_cfg.source.clone(),
+                        root: root.clone(),
+                        hash,
+                        description,
+                        frontmatter_name,
+                    });
+                }
+                continue;
+            }
             if let Some((seen_src, seen_root)) = seen.get(&name) {
                 if let Some(dup_log) = dup_log.as_mut() {
                     dup_log.push(DuplicateInfo {
@@ -541,6 +575,15 @@ pub fn discover_skills_with_depth(
     max_depth: usize,
 ) -> Result<Vec<SkillMeta>> {
     collect_skills_from(roots, dup_log, max_depth)
+}
+
+/// Every skill file under `roots`, each path once.
+///
+/// [`discover_skills`] keeps one of the skills that stand for the same one,
+/// which hides a plugin's newer version behind its older one. Cleanup compares
+/// them, so it needs them all.
+pub fn discover_every_copy(roots: &[SkillRoot]) -> Result<Vec<SkillMeta>> {
+    collect_deduped(roots, None, DEFAULT_MAX_DEPTH, file_hash, Dedup::ByPath)
 }
 
 /// Collects agent metadata from the provided roots.
@@ -2664,5 +2707,29 @@ Content
                 SkillSource::Cursor,
             ]
         );
+    }
+
+    /// Cleanup has to see the newer version to call the older one old.
+    #[test]
+    fn every_copy_keeps_the_skills_discovery_deduplicates() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path().join("cache");
+        for version in ["1.0.0", "2.0.0"] {
+            let dir = root.join("m/p").join(version).join("skills/a");
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(
+                dir.join("SKILL.md"),
+                "---\nname: a\ndescription: Does it\n---\n",
+            )
+            .unwrap();
+        }
+        let root = SkillRoot {
+            root,
+            source: SkillSource::Cache,
+        };
+        // Listed twice, as a `--skill-dir` that repeats a root would.
+        let roots = [root.clone(), root];
+        assert_eq!(discover_skills(&roots, None).unwrap().len(), 1);
+        assert_eq!(discover_every_copy(&roots).unwrap().len(), 2);
     }
 }

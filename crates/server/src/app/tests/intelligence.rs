@@ -450,6 +450,11 @@ fn create_skill_reports_a_tool_error_when_empirical_generation_finds_no_sessions
         .structured_content
         .expect("structured content should be present");
     assert_eq!(structured["success"], json!(false));
+    let errors = structured["errors"].to_string();
+    assert!(
+        errors.contains("Session history directory not found"),
+        "{errors}"
+    );
 }
 
 /// Session parsing in `create-skill` is blocking file I/O. Run inline on the
@@ -542,36 +547,32 @@ fn test_search_skills_github_requires_query() {
     );
 }
 
-/// Tests for search_skills_github_tool - default limit
-/// GIVEN a SkillService
-/// WHEN search_skills_github_tool is called without limit
-/// THEN it should use default limit of 10
+/// GIVEN a stored answer for a limit of 10, and offline mode
+/// WHEN search_skills_github_tool is called without a limit
+/// THEN that answer is replayed: any other default would miss the cache
 #[test]
 fn test_search_skills_github_default_limit() {
+    let _guard = crate::test_support::env_guard();
+    let temp = tempfile::tempdir().unwrap();
+    let cache_base = temp.path().join("cache");
+    let _home = crate::test_support::set_env_var("HOME", temp.path().to_str());
+    let _xdg = crate::test_support::set_env_var("XDG_CACHE_HOME", cache_base.to_str());
+    let _local = crate::test_support::set_env_var("LOCALAPPDATA", cache_base.to_str());
+    let _offline = crate::test_support::set_env_var("SKRILLS_OFFLINE", Some("1"));
+    let cache = skrills_tome::cache::ResearchCache::open().unwrap();
+    crate::app::offline::remember(
+        Some(&cache),
+        "search-skills-github",
+        &crate::app::offline::query_key("rust async", 10),
+        "rust async",
+        &json!([]),
+    );
     let service = SkillService::new_with_ttl(Vec::new(), Duration::from_secs(1)).unwrap();
 
-    // This will make a network call, so we can only test the args are accepted
-    let args = json!({
-        "query": "rust async"
-    })
-    .as_object()
-    .cloned()
-    .unwrap();
+    let args = json!({"query": "rust async"}).as_object().cloned().unwrap();
+    let result = service.search_skills_github_tool_sync(args).unwrap();
 
-    // The call may fail due to network/rate limits, but shouldn't fail on validation
-    let result = service.search_skills_github_tool_sync(args);
-    if let Err(e) = &result {
-        let err_msg = e.to_string();
-        // Rate limit errors are expected network failures, not validation errors
-        let is_rate_limit = err_msg.contains("rate limit");
-        let is_validation_error =
-            err_msg.to_lowercase().contains("missing") || err_msg.contains("required");
-        assert!(
-            is_rate_limit || !is_validation_error,
-            "Validation should accept missing limit, got: {}",
-            err_msg
-        );
-    }
+    assert!(result.structured_content.unwrap()["cache_notice"].is_string());
 }
 
 // -------------------------------------------------------------------------
@@ -840,44 +841,6 @@ fn test_intelligence_tools_handle_empty_skills() {
     assert_eq!(
         structured.get("total_found").and_then(|v| v.as_u64()),
         Some(0)
-    );
-}
-
-/// Tests that create_skill handles empirical method gracefully
-/// GIVEN a SkillService
-/// WHEN create_skill_tool is called with empirical method but no session data
-/// THEN it should return appropriate error or preview message
-#[test]
-fn test_create_skill_empirical_without_sessions() {
-    let _guard = crate::test_support::env_guard();
-    let temp = tempdir().unwrap();
-
-    // Use RAII guard for HOME env var - automatic cleanup on drop
-    let _home_guard = crate::test_support::set_env_var("HOME", Some(temp.path().to_str().unwrap()));
-
-    let service = SkillService::new_with_ttl(Vec::new(), Duration::from_secs(1)).unwrap();
-
-    let args = json!({
-        "name": "test-skill",
-        "description": "A test skill",
-        "method": "empirical",
-        "dry_run": true
-    })
-    .as_object()
-    .cloned()
-    .unwrap();
-
-    let result = service.create_skill_tool_sync(args).unwrap();
-
-    // Should succeed but indicate insufficient data
-    let structured = result.structured_content.unwrap();
-    let errors = structured.get("errors").and_then(|v| v.as_array());
-    let preview = structured.get("preview").and_then(|v| v.as_bool());
-
-    // Either errors about missing sessions or preview mode
-    assert!(
-        (errors.is_some() && !errors.unwrap().is_empty()) || preview == Some(true),
-        "Expected errors or preview mode for empirical without sessions"
     );
 }
 
@@ -1405,4 +1368,21 @@ fn suggested_skill_names_are_valid_directory_names() {
     assert_eq!(skill_slug("C#"), "csharp");
     assert_eq!(skill_slug("Objective C"), "objective-c");
     assert_eq!(skill_slug("Node.js"), "node-js");
+}
+
+/// A half-written SKILL.md would make every retry report "already exists".
+#[test]
+fn a_failed_skill_write_leaves_nothing_behind() {
+    use super::super::intelligence::write_new_file;
+    use std::io::Write;
+    let temp = tempdir().unwrap();
+    let path = temp.path().join("SKILL.md");
+
+    write_new_file(&path, |file| {
+        file.write_all(b"half")?;
+        Err(std::io::Error::other("disk full"))
+    })
+    .unwrap_err();
+
+    assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 0);
 }

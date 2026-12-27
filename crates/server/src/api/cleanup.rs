@@ -3,11 +3,11 @@
 //! It only suggests. Deleting stays with `skrills prune`, run on the machine,
 //! which snapshots first.
 
-use super::skills::{load_skills, ApiState};
+use super::skills::ApiState;
 use axum::{extract::State, http::StatusCode, routing::get, Json, Router};
 use serde::Serialize;
 use skrills_discovery::cleanup::{suggest_cleanup, CleanupItem, CleanupReason, LastUse, LastUses};
-use skrills_discovery::SkillMeta;
+use skrills_discovery::{discover_every_copy, skill_roots_or_default, RootSettings, SkillMeta};
 use skrills_metrics::MetricsCollector;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -147,22 +147,27 @@ fn plugin_and_version(dir: &Path) -> String {
 async fn get_cleanup(
     State(state): State<Arc<CleanupState>>,
 ) -> Result<Json<CleanupReport>, StatusCode> {
-    let skills = load_skills(&state.skills).await?;
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_secs());
     let metrics = Arc::clone(&state.metrics);
-    tokio::task::spawn_blocking(move || report(&skills, &metrics, now))
-        .await
-        .map_err(|e| {
-            tracing::warn!(error = %e, "Cleanup task panicked");
-            StatusCode::INTERNAL_SERVER_ERROR
-        })?
-        .map(Json)
-        .map_err(|e| {
-            tracing::warn!(error = %e, "Could not read skill loads for cleanup");
-            StatusCode::INTERNAL_SERVER_ERROR
-        })
+    tokio::task::spawn_blocking(move || {
+        // Not the `/api/skills` list, which keeps one copy of a skill: old
+        // versions and copies are what is being looked for.
+        let roots = skill_roots_or_default(&state.skills.skill_dirs, &RootSettings::from_env()?);
+        let skills = discover_every_copy(&roots)?;
+        anyhow::Ok(report(&skills, &metrics, now)?)
+    })
+    .await
+    .map_err(|e| {
+        tracing::warn!(error = %e, "Cleanup task panicked");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?
+    .map(Json)
+    .map_err(|e| {
+        tracing::warn!(error = %e, "Could not build the cleanup report");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })
 }
 
 /// Create the cleanup API route.
@@ -245,5 +250,41 @@ mod tests {
             ["claude"],
             "Codex history covers the window"
         );
+    }
+
+    /// From files on disk: `/api/skills` keeps one of the two versions, and
+    /// cleanup has to see both.
+    #[test]
+    fn the_route_reports_an_old_plugin_version_it_finds_on_disk() {
+        let _env = crate::test_support::env_guard();
+        let home = tempfile::tempdir().unwrap();
+        let _home = crate::test_support::set_env_var("HOME", home.path().to_str());
+        let cache = home.path().join("plugins/cache");
+        for version in ["1.0.0", "2.0.0"] {
+            let dir = cache.join("m/p").join(version).join("skills/a");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join("SKILL.md"),
+                "---\nname: a\ndescription: Does it\n---\n",
+            )
+            .unwrap();
+        }
+        let state = Arc::new(CleanupState {
+            skills: Arc::new(ApiState::new(vec![cache])),
+            metrics: Arc::new(MetricsCollector::in_memory().unwrap()),
+        });
+
+        // A runtime of its own, so the env guard is not held across an await.
+        let Json(report) = tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(get_cleanup(State(state)))
+            .unwrap();
+
+        assert_eq!(report.installed, 2);
+        let [group] = &report.groups[..] else {
+            panic!("{report:?}");
+        };
+        assert_eq!(group.reason, CleanupReason::OldVersion, "{report:?}");
+        assert_eq!(group.items[0].name, "p 1.0.0");
     }
 }

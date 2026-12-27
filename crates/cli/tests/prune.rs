@@ -585,3 +585,108 @@ fn a_symlinked_skill_directory_is_never_followed_or_deleted() {
         "the link target was deleted"
     );
 }
+
+/// A Codex log that opens `age_days` ago and, if `load` is given, reads that
+/// skill that many days ago.
+fn seed_codex(home: &Path, age_days: u64, load: Option<(&str, u64)>) {
+    let dir = home.join(".codex/sessions/2026/01/01");
+    fs::create_dir_all(&dir).unwrap();
+    let mut lines = vec![format!(
+        r#"{{"type":"session_meta","timestamp":"{}","payload":{{}}}}"#,
+        rfc3339(now() - age_days * DAY)
+    )];
+    if let Some((skill, load_age)) = load {
+        let args = format!(r#"{{\"cmd\":\"cat ~/.codex/skills/{skill}/SKILL.md\"}}"#);
+        lines.push(format!(
+            r#"{{"type":"response_item","timestamp":"{}","payload":{{"type":"function_call","name":"exec_command","call_id":"c","arguments":"{args}"}}}}"#,
+            rfc3339(now() - load_age * DAY)
+        ));
+    }
+    fs::write(dir.join("rollout.jsonl"), lines.join("\n")).unwrap();
+}
+
+/// The CLI's history starts with its first record, not its first load.
+#[test]
+fn apply_refuses_when_a_cli_with_no_loads_has_a_short_history() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = seed_skill(home.path(), "codex-skill");
+    seed_sessions(home.path(), &[("other", 400)]);
+    seed_codex(home.path(), 10, None);
+
+    let output = prune(home.path(), &["--apply", "--yes"]);
+
+    assert!(!output.status.success(), "{}", stdout(&output));
+    assert!(stderr(&output).contains("Codex history only starts"));
+    assert!(dir.exists());
+}
+
+#[test]
+fn apply_runs_when_a_clis_logs_are_long_and_its_first_load_recent() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = seed_skill(home.path(), "unused-skill");
+    seed_sessions(home.path(), &[("other", 400)]);
+    seed_codex(home.path(), 400, Some(("other", 10)));
+
+    let output = prune(home.path(), &["--apply", "--yes"]);
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(!dir.exists());
+}
+
+/// A subagent's call that never got its result, which only the load scanner
+/// reads, still keeps the skill.
+#[test]
+fn a_skill_call_without_a_result_keeps_the_skill() {
+    let home = tempfile::tempdir().unwrap();
+    seed_skill(home.path(), "running-skill");
+    seed_sessions(home.path(), &[("other", 5)]);
+    let dir = home
+        .path()
+        .join(".claude/projects/fixture-project/session/subagents");
+    fs::create_dir_all(&dir).unwrap();
+    let call = format!(
+        r#"{{"type":"assistant","timestamp":"{}","message":{{"role":"assistant","content":[{{"type":"tool_use","id":"t1","name":"Skill","input":{{"skill":"running-skill"}}}}]}}}}"#,
+        rfc3339(now() - DAY)
+    );
+    fs::write(dir.join("agent-1.jsonl"), call).unwrap();
+
+    let output = prune(home.path(), &["--suggest"]);
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(
+        !stdout(&output).contains("running-skill"),
+        "{}",
+        stdout(&output)
+    );
+}
+
+#[test]
+fn cursor_and_copilot_skills_are_protected_not_called_unused() {
+    let home = tempfile::tempdir().unwrap();
+    seed_sessions(home.path(), &[("other", 400)]);
+    for tool in [".cursor", ".copilot"] {
+        let root = home.path().join(tool).join("skills");
+        let dir = seed_skill_in(&root, "their-skill");
+
+        let output = skrills(
+            home.path(),
+            &[
+                "prune",
+                "--apply",
+                "--yes",
+                "--skill-dir",
+                root.to_str().unwrap(),
+            ],
+        );
+        assert!(output.status.success(), "{}", stderr(&output));
+        assert!(dir.exists(), "{tool}: {}", stdout(&output));
+
+        let output = skrills(
+            home.path(),
+            &["prune", "--suggest", "--skill-dir", root.to_str().unwrap()],
+        );
+        let report = stdout(&output);
+        let (_, protected) = report.split_once("Stale but protected").unwrap();
+        assert!(protected.contains("no use is recorded"), "{report}");
+    }
+}

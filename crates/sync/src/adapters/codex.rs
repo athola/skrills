@@ -100,7 +100,9 @@ impl CodexAdapter {
 
         match enable_skills_flag(&content)? {
             Some(updated) => {
-                super::utils::write_config(&path, updated.as_bytes(), false)?;
+                // Private from the start: the MCP phase keeps this mode and
+                // writes `env` secrets into the file.
+                super::utils::write_config(&path, updated.as_bytes(), true)?;
                 Ok(true)
             }
             None => Ok(false),

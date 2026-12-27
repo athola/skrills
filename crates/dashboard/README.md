@@ -1,6 +1,6 @@
 # skrills-dashboard
 
-Terminal UI and browser dashboard for skrills skill visualization and metrics.
+Terminal dashboard for skrills skill visualization and metrics.
 
 ## Features
 
@@ -9,7 +9,6 @@ Terminal UI and browser dashboard for skrills skill visualization and metrics.
 - Sync operation tracking
 - MCP server panel showing discovered servers, transport type, and tool filters (`allowed_tools`/`disabled_tools`)
 - TUI built with Ratatui for terminal rendering
-- Browser UI rendered via Leptos SSR, served alongside MCP on the HTTP transport
 
 ## Public Modules
 
@@ -23,20 +22,18 @@ The `app` and `ui` modules are re-exported as `pub` for embedding in custom tool
 Access via the `skrills` CLI:
 
 ```bash
-# Terminal dashboard
-skrills tui
-
-# Browser dashboard (served on the MCP HTTP port)
-skrills serve
-# then open http://localhost:<port>/ in a browser
+skrills dashboard
 ```
+
+The browser dashboard is part of `skrills-server`: run `skrills serve --http 127.0.0.1:3000 --open`.
 
 Or embed as a library:
 
 ```rust
 use skrills_dashboard::Dashboard;
 
-let dashboard = Dashboard::new()?;
+// Skill directories to scan; empty means the default ones.
+let dashboard = Dashboard::new(vec![])?;
 dashboard.run().await?;
 ```
 

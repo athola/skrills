@@ -15,15 +15,15 @@ This document provides an overview of the release and distribution process for t
 
 ## Asset Naming Convention
 
-Release assets follow the naming convention `skrills-<target>.tar.gz`. The executable binary is at the root of the archive and is named `skrills` (or `skrills.exe` for Windows builds).
+Release assets are named `skrills-<target>.tar.gz`, or `skrills-<target>.zip` for Windows. Each has a `skrills-<target>.sha256` checksum beside it. The executable binary is at the root of the archive and is named `skrills` (or `skrills.exe` for Windows builds).
 
 ## Installers
 
-The provided `curl` (for macOS/Linux) and `PowerShell` (for Windows) installation scripts automatically select the correct release asset by querying the GitHub API. These installers also register the MCP server by adding `type = "stdio"` to both `~/.codex/mcp_servers.json` and `~/.codex/config.toml`. The default GitHub repository is `athola/skrills`, but this can be overridden by setting the `SKRILLS_GH_REPO` environment variable.
+The provided `curl` (for macOS/Linux) and `PowerShell` (for Windows) installation scripts select the release asset by querying the GitHub API, verify its checksum, and run `skrills setup` to register the MCP server. They stop with an error on a platform that has no release asset. The default GitHub repository is `athola/skrills`, but this can be overridden by setting the `SKRILLS_GH_REPO` environment variable.
 
 ## Continuous Integration (CI)
 
-GitHub Actions are configured to build and upload release assets when `v*` tags are pushed. At the same time, the `mdBook` documentation is automatically deployed to GitHub Pages in the CI pipeline.
+GitHub Actions are configured to build and upload release assets when `v*` tags are pushed. `release.yml` first checks that the tag matches the `skrills` crate version, so a mistagged commit creates no release. At the same time, the `mdBook` documentation is automatically deployed to GitHub Pages in the CI pipeline.
 
 ### crates.io Publishing
 - `publish-crates.yml` publishes the crates. `release.yml` calls it after a tag's GitHub release is published.
@@ -47,7 +47,7 @@ Publish tags oldest first. Runs wait for each other in start order (the workflow
 - The `watch` feature, which provides filesystem watching, is enabled by default.
 - For minimal builds, run `cargo build` with the `--no-default-features` flag or use `make build-min`.
 
-Maintainer notes regarding artifact layout can be found in [`docs/release-artifacts.md`](docs/release-artifacts.md).
+Maintainer notes regarding artifact layout can be found in [`docs/release-artifacts.md`](https://github.com/athola/skrills/blob/master/docs/release-artifacts.md).
 
 ## Recent Releases
 

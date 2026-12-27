@@ -13,9 +13,22 @@ use skrills_server::app::SkillService;
 use skrills_server::tool_schemas::all_tools;
 use skrills_server::trace::stdio_with_optional_trace;
 use skrills_state::{cache_ttl, load_manifest_settings};
+use std::future::Future;
 use std::path::PathBuf;
 use std::time::Duration;
 use tokio::runtime::Runtime;
+
+use crate::shutdown_signal::StopSignals;
+
+/// How long an exiting server waits for its subagent runs to be killed, and
+/// again for them to be recorded. A client that closed stdin may follow up
+/// with SIGKILL within seconds, so this stays short.
+#[cfg(feature = "subagents")]
+const RUN_SHUTDOWN_WAIT: Duration = Duration::from_secs(3);
+
+/// How long an exiting server waits for its blocking threads. One reads
+/// stdin and returns only when the client closes it.
+const RUNTIME_SHUTDOWN_WAIT: Duration = Duration::from_millis(500);
 
 /// Persist analytics to cache file on server exit.
 /// Called when auto-persist is enabled and the server is shutting down.
@@ -209,6 +222,69 @@ impl<F: FnMut()> Drop for OnExit<F> {
     }
 }
 
+/// The subagent services behind a running server, noted as each is built so
+/// their runs can be ended when it stops.
+#[derive(Clone, Default)]
+struct SubagentRuns {
+    #[cfg(feature = "subagents")]
+    services:
+        std::sync::Arc<std::sync::Mutex<Vec<std::sync::Arc<skrills_subagents::SubagentService>>>>,
+}
+
+impl SubagentRuns {
+    /// Notes `service`'s subagent service and passes `service` on.
+    fn track(&self, service: SkillService) -> SkillService {
+        #[cfg(feature = "subagents")]
+        if let Some(subagents) = service.subagents() {
+            self.services
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(subagents);
+        }
+        service
+    }
+
+    /// Kills every live run and records it as interrupted.
+    async fn shut_down(&self) {
+        #[cfg(feature = "subagents")]
+        {
+            let services =
+                std::mem::take(&mut *self.services.lock().unwrap_or_else(|e| e.into_inner()));
+            for service in services {
+                service.shut_down(RUN_SHUTDOWN_WAIT).await;
+            }
+        }
+    }
+}
+
+/// Runs `server` until it ends by itself or a SIGINT or SIGTERM arrives, then
+/// ends the subagent runs, which would otherwise outlive the process.
+///
+/// A signal that arrives once the orderly exit is under way ends the process
+/// at once. After a server that ended by itself the first one is let pass: a
+/// client that closes stdin commonly sends SIGTERM right after.
+async fn serve_until_stopped(
+    server: impl Future<Output = Result<()>>,
+    runs: &SubagentRuns,
+) -> Result<()> {
+    let mut signals = StopSignals::listen()?;
+    let (result, signalled) = tokio::select! {
+        result = server => (result, false),
+        signal = signals.recv() => {
+            tracing::info!(target: "skrills::serve", ?signal, "stopping the server");
+            (Ok(()), true)
+        }
+    };
+    tokio::spawn(async move {
+        if !signalled {
+            signals.recv().await;
+        }
+        signals.exit_on_next().await;
+    });
+    runs.shut_down().await;
+    result
+}
+
 /// Handle the `serve` command.
 pub(crate) fn handle_serve_command(options: ServeOptions) -> Result<()> {
     for warning in ignored_flag_warnings(&options) {
@@ -273,7 +349,8 @@ pub(crate) fn handle_serve_command(options: ServeOptions) -> Result<()> {
             "Auto-persist enabled, analytics will be saved on server exit"
         );
     }
-    let _persist_on_exit = OnExit::new(auto_persist_on_exit, persist_analytics_on_exit);
+    let persist_on_exit = OnExit::new(auto_persist_on_exit, persist_analytics_on_exit);
+    let runs = SubagentRuns::default();
 
     // HTTP transport mode
     if let Some(bind_addr) = http {
@@ -336,20 +413,23 @@ pub(crate) fn handle_serve_command(options: ServeOptions) -> Result<()> {
             let session_roots = project_roots.clone();
 
             let api_skill_dirs = skill_dirs.clone();
-            return rt.block_on(async move {
-                skrills_server::http_transport::serve_http_with_security(
-                    move || {
-                        SkillService::new_with_ttl(merge_extra_dirs(&skill_dirs_clone), ttl)
-                            .map(|service| restrict_project_dirs(service, session_roots.as_deref()))
-                            .map_err(std::io::Error::other)
-                    },
-                    &bind_addr,
-                    security,
-                    merge_extra_dirs(&api_skill_dirs),
-                    open_browser,
-                )
-                .await
-            });
+            let session_runs = runs.clone();
+            let server = skrills_server::http_transport::serve_http_with_security(
+                move || {
+                    SkillService::new_with_ttl(merge_extra_dirs(&skill_dirs_clone), ttl)
+                        .map(|service| restrict_project_dirs(service, session_roots.as_deref()))
+                        .map(|service| session_runs.track(service))
+                        .map_err(std::io::Error::other)
+                },
+                &bind_addr,
+                security,
+                merge_extra_dirs(&api_skill_dirs),
+                open_browser,
+            );
+            let result = rt.block_on(serve_until_stopped(server, &runs));
+            drop(persist_on_exit);
+            rt.shutdown_timeout(RUNTIME_SHUTDOWN_WAIT);
+            return result;
         }
 
         #[cfg(not(feature = "http-transport"))]
@@ -373,10 +453,10 @@ pub(crate) fn handle_serve_command(options: ServeOptions) -> Result<()> {
     // Default: stdio transport
     // Skill reads, validations and syncs go to ~/.skrills/metrics.db, which
     // the dashboard of an HTTP server reads.
-    let service = restrict_project_dirs(
+    let service = runs.track(restrict_project_dirs(
         SkillService::new_with_ttl(merge_extra_dirs(&skill_dirs), ttl)?.with_persistent_metrics(),
         project_roots.as_deref(),
-    );
+    ));
 
     #[cfg(feature = "watch")]
     let _watcher = if watch {
@@ -386,23 +466,20 @@ pub(crate) fn handle_serve_command(options: ServeOptions) -> Result<()> {
     };
 
     let transport = stdio_with_optional_trace(trace_wire);
-    let running = rt.block_on(async {
-        serve_server(service, transport)
+    let server = async {
+        let running = serve_server(service, transport)
             .await
-            .map_err(|e| anyhow!("failed to start server: {e}"))
-    })?;
-
-    rt.block_on(async {
+            .map_err(|e| anyhow!("failed to start server: {e}"))?;
         running
             .waiting()
             .await
-            .map_err(|e| anyhow!("server task ended: {e}"))
-    })?;
-
-    #[cfg(feature = "watch")]
-    drop(_watcher);
-
-    Ok(())
+            .map_err(|e| anyhow!("server task ended: {e}"))?;
+        Ok(())
+    };
+    let result = rt.block_on(serve_until_stopped(server, &runs));
+    drop(persist_on_exit);
+    rt.shutdown_timeout(RUNTIME_SHUTDOWN_WAIT);
+    result
 }
 
 #[cfg(test)]

@@ -84,12 +84,17 @@ mod tests {
         std::fs::create_dir_all(&claude).unwrap();
         std::fs::create_dir_all(&codex).unwrap();
         let call = r#"{"type":"assistant","timestamp":"2026-12-01T10:00:00Z","message":{"content":[{"type":"tool_use","id":"ID","name":"Skill","input":{"skill":"p:x"}}]}}"#;
+        let result =
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"ID"}]}}"#;
         let log = [
             format!(r#"{{"type":"user","message":{{"role":"user","content":"{SECRET}"}}}}"#),
             call.replace("ID", "a"),
+            result.replace("ID", "a"),
             call.replace("ID", "b"),
+            result.replace("ID", "b"),
             r#"{"type":"system","subtype":"compact_boundary"}"#.to_string(),
             call.replace("ID", "c"),
+            result.replace("ID", "c"),
         ];
         std::fs::write(claude.join("s1.jsonl"), log.join("\n")).unwrap();
         let args = r#"{\"cmd\":\"cat ~/.codex/skills/plugins/cache/m/p/1.0.0/skills/x/SKILL.md\"}"#;

@@ -102,9 +102,13 @@ async fn auth_middleware(
     let uri = req.uri().path();
     // The dashboard page and its assets hold no data, and a browser cannot
     // attach a token to a navigation. The page sends the token on every API
-    // call it makes, so only the page itself is let through.
+    // call it makes, so only the page itself is let through. The assets are
+    // named one by one: an unknown `/static/` path reaches the MCP service.
     if matches!(*req.method(), Method::GET | Method::HEAD)
-        && (uri == "/" || uri.starts_with("/static/"))
+        && matches!(
+            uri,
+            "/" | "/static/dashboard.js" | "/static/style.css" | "/static/mascot.png"
+        )
     {
         return next.run(req).await;
     }
@@ -1388,6 +1392,31 @@ mod tests {
                     let token = token.clone();
                     auth_middleware(token, req, next)
                 }))
+        }
+
+        /// Only the dashboard's own files are public: any other path under
+        /// `/static/` falls through to the MCP service.
+        #[tokio::test]
+        async fn only_the_dashboard_assets_skip_auth() {
+            for (path, public) in [
+                ("/", true),
+                ("/static/dashboard.js", true),
+                ("/static/style.css", true),
+                ("/static/mascot.png", true),
+                ("/static/nope", false),
+            ] {
+                let req = Request::builder().uri(path).body(Body::empty()).unwrap();
+                let status = test_app("secret-token")
+                    .oneshot(req)
+                    .await
+                    .unwrap()
+                    .status();
+                assert_eq!(
+                    status != StatusCode::UNAUTHORIZED,
+                    public,
+                    "{path}: {status}"
+                );
+            }
         }
 
         #[tokio::test]

@@ -654,6 +654,11 @@ impl SkillService {
                 .get("direction")
                 .and_then(|v| v.as_str())
                 .unwrap_or("both");
+            if !["from", "to", "both"].contains(&direction) {
+                return Err(invalid_params(format!(
+                    "Unknown direction: {direction}. Use 'from', 'to', or 'both'"
+                )));
+            }
 
             let node = kg.get_node(node_id)?;
             let mut edges_from = Vec::new();

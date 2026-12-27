@@ -17,7 +17,7 @@ use thiserror::Error;
 use time::OffsetDateTime;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
-use tokio::sync::{oneshot, Mutex, Semaphore};
+use tokio::sync::{oneshot, Mutex, Semaphore, TryAcquireError};
 
 use crate::backend::{spawn_run, AdapterCapabilities, BackendAdapter};
 use crate::cli_detection::{default_cli_binary, normalize_cli_binary};
@@ -262,6 +262,14 @@ pub(crate) struct CliProcess {
     cancel: oneshot::Sender<()>,
 }
 
+impl CliProcess {
+    /// Tells the task running the child to kill it. The task may have
+    /// finished already, which leaves nothing to cancel.
+    pub(crate) fn cancel(self) {
+        let _ = self.cancel.send(());
+    }
+}
+
 /// Cancel signals for live CLI children, keyed by run.
 ///
 /// Shared by every adapter the service builds, so `stop-run` can reach a child
@@ -273,8 +281,7 @@ pub(crate) async fn cancel_cli_process(processes: &CliProcessMap, run_id: RunId)
     let process = processes.lock().await.remove(&run_id);
     match process {
         Some(process) => {
-            // The receiver is gone only when the run already finished.
-            let _ = process.cancel.send(());
+            process.cancel();
             true
         }
         None => false,
@@ -903,11 +910,16 @@ impl BackendAdapter for CodexCliAdapter {
 
     async fn run(&self, mut request: RunRequest, store: Arc<dyn RunStore>) -> Result<RunId> {
         request.backend = self.backend();
-        let permit = self.slots.clone().try_acquire_owned().map_err(|_| {
-            anyhow::anyhow!(
-                "too many concurrent CLI subagent runs; wait for one to finish or stop one"
-            )
-        })?;
+        let permit = self
+            .slots
+            .clone()
+            .try_acquire_owned()
+            .map_err(|e| match e {
+                TryAcquireError::NoPermits => anyhow::anyhow!(
+                    "too many concurrent CLI subagent runs; wait for one to finish or stop one"
+                ),
+                TryAcquireError::Closed => anyhow::anyhow!("the server is shutting down"),
+            })?;
         let adapter = CodexCliAdapter::with_shared_state(
             self.config.clone(),
             self.processes.clone(),
@@ -928,9 +940,10 @@ impl BackendAdapter for CodexCliAdapter {
     }
 
     async fn stop(&self, run_id: RunId, store: Arc<dyn RunStore>) -> Result<bool> {
-        let stopped = store.stop(run_id).await?;
+        // The child is killed even when the stop could not be saved.
+        let stopped = store.stop(run_id).await;
         cancel_cli_process(&self.processes, run_id).await;
-        Ok(stopped)
+        stopped
     }
 }
 
@@ -939,20 +952,7 @@ mod tests {
     use super::*;
     use crate::store::MemRunStore;
     use crate::store::RunRecord;
-    use std::sync::LazyLock;
-    use tokio::sync::Mutex;
-
-    static ENV_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
-
-    async fn env_guard() -> tokio::sync::MutexGuard<'static, ()> {
-        ENV_LOCK.lock().await
-    }
-
-    fn env_guard_blocking() -> tokio::sync::MutexGuard<'static, ()> {
-        ENV_LOCK.blocking_lock()
-    }
-
-    use skrills_test_utils::{set_env_var, EnvVarGuard};
+    use skrills_test_utils::{env_guard, set_env_var, EnvVarGuard};
 
     fn set_cli_env(client: Option<&str>, cli_binary: Option<&str>) -> Vec<EnvVarGuard> {
         vec![
@@ -966,6 +966,14 @@ mod tests {
             set_env_var("CODEX_CLI", None),
             set_env_var("CODEX_HOME", None),
         ]
+    }
+
+    /// An adapter built with Codex as the detected client. The environment is
+    /// read only here, so the env lock is not held across an `.await`.
+    fn codex_adapter() -> CodexCliAdapter {
+        let _guard = env_guard();
+        let _env_guards = set_cli_env(Some("codex"), None);
+        CodexCliAdapter::new()
     }
 
     /// Wait for a run to complete (not in Running state) with polling.
@@ -1001,7 +1009,7 @@ mod tests {
 
     #[test]
     fn test_cli_config_default() {
-        let _guard = env_guard_blocking();
+        let _guard = env_guard();
         let _env_guards = set_cli_env(None, None);
         let config = CliConfig::default();
         assert_eq!(config.binary, "claude");
@@ -1013,7 +1021,7 @@ mod tests {
 
     #[test]
     fn test_cli_config_from_env_auto_uses_client_hint() {
-        let _guard = env_guard_blocking();
+        let _guard = env_guard();
         let _env_guards = set_cli_env(Some("codex"), Some("auto"));
         let config = CliConfig::from_env();
         assert_eq!(config.binary, "codex");
@@ -1040,7 +1048,7 @@ mod tests {
 
     #[test]
     fn test_codex_cli_adapter_new() {
-        let _guard = env_guard_blocking();
+        let _guard = env_guard();
         let _env_guards = set_cli_env(Some("codex"), None);
         let adapter = CodexCliAdapter::new();
         assert_eq!(adapter.config.binary, "codex");
@@ -1049,7 +1057,7 @@ mod tests {
     /// M319: `SKRILLS_CLI_TIMEOUT_MS=0` falls back to the default.
     #[test]
     fn cli_timeout_env_zero_uses_the_default() {
-        let _guard = env_guard_blocking();
+        let _guard = env_guard();
         let _t = set_env_var("SKRILLS_CLI_TIMEOUT_MS", Some("0"));
         assert_eq!(
             CliConfig::from_env().timeout,
@@ -1066,7 +1074,7 @@ mod tests {
 
     #[test]
     fn test_codex_cli_adapter_backend() {
-        let _guard = env_guard_blocking();
+        let _guard = env_guard();
         let _env_guards = set_cli_env(Some("codex"), None);
         let adapter = CodexCliAdapter::new();
         assert_eq!(adapter.backend(), BackendKind::Codex);
@@ -1074,7 +1082,7 @@ mod tests {
 
     #[test]
     fn test_codex_cli_adapter_capabilities() {
-        let _guard = env_guard_blocking();
+        let _guard = env_guard();
         let _env_guards = set_cli_env(Some("codex"), None);
         let adapter = CodexCliAdapter::new();
         let caps = adapter.capabilities();
@@ -1087,9 +1095,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_codex_cli_adapter_list_templates() {
-        let _guard = env_guard().await;
-        let _env_guards = set_cli_env(Some("codex"), None);
-        let adapter = CodexCliAdapter::new();
+        let adapter = codex_adapter();
         let templates = adapter.list_templates().await.unwrap();
 
         assert_eq!(templates.len(), 1);
@@ -1103,7 +1109,7 @@ mod tests {
 
     #[test]
     fn test_build_command_args_codex() {
-        let _guard = env_guard_blocking();
+        let _guard = env_guard();
         let _env_guards = set_cli_env(Some("codex"), None);
         let adapter = CodexCliAdapter::new();
         let args = adapter.build_command_args("test prompt");
@@ -1260,10 +1266,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_status_returns_run_status() {
-        let _guard = env_guard().await;
-        let _env_guards = set_cli_env(Some("codex"), None);
         let store: Arc<dyn RunStore> = Arc::new(MemRunStore::new());
-        let adapter = CodexCliAdapter::new();
+        let adapter = codex_adapter();
 
         // Create a run directly in the store
         let request = RunRequest {
@@ -1284,10 +1288,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_stop_cancels_run() {
-        let _guard = env_guard().await;
-        let _env_guards = set_cli_env(Some("codex"), None);
         let store: Arc<dyn RunStore> = Arc::new(MemRunStore::new());
-        let adapter = CodexCliAdapter::new();
+        let adapter = codex_adapter();
 
         // A run with no live process: only the store changes.
         let request = RunRequest {
@@ -1310,10 +1312,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_history_returns_runs() {
-        let _guard = env_guard().await;
-        let _env_guards = set_cli_env(Some("codex"), None);
         let store: Arc<dyn RunStore> = Arc::new(MemRunStore::new());
-        let adapter = CodexCliAdapter::new();
+        let adapter = codex_adapter();
 
         // Create some runs
         for i in 0..3 {
@@ -1476,6 +1476,16 @@ mod tests {
 
         fn poll_deadline() -> std::time::Instant {
             std::time::Instant::now() + POLL_DEADLINE
+        }
+
+        /// Runs `body` on its own runtime, for a test that holds the std env
+        /// lock while the child is spawned.
+        fn block_on(body: impl std::future::Future<Output = ()>) {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(body);
         }
 
         /// A run of `body` as a shell script. The adapter passes the prompt as
@@ -1765,11 +1775,10 @@ mod tests {
         /// M256: a known CLI gets its prompt on stdin, not in argv.
         #[tokio::test]
         async fn known_cli_receives_the_prompt_on_stdin() {
-            use std::os::unix::fs::PermissionsExt as _;
             let dir = tempfile::tempdir().unwrap();
             let fake = dir.path().join("claude");
-            std::fs::write(&fake, "#!/bin/sh\necho \"args:$*\"\ncat\n").unwrap();
-            std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+            // The name picks the prompt's route, so this one has to be exec'd.
+            crate::test_support::write_executable(&fake, "#!/bin/sh\necho \"args:$*\"\ncat\n");
             let adapter = CodexCliAdapter::with_config(CliConfig::new(fake.to_str().unwrap()));
             let store: Arc<dyn RunStore> = Arc::new(MemRunStore::new());
             let mut request = RunRequest {
@@ -1912,47 +1921,52 @@ mod tests {
         }
 
         /// RT-12: server secrets must not reach the child's environment.
-        #[tokio::test]
-        async fn server_secrets_are_not_inherited() {
-            let _guard = env_guard().await;
+        #[test]
+        fn server_secrets_are_not_inherited() {
+            let _guard = env_guard();
             let _secret = skrills_test_utils::set_env_var("SKRILLS_CODEX_API_KEY", Some("leak"));
-            let store: Arc<dyn RunStore> = Arc::new(MemRunStore::new());
-            let (script, config) =
-                script_config("echo \"key=${SKRILLS_CODEX_API_KEY:-unset} path=${PATH:+set}\"");
-            let adapter = CodexCliAdapter::with_config(config.with_env("EXPLICIT", "yes"));
+            block_on(async {
+                let store: Arc<dyn RunStore> = Arc::new(MemRunStore::new());
+                let (script, config) =
+                    script_config("echo \"key=${SKRILLS_CODEX_API_KEY:-unset} path=${PATH:+set}\"");
+                let adapter = CodexCliAdapter::with_config(config.with_env("EXPLICIT", "yes"));
 
-            let run_id = adapter
-                .run(request_for(&script), store.clone())
-                .await
-                .unwrap();
-            wait_for_completion(&store, run_id, Duration::from_secs(10)).await;
-            let run = store.run(run_id).await.unwrap().unwrap();
-            assert_eq!(completion_text(&run), "key=unset path=set");
+                let run_id = adapter
+                    .run(request_for(&script), store.clone())
+                    .await
+                    .unwrap();
+                wait_for_completion(&store, run_id, Duration::from_secs(10)).await;
+                let run = store.run(run_id).await.unwrap().unwrap();
+                assert_eq!(completion_text(&run), "key=unset path=set");
+            });
         }
 
         /// M324: credentials the `claude` and `codex` CLIs document reach
         /// the child.
-        #[tokio::test]
-        async fn cli_auth_variables_are_inherited() {
-            let _guard = env_guard().await;
+        #[test]
+        fn cli_auth_variables_are_inherited() {
+            let _guard = env_guard();
             let _oauth = skrills_test_utils::set_env_var("CLAUDE_CODE_OAUTH_TOKEN", Some("oauth"));
             let _bedrock = skrills_test_utils::set_env_var("CLAUDE_CODE_USE_BEDROCK", Some("1"));
             let _codex = skrills_test_utils::set_env_var("CODEX_API_KEY", Some("ck"));
-            let store: Arc<dyn RunStore> = Arc::new(MemRunStore::new());
-            let (script, config) = script_config(
-                "echo \"${CLAUDE_CODE_OAUTH_TOKEN:-unset} ${CLAUDE_CODE_USE_BEDROCK:-unset} ${CODEX_API_KEY:-unset}\"",
-            );
-            let adapter = CodexCliAdapter::with_config(config);
-            let run_id = adapter
-                .run(request_for(&script), store.clone())
-                .await
-                .unwrap();
-            wait_for_completion(&store, run_id, Duration::from_secs(10)).await;
-            let run = store.run(run_id).await.unwrap().unwrap();
-            assert_eq!(completion_text(&run), "oauth 1 ck");
+            block_on(async {
+                let store: Arc<dyn RunStore> = Arc::new(MemRunStore::new());
+                let (script, config) = script_config(
+                    "echo \"${CLAUDE_CODE_OAUTH_TOKEN:-unset} ${CLAUDE_CODE_USE_BEDROCK:-unset} ${CODEX_API_KEY:-unset}\"",
+                );
+                let adapter = CodexCliAdapter::with_config(config);
+                let run_id = adapter
+                    .run(request_for(&script), store.clone())
+                    .await
+                    .unwrap();
+                wait_for_completion(&store, run_id, Duration::from_secs(10)).await;
+                let run = store.run(run_id).await.unwrap().unwrap();
+                assert_eq!(completion_text(&run), "oauth 1 ck");
+            });
         }
 
-        /// A store whose `stream` writes fail, to drive the error path.
+        /// A store whose `stream` writes and stops fail, to drive the error
+        /// paths.
         struct FailingStreamStore(MemRunStore);
 
         #[async_trait]
@@ -1978,9 +1992,26 @@ mod tests {
             async fn history(&self, limit: usize) -> Result<Vec<RunRecord>> {
                 self.0.history(limit).await
             }
-            async fn stop(&self, run_id: RunId) -> Result<bool> {
-                self.0.stop(run_id).await
+            async fn stop(&self, _run_id: RunId) -> Result<bool> {
+                anyhow::bail!("disk full")
             }
+        }
+
+        /// A stop that could not be saved must still kill the child.
+        #[tokio::test]
+        async fn stop_kills_the_child_when_the_store_fails() {
+            let store: Arc<dyn RunStore> = Arc::new(FailingStreamStore(MemRunStore::new()));
+            let (script, config) = script_config("exec sleep 30");
+            let adapter = CodexCliAdapter::with_config(config);
+            let run_id = adapter
+                .run(request_for(&script), store.clone())
+                .await
+                .unwrap();
+            let pid = child_pid(&store, run_id).await;
+
+            assert!(adapter.stop(run_id, store.clone()).await.is_err());
+
+            assert!(wait_until_gone(pid).await, "child {pid} survived stop");
         }
 
         /// RT-10: a store error while streaming must not orphan the child.

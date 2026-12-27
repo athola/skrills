@@ -128,20 +128,16 @@ fn score_skill(skill: &SkillMeta, content: &str) -> SkillScoreResult {
     }
 }
 
-/// Handle the skill-score command.
-pub(crate) fn handle_skill_score_command(
-    name: Option<String>,
-    skill_dirs: Vec<PathBuf>,
-    format: OutputFormat,
+/// The scores of the skills `name` selects, lowest first, keeping only those
+/// under `below_threshold` when one is given.
+fn score_selected(
+    skills: &[SkillMeta],
+    name: Option<&str>,
     below_threshold: Option<u8>,
-) -> Result<()> {
-    let roots = crate::commands::skill_roots_for(&skill_dirs)?;
-    let skills = discover_skills(&roots, None)?;
-    let skills_to_score = select_skills(&skills, name.as_deref())?;
-
+) -> Result<Vec<SkillScoreResult>> {
     let mut results: Vec<SkillScoreResult> = Vec::new();
 
-    for skill in skills_to_score {
+    for skill in select_skills(skills, name)? {
         let content = match std::fs::read_to_string(&skill.path) {
             Ok(c) => c,
             Err(e) => {
@@ -164,6 +160,19 @@ pub(crate) fn handle_skill_score_command(
     }
 
     results.sort_by_key(|a| a.total_score);
+    Ok(results)
+}
+
+/// Handle the skill-score command.
+pub(crate) fn handle_skill_score_command(
+    name: Option<String>,
+    skill_dirs: Vec<PathBuf>,
+    format: OutputFormat,
+    below_threshold: Option<u8>,
+) -> Result<()> {
+    let roots = crate::commands::skill_roots_for(&skill_dirs)?;
+    let skills = discover_skills(&roots, None)?;
+    let results = score_selected(&skills, name.as_deref(), below_threshold)?;
 
     if format.is_json() {
         println!("{}", serde_json::to_string_pretty(&results)?);
@@ -238,25 +247,15 @@ mod tests {
 
     #[test]
     fn score_filters_by_skill_name() {
-        let _g = env_guard();
-        let fixture = TestFixture::new().expect("fixture");
-        let _home = fixture.home_guard();
+        let tmp = tempfile::tempdir().unwrap();
+        for name in ["target-skill", "other-skill"] {
+            write_skill(tmp.path(), name, "# Body\n");
+        }
+        let skills = discovered_under(tmp.path());
 
-        fixture
-            .create_skill_with_frontmatter("target-skill", "Target", "Content")
-            .expect("create target");
-        fixture
-            .create_skill_with_frontmatter("other-skill", "Other", "Content")
-            .expect("create other");
+        let scored = score_selected(&skills, Some("target-skill"), None).unwrap();
 
-        let result = handle_skill_score_command(
-            Some("target-skill".to_string()),
-            vec![fixture.claude_skills.clone()],
-            OutputFormat::Json,
-            None,
-        );
-
-        result.expect("score filter by name should succeed");
+        assert_eq!(names(&scored), ["target-skill/SKILL.md"]);
     }
 
     #[test]
@@ -279,30 +278,22 @@ mod tests {
 
     #[test]
     fn score_filters_by_threshold() {
-        let _g = env_guard();
-        let fixture = TestFixture::new().expect("fixture");
-        let _home = fixture.home_guard();
-
-        fixture
-            .create_skill("poor-skill", "no frontmatter here")
-            .expect("create poor");
-
-        fixture
-            .create_skill_with_frontmatter(
-                "good-skill",
-                "A detailed description with more than 100 characters to maximize the description quality score component",
-                "# Good Skill\n\nContent",
-            )
-            .expect("create good");
-
-        let result = handle_skill_score_command(
-            None,
-            vec![fixture.claude_skills.clone()],
-            OutputFormat::Json,
-            Some(50),
+        let tmp = tempfile::tempdir().unwrap();
+        write_skill(tmp.path(), "poor-skill", "no frontmatter here\n");
+        write_skill(
+            tmp.path(),
+            "good-skill",
+            "---\nname: good-skill\ndescription: A detailed description with more than 100 characters to maximize the description quality score component\n---\n# Good\n",
         );
+        let skills = discovered_under(tmp.path());
 
-        result.expect("score filter by threshold should succeed");
+        let scored = score_selected(&skills, None, Some(50)).unwrap();
+
+        assert_eq!(names(&scored), ["poor-skill/SKILL.md"]);
+    }
+
+    fn names(scored: &[SkillScoreResult]) -> Vec<&str> {
+        scored.iter().map(|s| s.name.as_str()).collect()
     }
 
     fn discovered_under(dir: &std::path::Path) -> Vec<skrills_discovery::SkillMeta> {
