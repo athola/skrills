@@ -69,6 +69,23 @@ pub struct SkillLoadReport {
     pub recent: Vec<SkillLoadEvent>,
 }
 
+/// How the scans that fill the store are going.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LoadScanStatus {
+    /// Unix time the first scan of every transcript finished. Until then, a
+    /// skill without a load may only be waiting for its transcript.
+    pub first_completed_at: Option<u64>,
+    /// Unix time of the latest scan, whether or not it succeeded.
+    pub last_scan_at: Option<u64>,
+    /// Why the latest scan failed; `None` if it succeeded.
+    pub last_error: Option<String>,
+}
+
+/// SQLite integers are signed; a later time than fits is as good as the limit.
+fn sql_time(at: u64) -> i64 {
+    i64::try_from(at).unwrap_or(i64::MAX)
+}
+
 /// Session ids are only unique within a harness.
 const COUNTS: &str = "COUNT(*), COUNT(DISTINCT harness || ':' || session_id)";
 
@@ -82,6 +99,9 @@ fn count_at(row: &Row<'_>, at: usize) -> rusqlite::Result<LoadCount> {
 impl MetricsCollector {
     /// Stores loads not already stored, and returns how many were new.
     ///
+    /// A stored load named without its plugin takes the name with it: the
+    /// plugin of a synced copy may be known only at a later read.
+    ///
     /// # Errors
     /// Returns an error if the database write fails; nothing is stored then.
     pub fn record_skill_loads(&self, loads: &[NewSkillLoad<'_>]) -> Result<usize> {
@@ -94,14 +114,23 @@ impl MetricsCollector {
                     (event_key, harness, session_id, skill_name, loaded_at)
                  VALUES (?1, ?2, ?3, ?4, ?5)",
             )?;
+            let mut name_plugin = tx.prepare(
+                "UPDATE skill_loads SET skill_name = ?2
+                 WHERE event_key = ?1 AND instr(skill_name, ':') = 0
+                   AND substr(?2, -length(skill_name) - 1) = ':' || skill_name",
+            )?;
             for load in loads {
-                added += insert.execute((
+                let new = insert.execute((
                     load.event_key,
                     load.harness,
                     load.session_id,
                     load.skill_name,
                     load.loaded_at.and_then(|at| i64::try_from(at).ok()),
                 ))?;
+                if new == 0 && load.skill_name.contains(':') {
+                    name_plugin.execute((load.event_key, load.skill_name))?;
+                }
+                added += new;
             }
         }
         tx.commit()?;
@@ -194,18 +223,104 @@ impl MetricsCollector {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// The earliest dated load of each harness: how far back "never loaded"
-    /// can speak for.
+    /// Records that a transcript of `harness` has a record from `at`. Only the
+    /// earliest is kept.
+    ///
+    /// # Errors
+    /// Returns an error if the database write fails.
+    pub fn record_history_start(&self, harness: &str, at: u64) -> Result<()> {
+        self.connection().execute(
+            "INSERT INTO load_history (harness, first_record_at) VALUES (?1, ?2)
+             ON CONFLICT (harness) DO UPDATE
+                 SET first_record_at = MIN(first_record_at, excluded.first_record_at)",
+            (harness, sql_time(at)),
+        )?;
+        Ok(())
+    }
+
+    /// The earliest record of each harness, whether a transcript's or a stored
+    /// load's: how far back "never loaded" can speak for.
     ///
     /// # Errors
     /// Returns an error if the query fails.
     pub fn load_history_starts(&self) -> Result<BTreeMap<String, u64>> {
         let conn = self.connection();
         let mut query = conn.prepare(
-            "SELECT harness, MIN(loaded_at) FROM skill_loads
-             WHERE loaded_at IS NOT NULL GROUP BY harness",
+            "SELECT harness, MIN(at) FROM (
+                 SELECT harness, loaded_at AS at FROM skill_loads WHERE loaded_at IS NOT NULL
+                 UNION ALL SELECT harness, first_record_at FROM load_history
+             ) GROUP BY harness",
         )?;
         let rows = query.query_map([], |row| Ok((row.get(0)?, row.get::<_, i64>(1)? as u64)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Records a scan of every transcript that ended at `at`, with the error
+    /// that stopped it if it did not finish.
+    ///
+    /// # Errors
+    /// Returns an error if the database write fails.
+    pub fn record_load_scan(&self, at: u64, outcome: std::result::Result<(), &str>) -> Result<()> {
+        let completed_at = outcome.is_ok().then(|| sql_time(at));
+        self.connection().execute(
+            "INSERT INTO load_scans (id, first_completed_at, last_scan_at, last_error)
+             VALUES (1, ?1, ?2, ?3)
+             ON CONFLICT (id) DO UPDATE SET
+                 first_completed_at = COALESCE(first_completed_at, excluded.first_completed_at),
+                 last_scan_at = excluded.last_scan_at,
+                 last_error = excluded.last_error",
+            (completed_at, sql_time(at), outcome.err()),
+        )?;
+        Ok(())
+    }
+
+    /// How the scans are going; all `None` before the first one ends.
+    ///
+    /// # Errors
+    /// Returns an error if the query fails.
+    pub fn load_scan_status(&self) -> Result<LoadScanStatus> {
+        let conn = self.connection();
+        let mut query =
+            conn.prepare("SELECT first_completed_at, last_scan_at, last_error FROM load_scans")?;
+        let mut rows = query.query_map([], |row| {
+            let time =
+                |at| Ok::<_, rusqlite::Error>(row.get::<_, Option<i64>>(at)?.map(|t| t as u64));
+            Ok(LoadScanStatus {
+                first_completed_at: time(0)?,
+                last_scan_at: time(1)?,
+                last_error: row.get(2)?,
+            })
+        })?;
+        Ok(rows.next().transpose()?.unwrap_or_default())
+    }
+
+    /// Remembers transcripts whose loads are stored, as path and stamp, so a
+    /// restart need not read them again.
+    ///
+    /// # Errors
+    /// Returns an error if the database write fails; nothing is stored then.
+    pub fn record_read_transcripts(&self, read: &[(&str, &str)]) -> Result<()> {
+        let conn = self.connection();
+        let tx = conn.unchecked_transaction()?;
+        {
+            let mut insert = tx
+                .prepare("INSERT OR REPLACE INTO read_transcripts (path, stamp) VALUES (?1, ?2)")?;
+            for transcript in read {
+                insert.execute(*transcript)?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The transcripts given to [`Self::record_read_transcripts`].
+    ///
+    /// # Errors
+    /// Returns an error if the query fails.
+    pub fn read_transcripts(&self) -> Result<Vec<(String, String)>> {
+        let conn = self.connection();
+        let mut query = conn.prepare("SELECT path, stamp FROM read_transcripts")?;
+        let rows = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 }
@@ -321,5 +436,83 @@ mod tests {
         );
         let starts = metrics.load_history_starts().unwrap();
         assert_eq!((starts["claude"], starts["codex"]), (5, 9));
+    }
+
+    /// A CLI can have months of transcripts and not one skill load.
+    #[test]
+    fn history_starts_at_the_first_transcript_record_not_the_first_load() {
+        let metrics = MetricsCollector::in_memory().unwrap();
+        metrics
+            .record_skill_loads(&[load("a", "claude", "s1", "x", 50)])
+            .unwrap();
+        for (harness, at) in [("claude", 40), ("codex", 30), ("codex", 20), ("codex", 60)] {
+            metrics.record_history_start(harness, at).unwrap();
+        }
+        let starts = metrics.load_history_starts().unwrap();
+        assert_eq!((starts["claude"], starts["codex"]), (40, 20));
+
+        // Loads stored before their transcripts were deleted reach further.
+        metrics
+            .record_skill_loads(&[load("b", "claude", "s0", "x", 10)])
+            .unwrap();
+        assert_eq!(metrics.load_history_starts().unwrap()["claude"], 10);
+    }
+
+    #[test]
+    fn scan_status_keeps_the_first_success_and_the_latest_error() {
+        let metrics = MetricsCollector::in_memory().unwrap();
+        assert_eq!(
+            metrics.load_scan_status().unwrap(),
+            LoadScanStatus::default()
+        );
+        let status = |first_completed_at, last_scan_at, last_error: Option<&str>| LoadScanStatus {
+            first_completed_at,
+            last_scan_at: Some(last_scan_at),
+            last_error: last_error.map(str::to_string),
+        };
+
+        metrics.record_load_scan(5, Err("disk full")).unwrap();
+        let expected = status(None, 5, Some("disk full"));
+        assert_eq!(metrics.load_scan_status().unwrap(), expected);
+
+        metrics.record_load_scan(6, Ok(())).unwrap();
+        assert_eq!(
+            metrics.load_scan_status().unwrap(),
+            status(Some(6), 6, None)
+        );
+
+        metrics.record_load_scan(7, Err("locked")).unwrap();
+        let expected = status(Some(6), 7, Some("locked"));
+        assert_eq!(metrics.load_scan_status().unwrap(), expected);
+    }
+
+    #[test]
+    fn read_transcripts_are_remembered_with_their_latest_stamp() {
+        let metrics = MetricsCollector::in_memory().unwrap();
+        metrics
+            .record_read_transcripts(&[("/t/a.jsonl", "1"), ("/t/b.jsonl", "1")])
+            .unwrap();
+        metrics
+            .record_read_transcripts(&[("/t/a.jsonl", "2")])
+            .unwrap();
+        let mut read = metrics.read_transcripts().unwrap();
+        read.sort();
+        let pair = |path: &str, stamp: &str| (path.to_string(), stamp.to_string());
+        assert_eq!(read, [pair("/t/a.jsonl", "2"), pair("/t/b.jsonl", "1")]);
+    }
+
+    /// The plugin of a synced copy may only be known when its transcript is
+    /// read again.
+    #[test]
+    fn a_stored_load_takes_the_name_with_its_plugin_and_keeps_it() {
+        let metrics = MetricsCollector::in_memory().unwrap();
+        let named = |name| load("codex:id:x", "codex", "s1", name, 1);
+        assert_eq!(metrics.record_skill_loads(&[named("x")]).unwrap(), 1);
+        for name in ["p:x", "x", "p:other"] {
+            assert_eq!(metrics.record_skill_loads(&[named(name)]).unwrap(), 0);
+            let report = metrics.skill_load_report(1).unwrap();
+            assert_eq!(report.total.loads, 1);
+            assert_eq!(report.skills[0].skill_name, "p:x");
+        }
     }
 }

@@ -101,7 +101,8 @@ mod tests {
         let log = format!(
             r#"{{"type":"response_item","timestamp":"2026-12-01T11:00:00Z","payload":{{"type":"function_call","name":"exec_command","call_id":"d","arguments":"{args}"}}}}"#
         );
-        std::fs::write(codex.join("r1.jsonl"), log).unwrap();
+        let output = r#"{"type":"response_item","payload":{"type":"function_call_output","call_id":"d","output":"Exit code: 0\nOutput:\n"}}"#;
+        std::fs::write(codex.join("r1.jsonl"), format!("{log}\n{output}")).unwrap();
     }
 
     #[test]

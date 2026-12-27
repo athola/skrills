@@ -70,6 +70,19 @@ pub fn agent_roots(extra_dirs: &[PathBuf]) -> Result<Vec<SkillRoot>> {
     Ok(roots)
 }
 
+/// `roots` and the Cursor rules of the project in `cwd`, if it has any:
+/// everything `skill-diff` compares.
+pub fn skill_diff_roots(mut roots: Vec<SkillRoot>, cwd: &Path) -> Vec<SkillRoot> {
+    let root = cwd.join(".cursor/rules");
+    if root.is_dir() && !roots.iter().any(|listed| listed.root == root) {
+        roots.push(SkillRoot {
+            root,
+            source: SkillSource::Cursor,
+        });
+    }
+    roots
+}
+
 /// Collects skills from configured directories.
 pub fn collect_skills(extra_dirs: &[PathBuf]) -> Result<Vec<SkillMeta>> {
     discover_skills(&skill_roots_from_env(extra_dirs)?, None)
@@ -184,32 +197,6 @@ pub fn resolve_agent<'a>(spec: &str, agents: &'a [AgentMeta]) -> Result<&'a Agen
     }
 }
 
-/// Reads a prefix of a file's content, appending "…" if truncated.
-pub fn read_prefix(path: &Path, max: usize) -> Result<String> {
-    use std::io::Read;
-    let mut file = fs::File::open(path)?;
-    // One byte past `max` tells a file of exactly `max` bytes from a longer one.
-    let mut buf = Vec::with_capacity(max.saturating_add(1));
-    file.by_ref()
-        .take((max as u64).saturating_add(1))
-        .read_to_end(&mut buf)?;
-    let truncated = buf.len() > max;
-    if truncated {
-        buf.truncate(max);
-        // Drop a character the cut split rather than show U+FFFD.
-        if let Err(e) = std::str::from_utf8(&buf) {
-            if e.error_len().is_none() {
-                buf.truncate(e.valid_up_to());
-            }
-        }
-    }
-    let mut s = String::from_utf8_lossy(&buf).into_owned();
-    if truncated {
-        s.push('…');
-    }
-    Ok(s)
-}
-
 /// Calculates the relative path from one path to another.
 pub fn relative_path(from: &Path, to: &Path) -> Option<PathBuf> {
     diff_paths(to, from)
@@ -218,7 +205,6 @@ pub fn relative_path(from: &Path, to: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tempfile::tempdir;
 
     fn env_guard() -> std::sync::MutexGuard<'static, ()> {
         skrills_test_utils::env_guard()
@@ -270,6 +256,27 @@ mod tests {
             root: PathBuf::from("/tmp"),
             hash: "x".to_string(),
         }
+    }
+
+    #[test]
+    fn skill_diff_roots_add_the_projects_cursor_rules_once() {
+        let project = tempfile::tempdir().unwrap();
+        let first = SkillRoot {
+            root: PathBuf::from("/h/.codex/skills"),
+            source: SkillSource::Codex,
+        };
+        assert_eq!(
+            skill_diff_roots(vec![first.clone()], project.path()).len(),
+            1
+        );
+
+        let rules = project.path().join(".cursor/rules");
+        fs::create_dir_all(&rules).unwrap();
+        let roots = skill_diff_roots(vec![first], project.path());
+        assert_eq!(roots.len(), 2);
+        assert_eq!(roots[1].root, rules);
+        assert_eq!(roots[1].source, SkillSource::Cursor);
+        assert_eq!(skill_diff_roots(roots, project.path()).len(), 2);
     }
 
     /// `foo` used to be reported ambiguous whenever `foobar` existed, so it
@@ -369,21 +376,6 @@ mod tests {
                     && r.root == temp.path().join(".cursor/skills")),
             "{roots:?}"
         );
-    }
-
-    /// A file of exactly `max` bytes is complete, and a cut must not split a
-    /// UTF-8 character into U+FFFD.
-    #[test]
-    fn read_prefix_marks_only_real_truncation_on_a_char_boundary() {
-        let temp = tempdir().unwrap();
-        let exact = temp.path().join("exact.md");
-        fs::write(&exact, "abcd").unwrap();
-        assert_eq!(read_prefix(&exact, 4).unwrap(), "abcd");
-
-        let long = temp.path().join("long.md");
-        fs::write(&long, "abcé more").unwrap(); // é is two bytes at 3..5
-        assert_eq!(read_prefix(&long, 4).unwrap(), "abc…");
-        assert_eq!(read_prefix(&long, 5).unwrap(), "abcé…");
     }
 
     #[test]

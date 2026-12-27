@@ -154,9 +154,45 @@ fn pid_is_alive(pid: u32) -> bool {
     }
 }
 
-/// No portable check without new dependencies; an unknown owner counts as
-/// alive, so its runs are left as they are.
-#[cfg(not(unix))]
+/// Whether a process with this pid exists, by `tasklist`, which ships with
+/// Windows.
+#[cfg(windows)]
+fn pid_is_alive(pid: u32) -> bool {
+    use std::os::windows::process::CommandExt;
+    /// Without it, a server that has no console flashes one.
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let listed = std::process::Command::new("tasklist")
+        .args(["/NH", "/FO", "CSV", "/FI", &format!("PID eq {pid}")])
+        .stdin(std::process::Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
+    match listed {
+        Ok(output) if output.status.success() => tasklist_names(&output.stdout, pid),
+        Ok(output) => {
+            tracing::warn!(pid, status = %output.status, "could not check whether a run's owner is alive; assuming it is");
+            true
+        }
+        Err(e) => {
+            tracing::warn!(pid, error = %e, "could not check whether a run's owner is alive; assuming it is");
+            true
+        }
+    }
+}
+
+/// Whether `tasklist /FO CSV` output has a row for `pid`. With no match it
+/// prints a sentence in the system's language and still succeeds.
+#[cfg(any(windows, test))]
+fn tasklist_names(output: &[u8], pid: u32) -> bool {
+    let pid = pid.to_string();
+    // `"name.exe","4242","Console","1","21,356 K"`: the session is a number too.
+    String::from_utf8_lossy(output)
+        .lines()
+        .any(|row| row.split("\",\"").nth(1) == Some(pid.as_str()))
+}
+
+/// No check here; an unknown owner counts as alive, so its runs are left as
+/// they are.
+#[cfg(not(any(unix, windows)))]
 fn pid_is_alive(_pid: u32) -> bool {
     true
 }
@@ -800,6 +836,18 @@ mod tests {
             .as_u64()
             .unwrap();
         assert_eq!(dropped_event_count(&record.events) as u64, first_n);
+    }
+
+    /// The image name can hold digits, and "no such task" is a sentence.
+    #[test]
+    fn tasklist_output_names_only_the_asked_pid() {
+        let row = b"\"skrills.exe\",\"4242\",\"Console\",\"1\",\"21,356 K\"\r\n";
+        assert!(tasklist_names(row, 4242));
+        assert!(!tasklist_names(row, 42));
+        assert!(!tasklist_names(row, 1));
+        let none = b"INFO: No tasks are running which match the specified criteria.\r\n";
+        assert!(!tasklist_names(none, 4242));
+        assert!(!tasklist_names(b"", 4242));
     }
 
     #[tokio::test]

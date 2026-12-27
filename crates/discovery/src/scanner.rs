@@ -745,15 +745,19 @@ pub fn skill_roots(home: &Path, settings: &RootSettings, extra: &[PathBuf]) -> V
             SkillSource::Codex => home.join(".codex/skills"),
             SkillSource::Mirror => home.join(".codex/skills-mirror"),
             SkillSource::Claude if settings.include_claude => home.join(".claude/skills"),
-            // Copilot reads the XDG path and the legacy one.
+            // The one Copilot reads and sync writes, then the places earlier
+            // syncs used.
             SkillSource::Copilot => {
-                if let Some(config_dir) = dirs::config_dir() {
-                    roots.push(SkillRoot {
-                        root: config_dir.join("copilot/skills"),
-                        source: SkillSource::Copilot,
-                    });
-                }
-                home.join(".copilot/skills")
+                let mut dirs = vec![crate::copilot_config_root(home)];
+                dirs.extend(dirs::config_dir().map(|dir| dir.join("copilot")));
+                dirs.push(home.join(".copilot"));
+                let mut listed = std::collections::HashSet::new();
+                dirs.retain(|dir| listed.insert(dir.clone()));
+                roots.extend(dirs.into_iter().map(|dir| SkillRoot {
+                    root: dir.join("skills"),
+                    source: SkillSource::Copilot,
+                }));
+                continue;
             }
             // Where Cursor loads skills and sync writes them.
             SkillSource::Cursor => home.join(".cursor/skills"),
@@ -771,11 +775,6 @@ pub fn skill_roots(home: &Path, settings: &RootSettings, extra: &[PathBuf]) -> V
     }
     roots.extend(extra_skill_roots(extra));
     roots
-}
-
-/// Every skill root under `home`, whatever the user's settings say.
-pub fn default_roots(home: &Path) -> Vec<SkillRoot> {
-    skill_roots(home, &RootSettings::all(), &[])
 }
 
 /// Builds skill roots from extra directories.
@@ -801,7 +800,8 @@ pub fn extra_skill_roots(extra: &[PathBuf]) -> Vec<SkillRoot> {
 /// - `.agents` component → `SkillSource::Agent`
 /// - `.claude` component → `SkillSource::Claude`
 /// - `.codex` component → `SkillSource::Codex`
-/// - `.copilot` or `copilot` component → `SkillSource::Copilot`
+/// - `.copilot` or `copilot` component, or under `COPILOT_HOME` →
+///   `SkillSource::Copilot`
 /// - `.cursor` component → `SkillSource::Cursor`
 /// - Otherwise → `SkillSource::Extra(index)`
 pub fn skill_roots_or_default(custom: &[PathBuf], settings: &RootSettings) -> Vec<SkillRoot> {
@@ -810,6 +810,7 @@ pub fn skill_roots_or_default(custom: &[PathBuf], settings: &RootSettings) -> Ve
             .map(|home| skill_roots(&home, settings, &[]))
             .unwrap_or_default()
     } else {
+        let copilot = dirs::home_dir().map(|home| crate::copilot_config_root(&home));
         custom
             .iter()
             .enumerate()
@@ -844,7 +845,10 @@ pub fn skill_roots_or_default(custom: &[PathBuf], settings: &RootSettings) -> Ve
                     SkillSource::Claude
                 } else if has_component(".codex") {
                     SkillSource::Codex
-                } else if has_component(".copilot") || has_component("copilot") {
+                } else if has_component(".copilot")
+                    || has_component("copilot")
+                    || copilot.as_ref().is_some_and(|dir| p.starts_with(dir))
+                {
                     SkillSource::Copilot
                 } else if has_component(".cursor") {
                     SkillSource::Cursor
@@ -1049,6 +1053,10 @@ mod tests {
     use super::*;
     use tempfile::tempdir;
 
+    fn every_root(home: &Path) -> Vec<SkillRoot> {
+        skill_roots(home, &RootSettings::all(), &[])
+    }
+
     #[test]
     fn test_extract_refs() {
         let md = "foo SKILL.md bar rules baz";
@@ -1058,9 +1066,9 @@ mod tests {
     }
 
     #[test]
-    fn default_roots_use_priority_order() {
+    fn roots_use_priority_order() {
         let tmp = tempdir().unwrap();
-        let roots = default_roots(tmp.path());
+        let roots = every_root(tmp.path());
         let labels: Vec<_> = roots.iter().map(|r| r.source.label()).collect();
         // Note: "copilot" appears twice - once for XDG path (~/.config/copilot/skills)
         // and once for legacy path (~/.copilot/skills) for multi-faceted discovery
@@ -1084,9 +1092,9 @@ mod tests {
     /// Cursor, Copilot CLI and others load them); `~/.agent/skills` is read by
     /// no tool.
     #[test]
-    fn default_roots_scan_the_shared_agents_skills_dir() {
+    fn roots_scan_the_shared_agents_skills_dir() {
         let home = Path::new("/home/user");
-        let roots: Vec<_> = default_roots(home).into_iter().map(|r| r.root).collect();
+        let roots: Vec<_> = every_root(home).into_iter().map(|r| r.root).collect();
         assert!(roots.contains(&home.join(".agents/skills")), "{roots:?}");
         assert!(!roots.contains(&home.join(".agent/skills")), "{roots:?}");
     }
@@ -2467,9 +2475,9 @@ Content
     }
 
     #[test]
-    fn default_roots_follow_default_priority_and_include_cursor_skills() {
+    fn roots_follow_default_priority_and_include_cursor_skills() {
         let home = Path::new("/home/user");
-        let roots = default_roots(home);
+        let roots = every_root(home);
         assert!(
             roots
                 .iter()
@@ -2636,17 +2644,33 @@ Content
         assert!(claude_only.contains(&"claude".to_string()));
         assert!(claude_only.contains(&"cache".to_string()));
         assert!(!claude_only.contains(&"marketplace".to_string()));
+    }
 
-        let pairs = |roots: Vec<SkillRoot>| -> Vec<(PathBuf, String)> {
-            roots
+    /// Sync and `create-skill` write to `$COPILOT_HOME/skills`.
+    #[test]
+    fn copilot_home_is_a_copilot_root_listed_once() {
+        let _guard = skrills_test_utils::env_guard();
+        let copilot_roots = |home: &Path| -> Vec<PathBuf> {
+            skill_roots(home, &RootSettings::default(), &[])
                 .into_iter()
-                .map(|r| (r.root, r.source.label()))
+                .filter(|r| r.source == SkillSource::Copilot)
+                .map(|r| r.root)
                 .collect()
         };
-        assert_eq!(
-            pairs(skill_roots(home, &RootSettings::all(), &[])),
-            pairs(default_roots(home))
-        );
+        let home = Path::new("/home/u");
+
+        let _custom = skrills_test_utils::set_env_var("COPILOT_HOME", Some("/data/copilot-cli"));
+        let roots = copilot_roots(home);
+        assert_eq!(roots[0], Path::new("/data/copilot-cli/skills"));
+        assert!(roots.contains(&home.join(".copilot/skills")), "{roots:?}");
+        let labelled =
+            skill_roots_or_default(&["/data/copilot-cli/skills".into()], &RootSettings::all());
+        assert_eq!(labelled[0].source, SkillSource::Copilot);
+
+        let _default = skrills_test_utils::set_env_var("COPILOT_HOME", Some("/home/u/.copilot"));
+        let roots = copilot_roots(home);
+        let legacy = home.join(".copilot/skills");
+        assert_eq!(roots.iter().filter(|root| **root == legacy).count(), 1);
     }
 
     #[test]

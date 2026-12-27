@@ -755,10 +755,9 @@ impl SubagentService {
             }
         }
         let stopped = self.store.stop(run_id).await;
-        // Kill the CLI child, if this run has one. API runs have no process;
-        // their late result is ignored because the run is already terminal.
-        // An HTTP run has no child: abort its request task instead. Done
-        // even when the stop could not be saved.
+        // Kill the CLI child, if this run has one. An API run has no process:
+        // abort its request task instead. Done even when the stop could not be
+        // saved.
         if !cancel_cli_process(&self.cli_processes, run_id).await {
             abort_run_task(run_id);
         }

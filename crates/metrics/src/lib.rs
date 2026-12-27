@@ -34,7 +34,9 @@ mod types;
 
 pub use collector::{MetricsCollector, StorageMode};
 pub use error::{MetricsError, Result};
-pub use loads::{LoadCount, NewSkillLoad, SkillLoadEvent, SkillLoadReport, SkillLoadStats};
+pub use loads::{
+    LoadCount, LoadScanStatus, NewSkillLoad, SkillLoadEvent, SkillLoadReport, SkillLoadStats,
+};
 pub use types::{
     AnalyticsSummary, MetricEvent, RuleAnalyticsSummary, RuleEffectiveness, RuleOutcome,
     RuleTriggerDetail, SkillStats, SyncDetail, SyncOperation, SyncStatus, SyncSummary, TopSkill,

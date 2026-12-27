@@ -231,8 +231,18 @@ mod tests {
                 load("b", "claude", "s001", now - 5),
             ])
             .unwrap();
+        // On disk: a directory that cannot be inspected is not suggested.
+        let root = tempfile::tempdir().unwrap();
         let skills: Vec<SkillMeta> = (0..150)
-            .map(|n| skill(&format!("/r/s{n:03}/SKILL.md"), &format!("does {n}")))
+            .map(|n| {
+                let path = root.path().join(format!("s{n:03}/SKILL.md"));
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(&path, format!("does {n}")).unwrap();
+                SkillMeta {
+                    root: root.path().to_path_buf(),
+                    ..skill(path.to_str().unwrap(), &format!("does {n}"))
+                }
+            })
             .collect();
 
         let report = report(&skills, &metrics, now).unwrap();

@@ -30,6 +30,7 @@
 #![warn(missing_docs)]
 
 pub mod cleanup;
+mod copilot;
 mod error;
 
 /// Structured error type for discovery operations (T2.7).
@@ -60,16 +61,17 @@ pub mod scanner;
 /// Types for skill metadata and sources.
 pub mod types;
 
+pub use copilot::{choose_copilot_root, copilot_config_root};
 pub use lookup::{
-    agent_roots, collect_agents, collect_skills, merge_extra_dirs, read_prefix, read_skill,
-    relative_path, resolve_agent, resolve_skill, skill_roots_from_env, DEFAULT_AGENT_RUN_TEMPLATE,
+    agent_roots, collect_agents, collect_skills, merge_extra_dirs, read_skill, relative_path,
+    resolve_agent, resolve_skill, skill_diff_roots, skill_roots_from_env,
+    DEFAULT_AGENT_RUN_TEMPLATE,
 };
 pub use scanner::{
-    default_priority, default_roots, discover_agents, discover_every_copy, discover_rules,
-    discover_skills, discover_skills_with_depth, extra_skill_roots, extract_refs_from_agents,
-    hash_file, is_skill_file, load_priority_override, priority_labels,
-    priority_labels_and_rank_map, priority_with_override, skill_roots, skill_roots_or_default,
-    RootSettings, DEFAULT_MAX_DEPTH,
+    default_priority, discover_agents, discover_every_copy, discover_rules, discover_skills,
+    discover_skills_with_depth, extra_skill_roots, extract_refs_from_agents, hash_file,
+    is_skill_file, load_priority_override, priority_labels, priority_labels_and_rank_map,
+    priority_with_override, skill_roots, skill_roots_or_default, RootSettings, DEFAULT_MAX_DEPTH,
 };
 pub use types::{
     parse_agent_config, parse_source_key, AgentConfig, AgentMeta, AgentModel, DuplicateInfo,

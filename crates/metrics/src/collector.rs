@@ -65,7 +65,8 @@ impl MetricsCollector {
     /// Create a persistent metrics collector at the specified path.
     ///
     /// Uses WAL mode for concurrent access. Rows older than 30 days are
-    /// deleted on open (see [`Self::apply_retention_policy`]).
+    /// deleted on open (see [`Self::apply_retention_policy`]), except skill
+    /// loads and what is recorded about reading them, which are kept.
     pub fn persistent(path: PathBuf) -> Result<Self> {
         // Ensure parent directory exists
         if let Some(parent) = path.parent() {
@@ -1003,7 +1004,7 @@ impl MetricsCollector {
 }
 
 /// SQLite stores INTEGER as i64; `as` would wrap a value above `i64::MAX`
-/// to a negative number and corrupt averages and baselines.
+/// to a negative number and corrupt averages.
 fn saturating_i64(value: u64) -> i64 {
     i64::try_from(value).unwrap_or(i64::MAX)
 }
