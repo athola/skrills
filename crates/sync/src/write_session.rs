@@ -205,7 +205,7 @@ fn tree_walk(path: &Path) -> walkdir::IntoIter {
 }
 
 fn record_walk(
-    walk: impl Iterator<Item = walkdir::Result<walkdir::DirEntry>>,
+    walk: impl Iterator<Item = Result<walkdir::DirEntry, walkdir::Error>>,
 ) -> std::io::Result<Vec<PathBuf>> {
     let mut recorded = Vec::new();
     for entry in walk {

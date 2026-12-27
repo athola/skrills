@@ -166,7 +166,7 @@ help:
 	@printf "  %-23s %s\n" "clean | clean-demo" "clean builds or demo HOME"
 	@printf "  %-23s %s\n" "require-cargo" "guard: ensure cargo is available"
 	@printf "  %-23s %s\n" "security" "run cargo audit"
-	@printf "  %-23s %s\n" "deny" "run cargo deny (licenses, bans, sources)"
+	@printf "  %-23s %s\n" "deny" "run cargo deny (advisories, licenses, bans, sources)"
 	@printf "  %-23s %s\n" "deps-update" "update dependencies"
 	@printf "  %-23s %s\n" "check-deps" "check optional tool availability"
 	@printf "  %-23s %s\n" "" "also: npx, rg, jq, curl, tmux, timeout, python3/pytest, shellcheck, shfmt, bash 4+"

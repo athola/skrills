@@ -68,5 +68,4 @@ axum = { version = "0.8", optional = true }
 
 [dev-dependencies]
 tempfile.workspace = true
-scopeguard = "1.2"
 skrills-test-utils = { path = "../test-utils" }

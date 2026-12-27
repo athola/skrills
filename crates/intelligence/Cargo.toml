@@ -29,7 +29,7 @@ skrills-snapshot = { path = "../snapshot", version = "0.10.0" }
 skrills-subagents = { path = "../subagents", version = "0.10.0" }
 
 # Additional dependencies for intelligence features
-chrono = { version = "0.4", features = ["serde"] }
+time.workspace = true
 trigram = "0.4"
 
 [dev-dependencies]

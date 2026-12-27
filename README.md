@@ -201,7 +201,7 @@ and `analyze` never need the network
 make fmt precommit   # every check the pre-commit hook runs
 ```
 
-Builds on Rust 1.91 or later; the test suite needs 1.93.1 or later. See the
+Builds and tests on Rust 1.101 or later. See the
 [development guide](book/src/development.md) and
 [process guidelines](docs/process-guidelines.md). Update docs and tests
 with code. Report bugs with your OS, `skrills --version`, and logs

@@ -113,7 +113,7 @@ impl CitationTracker {
         ) {
             Ok(rows) => rows,
             Err(rusqlite::Error::SqliteFailure(e, _))
-                if e.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_FOREIGNKEY =>
+                if e.extended_code.get() == rusqlite::ffi::SQLITE_CONSTRAINT_FOREIGNKEY =>
             {
                 0
             }

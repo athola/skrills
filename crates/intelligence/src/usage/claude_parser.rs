@@ -298,11 +298,7 @@ fn extract_skill_path(input: &Value) -> Option<String> {
 }
 
 pub(super) fn parse_timestamp(s: Option<&str>) -> u64 {
-    // A pre-1970 time would wrap to near u64::MAX ("used just now", forever),
-    // so it reads as unknown (0) like an unparseable one.
-    s.and_then(|ts| chrono::DateTime::parse_from_rfc3339(ts).ok())
-        .and_then(|dt| u64::try_from(dt.timestamp()).ok())
-        .unwrap_or(0)
+    s.and_then(super::rfc3339_to_unix).unwrap_or(0)
 }
 
 #[cfg(test)]

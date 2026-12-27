@@ -40,5 +40,4 @@ dirs = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
-insta = "1"
 skrills-test-utils = { path = "../test-utils" }

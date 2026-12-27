@@ -20,8 +20,8 @@ resolver = "2"
 
 [workspace.package]
 edition = "2021"
-# 1.91: `notify` 9 (watch feature); std `File::lock` (crates/sync/src/orchestrator/items.rs) needs 1.89.
-rust-version = "1.91"
+# The latest stable release when last raised. The highest a dependency needs is 1.95 (`parking_lot` 0.13).
+rust-version = "1.101"
 
 [workspace.dependencies]
 # rmcp >=1.4 closes RUSTSEC-2026-0189 (DNS rebinding in the Streamable HTTP
@@ -36,7 +36,7 @@ serde_json = { version = "1", features = ["preserve_order"] }
 serde_norway = "0.9"
 regex = "1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "process", "io-util"] }
-walkdir = "2"
+walkdir = "3"
 anyhow = "1"
 thiserror = "2"
 tracing = "0.1"
@@ -58,6 +58,6 @@ uuid = { version = "1", features = ["v4", "serde"] }
 time = { version = "0.3", features = ["formatting", "local-offset", "parsing", "serde"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "gzip", "rustls", "query"] }
 rayon = "1.10"
-parking_lot = "0.12"
+parking_lot = "0.13"
 num_cpus = "1"
 ratatui = "0.30"

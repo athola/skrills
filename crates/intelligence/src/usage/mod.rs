@@ -16,6 +16,14 @@ pub use loads::{skill_identity, Harness, LoadScanner, SkillLoad};
 use crate::types::Confidence;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use time::{format_description::well_known::Rfc3339, OffsetDateTime};
+
+/// Seconds since 1970 for an RFC 3339 time. A pre-1970 time would wrap to
+/// near `u64::MAX` ("used just now", forever), so it reads as unknown.
+fn rfc3339_to_unix(text: &str) -> Option<u64> {
+    let at = OffsetDateTime::parse(text, &Rfc3339).ok()?;
+    u64::try_from(at.unix_timestamp()).ok()
+}
 
 /// Aggregated skill usage statistics from session history.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -280,6 +288,22 @@ pub fn load_or_build_analytics(
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn rfc3339_to_unix_reads_the_forms_transcripts_use() {
+        for (text, expected) in [
+            ("2024-01-15T10:30:00Z", Some(1_705_314_600)),
+            ("2024-01-15T10:30:00.123Z", Some(1_705_314_600)),
+            ("2024-01-15T10:30:00.123456789Z", Some(1_705_314_600)),
+            ("2024-01-15T15:30:00+05:00", Some(1_705_314_600)),
+            ("2024-01-15T05:00:00-05:30", Some(1_705_314_600)),
+            ("1960-01-01T00:00:00Z", None),
+            ("2024-01-15", None),
+            ("", None),
+        ] {
+            assert_eq!(rfc3339_to_unix(text), expected, "{text}");
+        }
+    }
 
     #[test]
     fn test_save_and_load_analytics_roundtrip() {
