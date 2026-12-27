@@ -541,6 +541,20 @@ impl AgentAdapter for CodexAdapter {
         Ok(report)
     }
 
+    /// The real merge on a copy that is not saved, so what it skips is not
+    /// counted as a change.
+    fn preview_mcp_servers(
+        &self,
+        servers: &HashMap<String, McpServer>,
+        _current: &HashMap<String, McpServer>,
+    ) -> Result<WriteReport> {
+        if servers.is_empty() {
+            return Ok(WriteReport::default());
+        }
+        let mut doc = codex_toml::load(&self.config_toml_path())?;
+        codex_toml::merge_servers(&mut doc, servers)
+    }
+
     fn write_preferences(&self, prefs: &Preferences) -> Result<WriteReport> {
         super::utils::ensure_not_engaged(self.kill_switch.as_ref())?;
         let mut report = WriteReport::default();

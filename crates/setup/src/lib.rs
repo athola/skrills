@@ -410,12 +410,29 @@ pub(crate) struct ClaudeCliOutcome {
     stderr: String,
 }
 
-/// Runs the `claude` CLI. Injected so tests never touch the developer's real
-/// Claude configuration.
-type ClaudeCli<'a> = &'a dyn Fn(&[&OsStr]) -> std::io::Result<ClaudeCliOutcome>;
+/// Runs the `claude` CLI with some arguments and, if given, text on stdin.
+/// Injected so tests never touch the developer's real Claude configuration.
+type ClaudeCli<'a> = &'a dyn Fn(&[&OsStr], Option<&str>) -> std::io::Result<ClaudeCliOutcome>;
 
-fn run_claude_cli(args: &[&OsStr]) -> std::io::Result<ClaudeCliOutcome> {
-    let output = Command::new("claude").args(args).output()?;
+fn run_claude_cli(args: &[&OsStr], input: Option<&str>) -> std::io::Result<ClaudeCliOutcome> {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let mut child = Command::new("claude")
+        .args(args)
+        .stdin(match input {
+            Some(_) => Stdio::piped(),
+            None => Stdio::null(),
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    if let (Some(mut stdin), Some(input)) = (child.stdin.take(), input) {
+        // A CLI that exits without reading closes the pipe; its exit status
+        // says what went wrong.
+        let _ = stdin.write_all(input.as_bytes());
+    }
+    let output = child.wait_with_output()?;
     Ok(ClaudeCliOutcome {
         success: output.status.success(),
         stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),
@@ -506,7 +523,8 @@ fn register_claude_mcp_with(
             println!("  MCP server already registered in ~/.claude.json");
             return Ok(());
         }
-        return replace_claude_entry(entry, &command, claude);
+        let config = base_dir.with_file_name(".claude.json");
+        return replace_claude_entry(&config, entry, &command, claude);
     }
     // User scope, so the registration lands in ~/.claude.json where
     // `is_setup` looks for it. The CLI default (local scope) registers the
@@ -524,7 +542,7 @@ fn register_claude_mcp_with(
     ];
     let mut with_serve: Vec<&OsStr> = args.to_vec();
     with_serve.push("serve".as_ref());
-    match claude(&with_serve) {
+    match claude(&with_serve, None) {
         Ok(outcome) if outcome.success => {
             println!("  Registered MCP server with 'claude mcp add --scope user'");
             return Ok(());
@@ -553,35 +571,56 @@ fn register_claude_mcp_with(
     Ok(())
 }
 
-/// Re-registers the user-scope server with a new `command`, keeping the rest
-/// of `entry` (`env`, `args`).
-fn replace_claude_entry(entry: serde_json::Value, command: &str, claude: ClaudeCli) -> Result<()> {
-    let run = |args: &[&str]| -> Result<()> {
+/// Re-registers the user-scope server in `config` (`~/.claude.json`) with a
+/// new `command`, keeping the rest of `entry` (`env`, `args`).
+///
+/// The entry goes to `claude` on stdin: `env` can hold secrets, and other
+/// users can read a command line. A Claude Code too old to read it there, or
+/// run inside a Claude Code session, fails; the old entry is then written
+/// back to the file.
+fn replace_claude_entry(
+    config: &Path,
+    entry: serde_json::Value,
+    command: &str,
+    claude: ClaudeCli,
+) -> Result<()> {
+    let run = |args: &[&str], input: Option<&str>| -> Result<()> {
         let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
-        let outcome = claude(&args).context("could not run the 'claude' command")?;
+        let outcome = claude(&args, input).context("could not run the 'claude' command")?;
         if !outcome.success {
             return Err(anyhow!("'claude' failed: {}", outcome.stderr));
         }
         Ok(())
     };
-    let add = |entry: &serde_json::Value| {
-        let json = entry.to_string();
-        run(&["mcp", "add-json", "--scope", "user", "skrills", &json])
-    };
 
     let mut updated = entry.clone();
     updated["command"] = command.into();
-    run(&["mcp", "remove", "--scope", "user", "skrills"])
+    run(&["mcp", "remove", "--scope", "user", "skrills"], None)
         .context("could not replace the MCP registration; it was left unchanged")?;
-    if let Err(e) = add(&updated) {
-        let restored = match add(&entry) {
-            Ok(()) => "the previous registration was restored",
-            Err(_) => "the previous registration was removed; run setup again",
+    let add = ["mcp", "add-json", "--scope", "user", "skrills", "-"];
+    if let Err(e) = run(&add, Some(&updated.to_string())) {
+        let restored = match restore_claude_entry(config, entry) {
+            Ok(()) => "the previous registration was restored".to_string(),
+            Err(e) => format!("the previous registration was removed ({e:#}); run setup again"),
         };
-        return Err(e.context(format!("could not register the new binary; {restored}")));
+        return Err(e.context(format!(
+            "could not register the new binary; {restored}. Setup passes the entry to \
+             'claude mcp add-json' on stdin, which needs a current Claude Code and is refused \
+             inside a Claude Code session: run setup from your own terminal"
+        )));
     }
     println!("  Updated the MCP server registration with 'claude mcp add-json --scope user'");
     Ok(())
+}
+
+fn restore_claude_entry(config: &Path, entry: serde_json::Value) -> Result<()> {
+    let mut root = read_mcp_json(config)?;
+    root.entry("mcpServers")
+        .or_insert_with(|| serde_json::json!({}))
+        .as_object_mut()
+        .ok_or_else(|| anyhow!("`mcpServers` in {} is not an object", config.display()))?
+        .insert("skrills".into(), entry);
+    write_mcp_json(config, &root)
 }
 
 /// Reads a client's MCP JSON config as an object.
@@ -1201,7 +1240,7 @@ fn uninstall_claude_with(claude: ClaudeCli) -> Result<()> {
             "user".as_ref(),
             "skrills".as_ref(),
         ];
-        match claude(&args) {
+        match claude(&args, None) {
             Ok(outcome) if outcome.success => {
                 println!("  Removed MCP registration with 'claude mcp remove --scope user'");
             }

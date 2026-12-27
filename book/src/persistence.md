@@ -63,7 +63,7 @@ Enable automatic persistence with:
 - `--auto-persist` flag on `recommend-skills-smart`
 - `SKRILLS_AUTO_PERSIST=1` environment variable. With it set, `skrills serve`
   also saves analytics when the server exits, over stdio or HTTP: on SIGINT
-  (Ctrl-C) or SIGTERM, when the client closes stdin, and when it exits with an
+  (Ctrl-C), SIGTERM or SIGHUP (the terminal closed), when the client closes stdin, and when it exits with an
   error. A second signal during the save exits at once without it.
 
 Manual persistence:

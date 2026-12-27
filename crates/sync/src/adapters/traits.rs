@@ -235,6 +235,19 @@ pub trait AgentAdapter: Send + Sync {
         }))
     }
 
+    /// Previews [`write_mcp_servers`](Self::write_mcp_servers) for a dry run.
+    /// `current` is what [`read_mcp_servers`](Self::read_mcp_servers) returned.
+    ///
+    /// An adapter whose writer skips servers its tool cannot express (Codex)
+    /// overrides this, or a dry run counts servers a sync would not write.
+    fn preview_mcp_servers(
+        &self,
+        servers: &HashMap<String, McpServer>,
+        current: &HashMap<String, McpServer>,
+    ) -> Result<WriteReport> {
+        Ok(crate::orchestrator::preview_servers(servers, current))
+    }
+
     /// Whether an interactive sync may ask about `kind` one item at a time.
     ///
     /// A rejected item is left out of the batch, which is only safe when the
@@ -350,6 +363,13 @@ impl AgentAdapter for Box<dyn AgentAdapter> {
     }
     fn preview_skills(&self, skills: &[Command]) -> Result<WriteReport> {
         (**self).preview_skills(skills)
+    }
+    fn preview_mcp_servers(
+        &self,
+        servers: &HashMap<String, McpServer>,
+        current: &HashMap<String, McpServer>,
+    ) -> Result<WriteReport> {
+        (**self).preview_mcp_servers(servers, current)
     }
     fn decision_scope(&self, kind: crate::decision::ItemKind) -> crate::decision::DecisionScope {
         (**self).decision_scope(kind)

@@ -122,7 +122,7 @@ impl SkillService {
             if autofix
                 && ((checks_codex && !result.codex_valid)
                     || (checks_copilot && !result.copilot_valid))
-                && autofix_may_write(&meta.source)
+                && !meta.source.is_managed()
             {
                 // Keep a backup: this rewrites files in place on a tool call.
                 let opts = AutofixOptions {
@@ -1113,17 +1113,6 @@ fn check_sync_peer(
                 names.join(", ")
             ))
         })
-}
-
-/// Whether autofix may rewrite skills from this source. Marketplace
-/// checkouts, the plugin cache and the Codex mirror belong to other tools and
-/// are overwritten on their next update, so they are reported, not edited.
-fn autofix_may_write(source: &skrills_discovery::SkillSource) -> bool {
-    use skrills_discovery::SkillSource;
-    !matches!(
-        source,
-        SkillSource::Marketplace | SkillSource::Cache | SkillSource::Mirror
-    )
 }
 
 /// The roots `skill-diff` searches: the cache's, and as the CLI does the

@@ -517,7 +517,7 @@ mod register_claude_mcp_tests {
             }
         }
 
-        fn run(&self, args: &[&OsStr]) -> std::io::Result<ClaudeCliOutcome> {
+        fn run(&self, args: &[&OsStr], _input: Option<&str>) -> std::io::Result<ClaudeCliOutcome> {
             self.calls.borrow_mut().push(
                 args.iter()
                     .map(|a| a.to_string_lossy().into_owned())
@@ -544,9 +544,12 @@ mod register_claude_mcp_tests {
         fs::create_dir_all(&claude_dir)?;
         let fake = FakeClaude::missing();
 
-        register_claude_mcp_with(&claude_dir, &temp.path().join("skrills"), false, &|a| {
-            fake.run(a)
-        })?;
+        register_claude_mcp_with(
+            &claude_dir,
+            &temp.path().join("skrills"),
+            false,
+            &|a, input| fake.run(a, input),
+        )?;
 
         let content = fs::read_to_string(claude_dir.join(".mcp.json"))?;
         let parsed: serde_json::Value = serde_json::from_str(&content)?;
@@ -566,9 +569,12 @@ mod register_claude_mcp_tests {
         )?;
         let fake = FakeClaude::answering(false);
 
-        register_claude_mcp_with(&claude_dir, &temp.path().join("skrills"), false, &|a| {
-            fake.run(a)
-        })?;
+        register_claude_mcp_with(
+            &claude_dir,
+            &temp.path().join("skrills"),
+            false,
+            &|a, input| fake.run(a, input),
+        )?;
 
         let parsed: serde_json::Value = serde_json::from_str(&fs::read_to_string(&mcp_path)?)?;
         assert!(parsed["mcpServers"]["skrills"].is_object());
@@ -584,9 +590,12 @@ mod register_claude_mcp_tests {
         fs::create_dir_all(&claude_dir)?;
         let fake = FakeClaude::answering(true);
 
-        register_claude_mcp_with(&claude_dir, Path::new("/opt/skrills"), false, &|a| {
-            fake.run(a)
-        })?;
+        register_claude_mcp_with(
+            &claude_dir,
+            Path::new("/opt/skrills"),
+            false,
+            &|a, input| fake.run(a, input),
+        )?;
 
         let calls = fake.calls.borrow();
         assert_eq!(
@@ -634,7 +643,7 @@ mod register_claude_mcp_tests {
         )?;
         let fake = FakeClaude::answering(true);
 
-        uninstall_claude_with(&|a| fake.run(a))?;
+        uninstall_claude_with(&|a, input| fake.run(a, input))?;
 
         assert_eq!(
             fake.calls.borrow()[0],
@@ -650,7 +659,7 @@ mod register_claude_mcp_tests {
         let _home = set_test_home(&temp);
         let fake = FakeClaude::answering(true);
 
-        uninstall_claude_with(&|a| fake.run(a))?;
+        uninstall_claude_with(&|a, input| fake.run(a, input))?;
 
         assert!(fake.calls.borrow().is_empty());
         Ok(())
@@ -755,7 +764,7 @@ mod uninstall_tests {
         fs::write(&hook_path, "#!/bin/bash\necho test")?;
 
         // Uninstall should remove hook
-        uninstall_claude_with(&|_| Err(std::io::Error::from(std::io::ErrorKind::NotFound)))?;
+        uninstall_claude_with(&|_, _| Err(std::io::Error::from(std::io::ErrorKind::NotFound)))?;
 
         assert!(!hook_path.exists());
         Ok(())
@@ -778,7 +787,7 @@ mod uninstall_tests {
         )?;
 
         // Uninstall should remove skrills entry
-        uninstall_claude_with(&|_| Err(std::io::Error::from(std::io::ErrorKind::NotFound)))?;
+        uninstall_claude_with(&|_, _| Err(std::io::Error::from(std::io::ErrorKind::NotFound)))?;
 
         let content = fs::read_to_string(&mcp_path)?;
         assert!(!content.contains("skrills"));
@@ -1252,31 +1261,69 @@ mod reinstall_tests {
             temp.path().join(".claude.json"),
             r#"{"mcpServers":{"skrills":{"type":"stdio","command":"/old/skrills","args":["serve"],"env":{"A":"1"}}}}"#,
         )?;
-        let calls = std::cell::RefCell::new(Vec::<Vec<String>>::new());
+        let calls = std::cell::RefCell::new(Vec::<(Vec<String>, Option<String>)>::new());
 
-        register_claude_mcp_with(&claude_dir, Path::new("/new/skrills"), true, &|args| {
-            calls.borrow_mut().push(
-                args.iter()
-                    .map(|a| a.to_string_lossy().into_owned())
-                    .collect(),
-            );
-            Ok(ClaudeCliOutcome {
-                success: true,
-                stderr: String::new(),
-            })
-        })?;
+        register_claude_mcp_with(
+            &claude_dir,
+            Path::new("/new/skrills"),
+            true,
+            &|args, input| {
+                let args = args.iter().map(|a| a.to_string_lossy().into_owned());
+                calls
+                    .borrow_mut()
+                    .push((args.collect(), input.map(str::to_string)));
+                Ok(ClaudeCliOutcome {
+                    success: true,
+                    stderr: String::new(),
+                })
+            },
+        )?;
 
         let calls = calls.into_inner();
         assert_eq!(calls.len(), 2, "{calls:?}");
-        assert_eq!(calls[0], ["mcp", "remove", "--scope", "user", "skrills"]);
+        assert_eq!(calls[0].0, ["mcp", "remove", "--scope", "user", "skrills"]);
+        // On stdin, not in the arguments, which other users can read.
         assert_eq!(
-            &calls[1][..5],
-            ["mcp", "add-json", "--scope", "user", "skrills"]
+            calls[1].0,
+            ["mcp", "add-json", "--scope", "user", "skrills", "-"]
         );
-        let entry: serde_json::Value = serde_json::from_str(&calls[1][5])?;
+        let entry: serde_json::Value = serde_json::from_str(calls[1].1.as_deref().unwrap())?;
         assert_eq!(entry["command"], "/new/skrills");
         assert_eq!(entry["env"]["A"], "1");
         assert!(!claude_dir.join(".mcp.json").exists());
+        Ok(())
+    }
+
+    /// An older Claude Code takes `-` for the JSON itself and fails, after
+    /// the old entry is already gone.
+    #[test]
+    fn a_failed_claude_replacement_puts_the_old_entry_back() -> Result<()> {
+        let temp = create_test_home()?;
+        let claude_dir = temp.path().join(".claude");
+        fs::create_dir_all(&claude_dir)?;
+        let config = temp.path().join(".claude.json");
+        let before = serde_json::json!({
+            "theme": "dark",
+            "mcpServers": {"skrills": {"command": "/old/skrills", "env": {"A": "1"}}}
+        });
+        fs::write(&config, before.to_string())?;
+
+        let result =
+            register_claude_mcp_with(&claude_dir, Path::new("/new/skrills"), true, &|args, _| {
+                let removing = args.contains(&OsStr::new("remove"));
+                if removing {
+                    fs::write(&config, r#"{"theme":"dark","mcpServers":{}}"#)?;
+                }
+                Ok(ClaudeCliOutcome {
+                    success: removing,
+                    stderr: "Invalid input".to_string(),
+                })
+            });
+
+        let error = format!("{:#}", result.unwrap_err());
+        assert!(error.contains("was restored"), "{error}");
+        let after: serde_json::Value = serde_json::from_str(&fs::read_to_string(&config)?)?;
+        assert_eq!(after, before);
         Ok(())
     }
 }

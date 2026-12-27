@@ -1,5 +1,5 @@
 //! `skrills serve` ends its subagent runs and saves analytics however it is
-//! stopped: SIGTERM, SIGINT or the client closing stdin, over stdio and HTTP.
+//! stopped: SIGTERM, SIGINT, SIGHUP or the client closing stdin, over stdio and HTTP.
 //!
 //! A CLI child runs in its own process group, so nothing but the server
 //! reaches it; a server that died at once on a signal left `claude` or
@@ -12,6 +12,8 @@ use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
+
+const BIN: &str = env!("CARGO_BIN_EXE_skrills");
 
 /// Generous, for a loaded machine; every wait ends as soon as it can.
 const DEADLINE: Duration = Duration::from_secs(20);
@@ -44,6 +46,10 @@ struct Server {
 
 impl Server {
     fn start(args: &[&str]) -> Self {
+        Self::start_with(&mut Command::new(BIN), args)
+    }
+
+    fn start_with(command: &mut Command, args: &[&str]) -> Self {
         let home = tempfile::tempdir().unwrap();
         let pids = home.path().join("pids");
         // The script and one background process, as a CLI with a tool running.
@@ -55,7 +61,7 @@ impl Server {
             ),
         )
         .unwrap();
-        let child = Command::new(env!("CARGO_BIN_EXE_skrills"))
+        let child = command
             .arg("serve")
             .args(args)
             .env("HOME", home.path())
@@ -165,6 +171,36 @@ fn sigterm_over_stdio_ends_the_run_and_saves_analytics() {
 fn sigint_over_stdio_ends_the_run_and_saves_analytics() {
     let (mut server, run) = stdio_server_with_a_run();
     assert!(signal(server.child.id(), "INT"));
+    server.assert_clean_exit(&run);
+}
+
+/// Closing the terminal sends SIGHUP, whose default is to die at once.
+#[test]
+fn sighup_ends_the_run_and_saves_analytics() {
+    let (mut server, run) = stdio_server_with_a_run();
+    assert!(signal(server.child.id(), "HUP"));
+    server.assert_clean_exit(&run);
+}
+
+/// `nohup` starts the server with SIGHUP ignored, to outlive the terminal.
+#[test]
+fn sighup_is_ignored_under_nohup() {
+    let mut server = Server::start_with(Command::new("nohup").arg(BIN), &[]);
+    let call = server.run_call();
+    let stdin = server.child.stdin.as_mut().unwrap();
+    for message in [INITIALIZE, INITIALIZED, &call] {
+        writeln!(stdin, "{message}").unwrap();
+    }
+    let run = server.wait_for_run();
+
+    assert!(signal(server.child.id(), "HUP"));
+    std::thread::sleep(Duration::from_secs(1));
+
+    assert!(server.child.try_wait().unwrap().is_none());
+    for pid in &run {
+        assert!(signal(*pid, "0"), "{pid} was stopped");
+    }
+    assert!(signal(server.child.id(), "TERM"));
     server.assert_clean_exit(&run);
 }
 

@@ -58,6 +58,10 @@ For safety, create backups before modifying files:
 skrills validate --target codex --autofix --backup
 ```
 
+Skills installed by a plugin, and sync's mirror copies, are checked but never
+rewritten: the next update or sync would undo the fix. `validate` names them on
+stderr. Fix them where they come from.
+
 ### Output Formats
 
 Get machine-readable output for CI/CD pipelines:

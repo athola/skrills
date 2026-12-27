@@ -30,6 +30,10 @@ struct Candidate {
     /// RFC 3339 time of the last mined use; `None` means no session in the
     /// mined history used the skill, which is not the same as "long ago".
     last_used: Option<String>,
+    /// Installed CLIs that load skills from this directory too but record no
+    /// use here, so the skill may be in use there.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    may_be_used_by: Vec<&'static str>,
 }
 
 /// A skill that is stale by usage but must not be deleted, with the reason.
@@ -80,7 +84,10 @@ pub(crate) fn handle_prune_command(
     let skills = discover_skills(&roots, None)?;
     let (analytics, starts) = load_usage()?;
     let now = now_secs();
-    let plan = plan(&skills, &analytics, now, older_than_days);
+    let mut plan = plan(&skills, &analytics, now, older_than_days);
+    if let Some(home) = dirs::home_dir() {
+        name_unrecorded_users(&mut plan, &home);
+    }
 
     if !apply {
         return print_suggestions(&plan, &starts, now, older_than_days, format);
@@ -100,6 +107,28 @@ pub(crate) fn handle_prune_command(
         anyhow!("no home directory, so no snapshot can be taken; nothing deleted")
     })?;
     apply_plan(&plan, yes, caveat.as_deref(), &snapshot_root)
+}
+
+/// Notes on each candidate in a shared folder which of Cursor and Copilot are
+/// installed and load it (ADR 0008 lists who reads what).
+///
+/// The candidates stay: nearly every skill `prune` may delete is in such a
+/// folder, so protecting them would leave it nothing to do.
+fn name_unrecorded_users(plan: &mut PrunePlan, home: &Path) {
+    let cursor = home.join(".cursor").is_dir();
+    let copilot = [".copilot", ".config/copilot"]
+        .iter()
+        .any(|dir| home.join(dir).is_dir());
+    for candidate in &mut plan.candidates {
+        let under = |dir: &str| candidate.path.starts_with(home.join(dir));
+        let shared = under(".agents/skills");
+        if cursor && (shared || under(".claude/skills") || under(".codex/skills")) {
+            candidate.may_be_used_by.push("Cursor");
+        }
+        if copilot && shared {
+            candidate.may_be_used_by.push("Copilot");
+        }
+    }
 }
 
 /// Unix time each CLI's recorded history starts, by the CLI's display name.
@@ -239,6 +268,7 @@ fn plan(
                     LastUse::At(time) => rfc3339(time),
                     LastUse::Never | LastUse::Undated => None,
                 },
+                may_be_used_by: Vec::new(),
             }),
         }
     }
@@ -301,21 +331,33 @@ fn render_text(plan: &PrunePlan, starts: &HistoryStarts, now: u64, days: u32) ->
 }
 
 fn render_candidates(candidates: &[Candidate]) -> String {
-    candidates
+    let mut text: String = candidates
         .iter()
         .map(|candidate| {
             let used = match &candidate.last_used {
                 Some(time) => format!("last used {}", &time[..10.min(time.len())]),
                 None => "never used in mined sessions".to_string(),
             };
+            let others = if candidate.may_be_used_by.is_empty() {
+                String::new()
+            } else {
+                format!(" (also loaded by {})", candidate.may_be_used_by.join(", "))
+            };
             format!(
-                "  {:30} {:34} {}\n",
+                "  {:30} {:34} {}{others}\n",
                 candidate.name,
                 used,
                 candidate.path.display()
             )
         })
-        .collect()
+        .collect();
+    if candidates.iter().any(|c| !c.may_be_used_by.is_empty()) {
+        text.push_str(
+            "Note: Cursor and Copilot record no skill use, so a skill they also load may be in \
+             use there.\n",
+        );
+    }
+    text
 }
 
 /// Deletes `plan.candidates` inside a snapshot session under
@@ -473,6 +515,62 @@ mod tests {
         assert!(render_candidates(&plan.candidates).contains("last used 2023-11-14"));
     }
 
+    /// Cursor and Copilot use leaves no record, so the report says who else
+    /// loads a skill before it is deleted.
+    #[test]
+    fn a_shared_candidate_names_the_installed_clis_that_also_load_it() {
+        let home = tempfile::tempdir().unwrap();
+        let skills = [
+            skill_in(
+                &home.path().join(".agents/skills"),
+                "shared",
+                SkillSource::Agent,
+                None,
+            ),
+            skill_in(
+                &home.path().join(".claude/skills"),
+                "claude",
+                SkillSource::Claude,
+                None,
+            ),
+            skill_in(
+                &home.path().join("mine"),
+                "own",
+                SkillSource::Extra(0),
+                None,
+            ),
+        ];
+        let users = || {
+            let mut plan = plan(&skills, &used(&[("other", NOW)]), NOW, 90);
+            name_unrecorded_users(&mut plan, home.path());
+            let users: Vec<_> = plan
+                .candidates
+                .iter()
+                .map(|c| (c.name.clone(), c.may_be_used_by.join("+")))
+                .collect();
+            (users, render_candidates(&plan.candidates))
+        };
+        let named = |pairs: [(&str, &str); 3]| pairs.map(|(a, b)| (a.to_string(), b.to_string()));
+
+        let (none, text) = users();
+        assert_eq!(none, named([("shared", ""), ("claude", ""), ("own", "")]));
+        assert!(!text.contains("Note:"), "{text}");
+
+        std::fs::create_dir(home.path().join(".cursor")).unwrap();
+        std::fs::create_dir(home.path().join(".copilot")).unwrap();
+        let (both, text) = users();
+        assert_eq!(
+            both,
+            named([
+                ("shared", "Cursor+Copilot"),
+                ("claude", "Cursor"),
+                ("own", "")
+            ])
+        );
+        assert!(text.contains("(also loaded by Cursor, Copilot)"), "{text}");
+        assert!(text.contains("Note:"), "{text}");
+    }
+
     #[test]
     fn a_load_the_analytics_missed_keeps_the_skill() {
         let root = tempfile::tempdir().unwrap();
@@ -600,6 +698,7 @@ mod tests {
             path: root.path().join(name),
             root: root.path().to_path_buf(),
             last_used: None,
+            may_be_used_by: Vec::new(),
         };
         let plan = PrunePlan {
             candidates: vec![candidate("a-first"), candidate("b-gone")],

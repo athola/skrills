@@ -16,6 +16,24 @@
 
 - **Removed: unused library items**: Breaking for library users, without a prior deprecation. Nothing in skrills called these. `skrills_state`: `ValidationCache`, `CachedValidation`, `Staleness`, `staleness_indicator`, `content_hash` (`human_age` stays), so the crate no longer depends on `rusqlite`, `sha2` or `hex`. `skrills_metrics`: the `baseline` module and `MetricsCollector::collect_metric_values`. `skrills_analyze`: `cold_window::{ActivityRing, ACTIVITY_RING_CAPACITY}` and `ColdWindowEngine::{subscriber_count, record_activity, activity_snapshot}`. `skrills_discovery`: `DiscoveryConfig`, `Diagnostics`, `IncludedSkill`, `SkippedSkill`, `default_roots_auto`, `agents_manifest`, `tokenize_prompt`, `trigram_counts`, `cosine_similarity`, `trigram_similarity_checked`, `DEFAULT_EMBED_PREVIEW_BYTES`, `DEFAULT_EMBED_THRESHOLD`, `trigram_similarity` (fuzzy matching lives in `skrills_intelligence::recommend::similarity`). `skrills_sync`: `models::OpenAiModel`. `skrills_subagents`: `SubagentService::with_store`. `skrills_tome`: `BucketedBudget::with_fingerprint_ttl`, `default_persistence_path`, `QUOTA_FILE_NAME`, `DEFAULT_RESEARCH_RATE_PER_HOUR`, and the `url` dependency. `skrills`: `config::apply_config_to_env` (use `try_apply_config_to_env`).
 
+- **Removed: `depends` frontmatter resolver**: Breaking for library users. No command or tool used it. `skrills_analyze::resolve` and everything it exported (including the `SkillSource` re-export), and `DeclaredDependency`, `NormalizedDependency`, `SkillFrontmatter.depends`, `normalized_dependencies` and `parsed_version` in `skrills_validate`, are gone. A `depends` field is kept in `SkillFrontmatter.extra`. Dependencies between skills still come from their links. ADR 0002 is marked withdrawn.
+
+- **`skill-diff` follows `SKRILLS_INCLUDE_CLAUDE`**: Behavior change. The CLI compares `~/.claude` skills only when the variable is set, as the MCP tool does, and says so on stderr when it leaves them out.
+
+- **`validate --autofix` leaves installed plugins alone**: Behavior change. It no longer rewrites skills in the plugin cache, marketplaces or sync's mirror, as the MCP tool already refused to; the next update would undo the fix. It names the skills it skipped. `sync-all --autofix` is unchanged.
+
+- **`prune` names other users of a skill**: a skill in a folder that an installed Cursor or Copilot also loads is marked, in JSON as `may_be_used_by`, because those CLIs record no use.
+
+- **Security: failed logins are warnings**: a wrong or malformed HTTP token is logged at `warn` instead of `debug`. A request without a token stays at `debug`.
+
+- **Security: `setup --reinstall` hides MCP `env` values**: the Claude Code registration goes to `claude mcp add-json` on stdin instead of the command line, which other users can read. If that fails, the previous registration is put back. Claude Code refuses this inside one of its own sessions, so run it from your own terminal.
+
+- **Fix: closing the terminal left runs going**: SIGHUP now stops `skrills serve` and `cold-window` as Ctrl-C does, including the runs they started. A server started with `nohup` keeps running.
+
+- **Fix: `agent --timeout` left tools running**: on Linux and macOS it kills what the agent's CLI started, not only the CLI.
+
+- **Fix: Codex sync dry run** counts and skips the same MCP servers as the real sync. Library: `AgentAdapter::preview_mcp_servers`, with a default.
+
 - **Build**: Breaking for source builds: the workspace needs Rust 1.101 (`rust-version = "1.101"`, was 1.91), the current stable release. Prebuilt binaries are unaffected. Dependencies updated: `walkdir` 3, `rusqlite` 0.44, `parking_lot` 0.13, and the lockfile to the latest compatible versions. **API change:** public functions that take or return `walkdir` types now use version 3's (`skrills_discovery::is_skill_file`). `skrills_intelligence` reads timestamps with `time` in place of the unmaintained `chrono`.
 
 - **Docs**: `docs/FAQ.md`, `docs/persistence.md` and `docs/mcp-token-optimization.md` are removed in favour of the book pages that covered the same ground.

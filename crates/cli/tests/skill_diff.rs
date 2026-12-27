@@ -106,3 +106,35 @@ fn differing_copies_carry_a_unified_diff_in_json_and_text() {
         "{stdout}"
     );
 }
+
+/// The same gate as the MCP tool and the other commands that read skills.
+#[test]
+fn claude_skills_are_compared_only_when_included() {
+    let home = home_with(&[
+        (".agents/skills", &skill("One")),
+        (".claude/skills", &skill("Two")),
+    ]);
+
+    let output = skill_diff(home.path(), &["alpha", "--format", "json"]);
+    assert_eq!(json(&output)["found_in"], serde_json::json!(["agent"]));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("SKRILLS_INCLUDE_CLAUDE=1"), "{stderr}");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_skrills"))
+        .args(["skill-diff", "alpha", "--format", "json"])
+        .current_dir(home.path())
+        .env("HOME", home.path())
+        .env("SKRILLS_INCLUDE_CLAUDE", "1")
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("SKRILLS_SKILL_DIR")
+        .output()
+        .unwrap();
+    let value = json(&output);
+    assert_eq!(
+        value["found_in"].as_array().map(Vec::len),
+        Some(2),
+        "{value}"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!stderr.contains("SKRILLS_INCLUDE_CLAUDE"), "{stderr}");
+}

@@ -52,7 +52,6 @@ inquire = "0.9"
 tempfile = "3.11"
 toml = "1"
 toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
-semver = "1"
 async-trait = "0.1"
 uuid = { version = "1", features = ["v4", "serde"] }
 time = { version = "0.3", features = ["formatting", "local-offset", "parsing", "serde"] }

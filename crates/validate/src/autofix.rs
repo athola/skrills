@@ -726,7 +726,7 @@ mod tests {
         assert_eq!(fm.name.as_deref(), Some("my-skill"));
         assert_eq!(fm.description.as_deref(), Some("does it"));
         assert_eq!(fm.version.as_deref(), Some("1.2.3"));
-        assert_eq!(fm.depends.len(), 1);
+        assert!(fm.extra.contains_key("depends"));
         assert!(fm.extra.contains_key("allowed-tools"));
         assert!(fm.extra.contains_key("model"));
         assert!(result.content.contains("# pinned for the release"));

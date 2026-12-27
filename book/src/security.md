@@ -23,7 +23,7 @@ Primary Mitigations:
 ## Production Checklist
 
 1. **Operate as an unprivileged service account** and configure strict file permissions (`chmod 600`) for sensitive configuration files.
-2. **Collect the server's stderr log** and review it regularly. Failed authentication is logged at `debug`: `RUST_LOG=info,skrills::http::auth=debug`.
+2. **Collect the server's stderr log** and review it regularly. A wrong or malformed token is logged as a warning. A request with no token is logged at `debug`, because the dashboard page sends one before it prompts: `RUST_LOG=info,skrills::http::auth=debug`.
 3. **Restrict skill sources**: Only load skills from trusted directories.
 4. **Monitor skill content**: Review skill files for suspicious content before use.
 

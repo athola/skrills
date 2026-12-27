@@ -257,8 +257,8 @@ impl SubagentRuns {
     }
 }
 
-/// Runs `server` until it ends by itself or a SIGINT or SIGTERM arrives, then
-/// ends the subagent runs, which would otherwise outlive the process.
+/// Runs `server` until it ends by itself or a SIGINT, SIGTERM or SIGHUP
+/// arrives, then ends the subagent runs, which would otherwise outlive the process.
 ///
 /// A signal that arrives once the orderly exit is under way ends the process
 /// at once. After a server that ended by itself the first one is let pass: a

@@ -227,7 +227,7 @@ impl<S: AgentAdapter, T: AgentAdapter> SyncOrchestrator<S, T> {
                         for (name, server) in &servers {
                             ledger.server_conflict(name, server, target.get(name));
                         }
-                        *slot = preview_servers(&servers, &target);
+                        *slot = self.target.preview_mcp_servers(&servers, &target)?;
                     }
                     Ok(())
                 },

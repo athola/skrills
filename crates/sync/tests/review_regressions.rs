@@ -283,7 +283,16 @@ fn a_server_with_a_placeholder_is_skipped_for_codex_not_written_literally() {
         .map(|s| (s.name.clone(), s))
         .collect();
 
+    let preview = codex
+        .preview_mcp_servers(&servers, &codex.read_mcp_servers().unwrap())
+        .unwrap();
+    assert!(!tmp.path().join("config.toml").exists());
     let report = codex.write_mcp_servers(&servers).unwrap();
+    assert_eq!(preview.written, report.written, "{preview:?}");
+    assert_eq!(
+        format!("{:?}", preview.skipped),
+        format!("{:?}", report.skipped)
+    );
 
     let config = read(&tmp.path().join("config.toml"));
     assert!(!config.contains("${"), "{config}");

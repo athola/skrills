@@ -50,6 +50,16 @@ impl SkillSource {
         }
     }
 
+    /// Whether another tool owns the files and replaces them on its next
+    /// update: plugin marketplaces, the plugin cache and the Codex mirror.
+    /// An edit there would be lost.
+    pub fn is_managed(&self) -> bool {
+        matches!(
+            self,
+            SkillSource::Marketplace | SkillSource::Cache | SkillSource::Mirror
+        )
+    }
+
     /// Returns a human-friendly location tag for diagnostics.
     ///
     /// - `global`: user-level shared skills (`~/.codex`, `~/.claude`, `~/.copilot`, mirror).

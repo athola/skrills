@@ -135,7 +135,7 @@ pub(super) fn preview_items_keyed(
 
 /// Dry-run count for MCP servers: a server the target already holds with the
 /// same settings is `Unchanged`.
-pub(super) fn preview_servers(
+pub(crate) fn preview_servers(
     servers: &HashMap<String, crate::common::McpServer>,
     target: &HashMap<String, crate::common::McpServer>,
 ) -> WriteReport {

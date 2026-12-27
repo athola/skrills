@@ -152,14 +152,14 @@ async fn auth_middleware(
                     );
                     return next.run(req).await;
                 }
-                tracing::debug!(
+                tracing::warn!(
                     target: "skrills::http::auth",
                     uri,
                     request_id,
                     "Auth failed: invalid token"
                 );
             } else {
-                tracing::debug!(
+                tracing::warn!(
                     target: "skrills::http::auth",
                     uri,
                     request_id,
@@ -167,7 +167,7 @@ async fn auth_middleware(
                 );
             }
         } else {
-            tracing::debug!(
+            tracing::warn!(
                 target: "skrills::http::auth",
                 uri,
                 request_id,
@@ -175,6 +175,8 @@ async fn auth_middleware(
             );
         }
     } else {
+        // Not a failed login: the dashboard page asks without a token first
+        // and prompts for one on the 401.
         tracing::debug!(
             target: "skrills::http::auth",
             uri,
@@ -1416,6 +1418,56 @@ mod tests {
                     public,
                     "{path}: {status}"
                 );
+            }
+        }
+
+        #[derive(Clone, Default)]
+        struct Captured(Arc<std::sync::Mutex<Vec<u8>>>);
+
+        impl std::io::Write for Captured {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        /// A refused token shows at the default log level. A request without
+        /// one does not: the dashboard page sends those before it prompts.
+        #[tokio::test]
+        async fn a_failed_login_is_a_warning_and_a_missing_token_is_not() {
+            for (header, warned) in [
+                (Some("Bearer wrong-token"), Some("invalid token")),
+                (Some("secret-token"), Some("malformed")),
+                (None, None),
+            ] {
+                let log = Captured::default();
+                let writer = log.clone();
+                let subscriber = tracing_subscriber::fmt()
+                    .with_max_level(tracing::Level::INFO)
+                    .with_writer(move || writer.clone())
+                    .finish();
+                let guard = tracing::subscriber::set_default(subscriber);
+                let mut req = Request::builder().uri("/test");
+                if let Some(header) = header {
+                    req = req.header("Authorization", header);
+                }
+                let req = req.body(Body::empty()).unwrap();
+                let response = test_app("secret-token").oneshot(req).await.unwrap();
+                drop(guard);
+
+                assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+                let log = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+                match warned {
+                    Some(reason) => {
+                        assert!(log.contains("WARN") && log.contains(reason), "{log}");
+                        assert!(!log.contains("wrong-token"), "{log}");
+                    }
+                    None => assert!(log.is_empty(), "{log}"),
+                }
             }
         }
 

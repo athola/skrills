@@ -3,7 +3,9 @@
 use crate::cli::OutputFormat;
 use anyhow::{anyhow, Result};
 use serde_json::json;
-use skrills_discovery::{default_roots, discover_skills, SkillRoot, SkillSource};
+use skrills_discovery::{
+    discover_skills, merge_extra_dirs, skill_roots, RootSettings, SkillRoot, SkillSource,
+};
 use skrills_state::home_dir;
 use skrills_sync::text_diff::unified_diff;
 use std::path::PathBuf;
@@ -44,7 +46,17 @@ pub(crate) fn handle_skill_diff_command(
     context_lines: usize,
 ) -> Result<()> {
     let home = home_dir()?;
-    let roots = diff_roots(&home, &std::env::current_dir().unwrap_or_default());
+    let settings = RootSettings::from_env()?;
+    if !settings.include_claude {
+        // Said on stderr so `--format json` stays valid: without it, "only
+        // found in codex" reads as if Claude Code did not have the skill.
+        eprintln!("Note: Claude Code skills are not compared; set SKRILLS_INCLUDE_CLAUDE=1 to include them.");
+    }
+    let roots = diff_roots(
+        &home,
+        &std::env::current_dir().unwrap_or_default(),
+        &settings,
+    );
     let versions = find_versions(&roots, &name)?;
 
     if versions.is_empty() {
@@ -142,10 +154,15 @@ fn estimate_token_diff(a: &str, b: &str) -> i64 {
     tokens_b as i64 - tokens_a as i64
 }
 
-/// The roots `skill-diff` searches: every CLI's default roots, the Cursor
-/// skills directory, and the project's `.cursor/rules` when present.
-fn diff_roots(home: &std::path::Path, cwd: &std::path::Path) -> Vec<SkillRoot> {
-    let mut roots = default_roots(home);
+/// The roots `skill-diff` searches, as the MCP tool does: the default roots
+/// `settings` selects plus `SKRILLS_SKILL_DIR`, the Cursor skills directory,
+/// and the project's `.cursor/rules` when present.
+fn diff_roots(
+    home: &std::path::Path,
+    cwd: &std::path::Path,
+    settings: &RootSettings,
+) -> Vec<SkillRoot> {
+    let mut roots = skill_roots(home, settings, &merge_extra_dirs(&[]));
     let cursor_skills =
         crate::commands::sync::source_skill_root(crate::cli::Platform::Cursor, home);
     if !roots.iter().any(|r| r.root == cursor_skills) {
@@ -254,7 +271,7 @@ mod tests {
         let _h = skrills_test_utils::set_env_var("HOME", Some(home.path().to_str().unwrap()));
         let cwd = tempfile::tempdir().unwrap();
 
-        let roots = diff_roots(home.path(), cwd.path());
+        let roots = diff_roots(home.path(), cwd.path(), &RootSettings::all());
 
         let cursor =
             crate::commands::sync::source_skill_root(crate::cli::Platform::Cursor, home.path());
@@ -274,9 +291,9 @@ mod tests {
         let cwd = tempfile::tempdir().unwrap();
         let rules = cwd.path().join(".cursor/rules");
 
-        let without = diff_roots(home.path(), cwd.path());
+        let without = diff_roots(home.path(), cwd.path(), &RootSettings::all());
         std::fs::create_dir_all(&rules).unwrap();
-        let with = diff_roots(home.path(), cwd.path());
+        let with = diff_roots(home.path(), cwd.path(), &RootSettings::all());
 
         assert!(!without.iter().any(|r| r.root == rules), "{without:?}");
         assert!(

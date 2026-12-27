@@ -83,12 +83,73 @@ fn wait_until(child: &mut Child, limit: Duration) -> std::io::Result<Option<Exit
     }
 }
 
+/// Kills `child` and, on unix, every process below it: shells, builds and MCP
+/// servers that would otherwise keep running. A process whose own parent has
+/// already exited no longer shows as a descendant and is missed.
+fn kill_tree(child: &mut Child) {
+    #[cfg(unix)]
+    {
+        // Listed while the child lives: its children lose their parent, the
+        // only link to them, as soon as it dies.
+        match descendants(child.id()) {
+            Ok(pids) if pids.is_empty() => {}
+            Ok(pids) => {
+                // The child goes first, so it cannot start another tool. A
+                // pid that has exited since makes `kill` fail; that is fine.
+                let killed = Command::new("kill")
+                    .args(["-KILL", &child.id().to_string()])
+                    .args(pids.iter().map(u32::to_string))
+                    .stderr(std::process::Stdio::null())
+                    .status();
+                if let Err(e) = killed {
+                    tracing::warn!(error = %e, "could not kill the tools the agent CLI started");
+                }
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "could not list the tools the agent CLI started");
+            }
+        }
+    }
+    if let Err(e) = child.kill() {
+        tracing::warn!(error = %e, "could not kill the timed-out agent CLI");
+    }
+}
+
+/// The pids of every process below `root`, from `ps`.
+#[cfg(unix)]
+fn descendants(root: u32) -> std::io::Result<Vec<u32>> {
+    let listing = Command::new("ps")
+        .args(["-A", "-o", "pid=", "-o", "ppid="])
+        .output()?;
+    if !listing.status.success() {
+        return Err(std::io::Error::other(format!("ps: {}", listing.status)));
+    }
+    let text = String::from_utf8_lossy(&listing.stdout);
+    let pairs: Vec<(u32, u32)> = text
+        .lines()
+        .filter_map(|line| {
+            let mut ids = line.split_whitespace().map(str::parse);
+            Some((ids.next()?.ok()?, ids.next()?.ok()?))
+        })
+        .collect();
+    let mut found = vec![root];
+    let mut next = 0;
+    while let Some(&parent) = found.get(next) {
+        next += 1;
+        for &(pid, ppid) in &pairs {
+            if ppid == parent && !found.contains(&pid) {
+                found.push(pid);
+            }
+        }
+    }
+    Ok(found.split_off(1))
+}
+
 /// Runs an agent CLI to completion, killing it once `timeout` passes.
 ///
-/// The child keeps the terminal's process group, so Ctrl-C still reaches it;
-/// on timeout only the CLI itself is killed, not tools it started. The MCP
-/// subagent backend's group kill is async and assumes piped stdio, so it is
-/// not reused here.
+/// The child keeps the terminal's process group, so Ctrl-C still reaches it
+/// and it may read the terminal. There is then no group to kill on timeout,
+/// so the tools it started are found by parent; see [`kill_tree`].
 pub(super) fn run_agent_cli(
     mut cmd: Command,
     label: &str,
@@ -105,9 +166,7 @@ pub(super) fn run_agent_cli(
             Ok(None) => {
                 // The child may exit between the last poll and the kill; the
                 // wait below reaps it either way.
-                if let Err(e) = child.kill() {
-                    tracing::warn!(error = %e, "could not kill the timed-out agent CLI");
-                }
+                kill_tree(&mut child);
                 child
                     .wait()
                     .map_err(|e| anyhow!("could not reap {program}: {e}"))?;
@@ -249,6 +308,36 @@ mod tests {
         );
         let msg = err.to_string();
         assert!(msg.contains("timed out after 1s"), "{msg}");
+    }
+
+    /// The CLI's own tools, here one started through a second shell.
+    #[cfg(unix)]
+    #[test]
+    fn a_timeout_kills_the_tools_the_cli_started() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pids = tmp.path().join("pids");
+        let body = format!(
+            "sh -c 'sleep 30 & echo $$ $! > \"{}\"; wait' &\nwait",
+            pids.display()
+        );
+        let cmd = Command::new(fake_cli(tmp.path(), &body));
+
+        run_agent_cli(cmd, "codex", agent_timeout(2)).unwrap_err();
+
+        let pids = std::fs::read_to_string(&pids).unwrap();
+        assert_eq!(pids.split_whitespace().count(), 2, "{pids}");
+        for pid in pids.split_whitespace() {
+            let gone = (0..100).any(|_| {
+                std::thread::sleep(Duration::from_millis(50));
+                !Command::new("kill")
+                    .args(["-0", pid])
+                    .stderr(std::process::Stdio::null())
+                    .status()
+                    .unwrap()
+                    .success()
+            });
+            assert!(gone, "{pid} outlived the timeout");
+        }
     }
 
     #[cfg(unix)]

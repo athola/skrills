@@ -203,7 +203,7 @@ pub async fn run(args: ColdWindowArgs) -> Result<()> {
 
     // Listened for from here on, whichever surface runs, so a signal ends
     // the run in order instead of killing the process mid-way.
-    let mut signals = StopSignals::listen().context("listening for SIGINT and SIGTERM")?;
+    let mut signals = StopSignals::listen().context("listening for stop signals")?;
 
     // Shutdown channel: producer and server both watch this.
     let (shutdown_tx, shutdown_rx) = watch::channel(false);

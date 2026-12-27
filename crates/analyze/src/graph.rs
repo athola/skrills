@@ -2,9 +2,6 @@
 //!
 //! Provides a simple graph structure to track relationships between skills
 //! and compute transitive closures and reverse lookups.
-//!
-//! For full dependency resolution with version constraints and caching,
-//! see [`crate::resolve::DependencyGraph`].
 
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -14,9 +11,6 @@ use std::collections::{HashMap, HashSet, VecDeque};
 /// Tracks which skills relate to (depend on) other skills, allowing for
 /// transitive traversal and reverse lookups. This is a lightweight structure
 /// for basic graph operations.
-///
-/// For full dependency resolution with version constraints, source pinning,
-/// and caching, use [`crate::resolve::DependencyGraph`] instead.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(from = "SerializedGraph")]
 pub struct RelationshipGraph {

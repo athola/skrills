@@ -29,6 +29,9 @@ pub(crate) struct ValidationRun {
     pub unreadable: Vec<(PathBuf, String)>,
     /// Skills the autofix could not repair.
     pub autofix_failures: Vec<(PathBuf, String)>,
+    /// Skills with errors that the autofix left alone because a plugin or
+    /// mirror owns them.
+    pub managed: Vec<PathBuf>,
 }
 
 impl ValidationRun {
@@ -87,7 +90,10 @@ pub(crate) fn run_validation(
 
         // `has_errors` covers whichever target was checked: `codex_valid` stayed
         // true under `--target copilot`, so the fix never ran.
-        if autofix != Autofix::Off && result.has_errors() && target != VT::Claude {
+        let fixable = autofix != Autofix::Off && result.has_errors() && target != VT::Claude;
+        if fixable && meta.source.is_managed() {
+            run.managed.push(meta.path.clone());
+        } else if fixable {
             let opts = AutofixOptions {
                 create_backup: matches!(autofix, Autofix::Write { backup: true }),
                 write_changes: matches!(autofix, Autofix::Write { .. }),
@@ -206,6 +212,16 @@ pub(crate) fn handle_validate_command(
             eprintln!("  {}: {}", path.display(), error);
         }
     }
+    if !run.managed.is_empty() {
+        eprintln!(
+            "\nWarning: {} skill(s) were not auto-fixed, because the next plugin update or sync \
+             would overwrite the fix; fix them at their source:",
+            run.managed.len()
+        );
+        for path in &run.managed {
+            eprintln!("  {}", path.display());
+        }
+    }
     if !run.unreadable.is_empty() {
         eprintln!(
             "\nWarning: {} skill(s) could not be read:",
@@ -284,6 +300,29 @@ mod tests {
 
         assert_eq!(run.fixed, vec![path.clone()]);
         assert_ne!(std::fs::read_to_string(&path).unwrap(), body);
+    }
+
+    /// The MCP tool refuses these too: the next plugin update or sync would
+    /// overwrite the fix.
+    #[test]
+    fn write_autofix_leaves_plugin_and_mirror_skills_alone() {
+        for source in [
+            SkillSource::Cache,
+            SkillSource::Marketplace,
+            SkillSource::Mirror,
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let body = "# Bare\nNo frontmatter, but a body long enough to describe.\n";
+            let path = write_skill(dir.path(), "bare", body);
+            let mut roots = root(dir.path());
+            roots[0].source = source;
+
+            let run = run_validation(&roots, VT::Codex, Autofix::Write { backup: false }).unwrap();
+
+            assert_eq!(run.managed, vec![path.clone()]);
+            assert!(run.fixed.is_empty() && run.failed(), "{run:?}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), body);
+        }
     }
 
     #[test]

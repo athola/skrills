@@ -21,7 +21,7 @@ skrills validate --format json --errors-only  # Machine-readable output
 |--------|---------|
 | `--skill-dir <DIR>` | Check a specific directory (default: all discovered skills) |
 | `--target <TARGET>` | `claude`, `codex`, `copilot`, `all`, or `both` (Claude and Codex; default: `both`) |
-| `--autofix` | Add missing frontmatter automatically |
+| `--autofix` | Add missing frontmatter automatically, except in installed plugins and sync's mirror copies |
 | `--backup` | Create backups before autofix |
 | `--format <FORMAT>` | `text` or `json` (default: `text`) |
 | `--errors-only` | Hide passing skills |
@@ -294,6 +294,9 @@ skrills serve --skill-dir ~/.custom/skills  # Custom skill directory
 | `--list-tools` | Print the available MCP tools and exit |
 | `--trace-wire` | Dump raw MCP initialize traffic as hex and UTF-8 for debugging (`SKRILLS_TRACE_WIRE`) |
 
+Closing the terminal stops a foreground server and the runs it started, as
+Ctrl-C does. Start it with `nohup` to keep it running.
+
 With `--auth-token`, the dashboard page and its static files load without
 the token, but every API call needs it. Open the dashboard as
 `http://127.0.0.1:3000/#token=<TOKEN>` (the fragment never leaves the
@@ -391,6 +394,9 @@ already.
 | `--dangerously-bypass-sandbox` | Run Codex with no sandbox and no approvals |
 | `--timeout <SECONDS>` | Kill the agent after this many seconds (default: 1800; `0` = no limit) |
 
+On Linux and macOS a timeout also kills the tools the agent started, apart from
+any that detached from it. On Windows it kills only the agent's CLI.
+
 **Execution mode configuration (`run-subagent` MCP tool):**
 
 The settings below apply to subagents run through the MCP server, not to
@@ -431,7 +437,7 @@ skrills multi-cli-agent my-agent --dry-run          # Print the resolved command
 
 Codex runs with the same sandboxed command as `skrills agent`; Claude runs
 as `claude --print "<prompt>"`. On timeout the command kills the CLI it started
-(not processes that CLI spawned) and exits with an error naming the limit.
+and its tools, as `skrills agent` does, and exits with an error naming the limit.
 
 ### sync-agents
 
@@ -627,6 +633,10 @@ skrills skill-diff commit --format json -C 5
 
 `-C`, `--context <N>` sets the context lines around each difference (default: `3`).
 
+Skills under `~/.claude` are compared only with `SKRILLS_INCLUDE_CLAUDE=1`, as
+in the MCP `skill-diff` tool. Without it, a note on stderr says they were left
+out.
+
 ### skill-catalog
 
 Browse every available skill:
@@ -731,6 +741,12 @@ recorded, count as uses.
 No use is recorded for Cursor or Copilot, so their skills are never called
 unused. Those with no recorded use are listed as protected and `--apply`
 leaves them alone.
+
+Cursor and Copilot also load skills from shared folders: both read
+`~/.agents/skills`, and Cursor reads `~/.claude/skills` and `~/.codex/skills`
+too. Skills there can still be listed and deleted. When Cursor or Copilot is
+installed, each is marked `(also loaded by Cursor, Copilot)`, or
+`may_be_used_by` in JSON, since it may be in use there.
 
 `--apply` lists the same skills, asks once for confirmation, takes a snapshot
 and deletes them, then names the snapshot. `skrills sync-rollback` restores
@@ -841,6 +857,11 @@ skrills setup --universal                 # Also sync to ~/.agents/skills
 | `--universal` | Also sync skills to `~/.agents/skills` |
 | `--mirror-source` | Override source directory for mirroring (default: `~/.claude`) |
 | `--include-marketplace` | With `--universal`, also copy skills from `~/.claude/plugins/marketplaces` (uninstalled plugins). Off by default; `SKRILLS_INCLUDE_MARKETPLACE` sets it too |
+
+For Claude, `--reinstall` passes the registration to `claude mcp add-json` on
+stdin, so its `env` values never appear on a command line. Claude Code refuses
+that inside one of its own sessions, so run it from your own terminal. If it
+fails, setup puts the previous registration back.
 
 ### tui
 
@@ -957,7 +978,7 @@ When `subagents` feature is enabled:
 
 A run belongs to the server that started it. `stop-run` on a run another live
 server owns returns an error naming that server's pid. When a server stops
-(SIGINT, SIGTERM, or the client closing stdin), it kills its `claude` and
+(SIGINT, SIGTERM, SIGHUP when its terminal closes, or the client closing stdin), it kills its `claude` and
 `codex` processes with everything they started and marks their runs failed.
 
 **Note:** `run-subagent` accepts `execution_mode` (`cli` or `api`) and an optional `cli_binary` override. In `cli` mode, `backend` (`codex` or `claude`) picks the binary to run, unless `cli_binary` or `SKRILLS_CLI_BINARY` names one.
