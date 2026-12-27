@@ -71,7 +71,8 @@ pub use scanner::{
     default_priority, discover_agents, discover_every_copy, discover_rules, discover_skills,
     discover_skills_with_depth, extra_skill_roots, extract_refs_from_agents, hash_file,
     is_skill_file, load_priority_override, priority_labels, priority_labels_and_rank_map,
-    priority_with_override, skill_roots, skill_roots_or_default, RootSettings, DEFAULT_MAX_DEPTH,
+    priority_with_override, skill_roots, skill_roots_or_default, slash_name, RootSettings,
+    DEFAULT_MAX_DEPTH,
 };
 pub use types::{
     parse_agent_config, parse_source_key, AgentConfig, AgentMeta, AgentModel, DuplicateInfo,

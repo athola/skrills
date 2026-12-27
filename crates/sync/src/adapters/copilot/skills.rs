@@ -57,10 +57,9 @@ pub fn read_skills(root: &Path) -> Result<Vec<Command>> {
         let name = path
             .parent()
             .and_then(|p| p.strip_prefix(&skills_dir).ok())
-            .and_then(|p| p.to_str())
+            .map(skrills_discovery::slash_name)
             .filter(|s| !s.is_empty())
-            .unwrap_or("unknown")
-            .to_string();
+            .unwrap_or_else(|| "unknown".to_string());
 
         let Some((content, modified)) = crate::adapters::utils::read_item_file(path) else {
             continue;

@@ -49,8 +49,15 @@ fn is_one_shot() -> bool {
 
 /// Whether a panic is the one `print!` raises on a closed stdout.
 fn is_closed_stdout(payload: &(dyn Any + Send)) -> bool {
+    // By code, since Windows words the message in the user's language:
+    // EPIPE, and ERROR_BROKEN_PIPE or ERROR_NO_DATA.
+    const CLOSED: &[&str] = if cfg!(windows) {
+        &["(os error 109)", "(os error 232)"]
+    } else {
+        &["(os error 32)"]
+    };
     payload.downcast_ref::<String>().is_some_and(|message| {
         message.starts_with("failed printing to stdout")
-            && (message.contains("Broken pipe") || message.contains("pipe is being closed"))
+            && CLOSED.iter().any(|code| message.contains(code))
     })
 }

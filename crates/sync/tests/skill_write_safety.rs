@@ -4,7 +4,6 @@ use skrills_sync::adapters::{
     AgentAdapter, ClaudeAdapter, CodexAdapter, CopilotAdapter, CursorAdapter,
 };
 use skrills_sync::common::{Command, ModuleFile};
-use skrills_sync::report::SkipReason;
 use std::path::{Path, PathBuf};
 use tempfile::TempDir;
 
@@ -100,7 +99,7 @@ fn a_symlinked_skill_directory_is_not_written_through() {
             report
                 .skipped
                 .iter()
-                .any(|s| matches!(s, SkipReason::Refused { .. })),
+                .any(|s| matches!(s, skrills_sync::report::SkipReason::Refused { .. })),
             "{}: {:?}",
             adapter.name(),
             report.skipped

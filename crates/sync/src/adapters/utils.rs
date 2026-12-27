@@ -1094,6 +1094,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn atomic_write_through_a_symlink_records_the_target_it_replaces() {
         let tmp = tempfile::tempdir().unwrap();

@@ -85,9 +85,12 @@ impl Drop for WriteSession {
         if !recorder.seen.is_empty() {
             return;
         }
-        if let Err(e) = remove_tree_unrecorded(&recorder.dir) {
+        let Recorder { dir, manifest, .. } = recorder;
+        // Windows keeps a file that is still open.
+        drop(manifest);
+        if let Err(e) = remove_tree_unrecorded(&dir) {
             tracing::warn!(
-                path = %recorder.dir.display(),
+                path = %dir.display(),
                 error = %e,
                 "Could not remove an empty snapshot directory"
             );
@@ -282,6 +285,8 @@ pub(crate) fn record_dirs_before_create(dir: &Path) -> std::io::Result<()> {
 /// the JSON manifest cannot hold. Both refusals come before anything is
 /// stored, so no blob is left without its manifest line.
 fn checked_path(path: &Path) -> std::io::Result<PathBuf> {
+    // Looked for before `absolute`, which resolves `..` on Windows.
+    let climbs = path.components().any(|part| part == Component::ParentDir);
     let path = std::path::absolute(path)?;
     if path.to_str().is_none() {
         return Err(std::io::Error::new(
@@ -292,7 +297,7 @@ fn checked_path(path: &Path) -> std::io::Result<PathBuf> {
             ),
         ));
     }
-    if path.components().any(|part| part == Component::ParentDir) {
+    if climbs {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             format!("cannot snapshot {}: it contains `..`", path.display()),

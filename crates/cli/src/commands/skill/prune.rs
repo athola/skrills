@@ -482,7 +482,6 @@ fn snapshot_names(root: &Path) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use skrills_discovery::cleanup::PLUGIN_REASON;
     use skrills_discovery::SkillSource;
 
     /// 2027-01-15 UTC.
@@ -735,7 +734,10 @@ mod tests {
         let plan = plan(&[skill], &used(&[("other", NOW)]));
 
         assert!(plan.candidates.is_empty(), "{plan:?}");
-        assert_eq!(plan.skipped[0].reason, PLUGIN_REASON);
+        assert_eq!(
+            plan.skipped[0].reason,
+            skrills_discovery::cleanup::PLUGIN_REASON
+        );
     }
 
     /// The second candidate vanished between the plan and the delete: the

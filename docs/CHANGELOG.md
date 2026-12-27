@@ -128,9 +128,13 @@
 
 - **Fix: MCP tool flags**: `enable-skill-trace`, `disable-skill-trace`, `skill-loading-selftest`, `create-skill` and the sync tools refuse a flag that is not a boolean; `"dry_run": "true"` used to write. `create-skill` no longer offers the `empirical` method.
 
+- **Fix: `/api/rules`** lists each rule once when the server is started in the home directory. It listed them twice, as `user` and as `project`.
+
 - **Fix: errors that were silent**: `skill-diff` names a copy it cannot read (`unreadable` in the JSON), `validate --watch` reports a changed skill it cannot read, and `skill-usage-report --skill-dir` refuses a directory that does not exist. `skill-usage-report` and `skill-profile` say which loads they do not count.
 
 - **Fix: Windows**: `install.ps1` can upgrade skrills while it is running, and a subagent run no longer shows as running after its process has ended.
+
+- **Fix: Windows paths**: skills, rules and agents in subfolders are named with `/`, as on Linux and macOS; they were named with `\`. Plugin hooks synced to Cursor get the plugin's real path instead of a literal `${CLAUDE_PLUGIN_ROOT}`. A sync that changes nothing no longer leaves an empty snapshot folder, a synced path containing `..` is refused, and closing the pipe that reads skrills' output is not an error. Library: `skrills_discovery::slash_name`.
 
 - **CI**: yanked and unmaintained dependencies fail the build, `install.ps1` runs under Windows PowerShell 5.1, and the `validate-skills` action no longer adds empty annotations on macOS runners.
 

@@ -1046,6 +1046,7 @@ mod tests {
     }
 
     /// The `text` of a run's `completion` event.
+    #[cfg(unix)]
     fn completion_text(content: &Value) -> String {
         content["events"]
             .as_array()
@@ -2344,6 +2345,7 @@ Content."#,
         Arc::new(AgentRegistry::discover_from_roots(&roots).unwrap())
     }
 
+    #[cfg(unix)]
     fn run_id_of(result: &CallToolResult) -> String {
         result.structured_content.as_ref().unwrap()["run_id"]
             .as_str()

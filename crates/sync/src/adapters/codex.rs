@@ -203,10 +203,9 @@ fn read_skills_under(skills_dir: &Path, legacy_flat: bool) -> Vec<Command> {
             // Example: ~/.codex/skills/nested/foo/SKILL.md -> "nested/foo"
             path.parent()
                 .and_then(|p| p.strip_prefix(skills_dir).ok())
-                .and_then(|p| p.to_str())
+                .map(skrills_discovery::slash_name)
                 .filter(|s| !s.is_empty())
-                .unwrap_or("unknown")
-                .to_string()
+                .unwrap_or_else(|| "unknown".to_string())
         } else {
             path.file_stem()
                 .and_then(|s| s.to_str())
@@ -646,9 +645,9 @@ impl AgentAdapter for CodexAdapter {
                 let skill_name = path
                     .parent()
                     .and_then(|p| p.strip_prefix(&skills_dir).ok())
-                    .and_then(|p| p.to_str())
+                    .map(skrills_discovery::slash_name)
                     .filter(|s| !s.is_empty())
-                    .unwrap_or("unknown");
+                    .unwrap_or_else(|| "unknown".to_string());
 
                 // Only directories `write_agents` produced, stripping the prefix
                 let Some(agent_name) = skill_name.strip_prefix("agent-").map(str::to_owned) else {
@@ -675,7 +674,7 @@ impl AgentAdapter for CodexAdapter {
                     .and_then(super::shared_skills::restore_source);
                 let content = match (source, std::str::from_utf8(&content)) {
                     (Some(source), _) => source.into_bytes(),
-                    (None, Ok(text)) if frontmatter_name(text).as_deref() == Some(skill_name) => {
+                    (None, Ok(text)) if frontmatter_name(text).as_deref() == Some(&skill_name) => {
                         super::shared_skills::with_folder_name(text, &agent_name)
                             .0
                             .into_bytes()

@@ -212,6 +212,9 @@ mod tests {
         assert_eq!(home_dir().unwrap(), PathBuf::from("/abs/home"));
     }
 
+    /// What `PATH` uses on this platform.
+    const SEP: &str = if cfg!(windows) { ";" } else { ":" };
+
     #[test]
     fn extra_dirs_from_env_drops_empty_entries() {
         let _guard = env_guard();
@@ -222,25 +225,29 @@ mod tests {
         let _empty = set_env_var("SKRILLS_SKILL_DIR", Some(""));
         assert!(extra_dirs_from_env().is_empty(), "empty value adds cwd");
 
-        let _colon = set_env_var("SKRILLS_SKILL_DIR", Some(":"));
+        let _separator = set_env_var("SKRILLS_SKILL_DIR", Some(SEP));
         assert!(extra_dirs_from_env().is_empty(), "lone separator adds cwd");
 
         let _padded = set_env_var(
             "SKRILLS_SKILL_DIR",
-            Some(&format!(":{}::{}:", first.display(), second.display())),
+            Some(&format!(
+                "{SEP}{}{SEP}{SEP}{}{SEP}",
+                first.display(),
+                second.display()
+            )),
         );
         assert_eq!(extra_dirs_from_env(), vec![first, second]);
     }
 
     #[test]
-    fn extra_dirs_from_env_splits_colon_paths() {
+    fn extra_dirs_from_env_splits_paths() {
         let _guard = env_guard();
         let temp = tempdir().unwrap();
         let first = temp.path().join("skills_a");
         let second = temp.path().join("skills_b");
         let _skill_guard = set_env_var(
             "SKRILLS_SKILL_DIR",
-            Some(&format!("{}:{}", first.display(), second.display())),
+            Some(&format!("{}{SEP}{}", first.display(), second.display())),
         );
 
         let dirs = extra_dirs_from_env();

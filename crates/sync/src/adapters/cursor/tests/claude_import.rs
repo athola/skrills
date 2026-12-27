@@ -459,6 +459,7 @@ fn dry_run_names_a_flat_copy_it_would_remove() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn flat_copy_that_is_a_symlink_is_left_alone() {
     let tmp = TempDir::new().unwrap();
@@ -470,10 +471,7 @@ fn flat_copy_that_is_a_symlink_is_left_alone() {
     let file = tmp.path().join("cursor/commands/review.md");
     let real = tmp.path().join("elsewhere.md");
     std::fs::rename(&file, &real).unwrap();
-    #[cfg(unix)]
     std::os::unix::fs::symlink(&real, &file).unwrap();
-    #[cfg(not(unix))]
-    return;
 
     adapter
         .remove_copies_loaded_natively(crate::decision::ItemKind::Command, &[command], false)

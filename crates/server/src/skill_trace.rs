@@ -340,9 +340,9 @@ fn instrument_root(
             continue;
         }
 
-        let rel = diff_paths(path, root)
-            .and_then(|p| p.to_str().map(|s| s.to_owned()))
-            .unwrap_or_else(|| path.to_string_lossy().into_owned());
+        let rel = skrills_discovery::slash_name(
+            &diff_paths(path, root).unwrap_or_else(|| path.to_path_buf()),
+        );
         let marker_line = format!("<!-- skrills-skill-id: {}:{} -->", root_label, rel);
 
         let original = match fs::read_to_string(path) {

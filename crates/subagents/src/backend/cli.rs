@@ -951,6 +951,7 @@ impl BackendAdapter for CodexCliAdapter {
 mod tests {
     use super::*;
     use crate::store::MemRunStore;
+    #[cfg(unix)]
     use crate::store::RunRecord;
     use skrills_test_utils::{env_guard, set_env_var, EnvVarGuard};
 

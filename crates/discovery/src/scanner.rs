@@ -137,6 +137,13 @@ fn is_agent_file(entry: &walkdir::DirEntry, root: &Path) -> bool {
         .any(|p| p.file_name().is_some_and(|n| n == "agents"))
 }
 
+/// A path as a skill or agent name: names are matched, split and put in
+/// `skill://` URIs by `/`, which Windows paths do not use.
+pub fn slash_name(path: &Path) -> String {
+    path.to_string_lossy()
+        .replace(std::path::MAIN_SEPARATOR, "/")
+}
+
 /// True for a Cursor rules root (`.cursor/rules`). Other Cursor roots, such
 /// as `~/.cursor/skills`, hold `SKILL.md` files like every other root.
 fn is_cursor_rules_root(root_cfg: &SkillRoot) -> bool {
@@ -429,15 +436,12 @@ fn collect_deduped(
                 let path = entry.path().to_path_buf();
                 // A rule is named by its root-relative path without the
                 // extension, so `a/x.mdc` and `b/x.mdc` stay distinct.
-                let relative = diff_paths(&path, root);
-                let relative = if rules_root {
-                    relative.map(|p| p.with_extension(""))
+                let relative = diff_paths(&path, root).unwrap_or_else(|| path.clone());
+                let name = if rules_root {
+                    slash_name(&relative.with_extension(""))
                 } else {
-                    relative
+                    slash_name(&relative)
                 };
-                let name = relative
-                    .and_then(|p| p.to_str().map(|s| s.to_owned()))
-                    .unwrap_or_else(|| path.to_string_lossy().into_owned());
                 let Some(hash) = hash_unless_vanished(&path, hash_fn)? else {
                     return Ok(None);
                 };
@@ -646,9 +650,7 @@ fn collect_agents_with_hasher(
                 continue;
             }
             let path = entry.into_path();
-            let name = diff_paths(&path, root)
-                .and_then(|p| p.to_str().map(|s| s.to_owned()))
-                .unwrap_or_else(|| path.to_string_lossy().into_owned());
+            let name = slash_name(&diff_paths(&path, root).unwrap_or_else(|| path.clone()));
             let Some(hash) = hash_unless_vanished(&path, hash_fn)? else {
                 continue;
             };
@@ -893,6 +895,9 @@ pub fn priority_with_override(override_order: Option<Vec<SkillSource>>) -> Vec<S
 /// - `~/.claude/hooks/` (user-level rules)
 /// - `<project>/.claude/hooks/` (project-level rules)
 /// - `<project>/.hookify/` (hookify-specific rules)
+///
+/// When the project is the home directory, its rules are listed once, as
+/// user-level ones.
 pub fn discover_rules(home: &Path, project_dir: Option<&Path>) -> Vec<RuleMeta> {
     let mut rules = Vec::new();
 
@@ -905,7 +910,7 @@ pub fn discover_rules(home: &Path, project_dir: Option<&Path>) -> Vec<RuleMeta> 
     // Check project-level hooks
     if let Some(proj) = project_dir {
         let proj_hooks = proj.join(".claude").join("hooks");
-        if proj_hooks.is_dir() {
+        if proj_hooks.is_dir() && !same_dir(&proj_hooks, &user_hooks) {
             scan_hooks_dir(&proj_hooks, "project", &mut rules);
         }
         let hookify_dir = proj.join(".hookify");
@@ -915,6 +920,11 @@ pub fn discover_rules(home: &Path, project_dir: Option<&Path>) -> Vec<RuleMeta> 
     }
 
     rules
+}
+
+/// Whether both paths lead to one existing directory, also through symlinks.
+fn same_dir(a: &Path, b: &Path) -> bool {
+    matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
 }
 
 /// Scan a directory for hook/rule configuration files.
@@ -1215,11 +1225,13 @@ mod tests {
     }
 
     /// Records the `message` field of every event at `level` or above.
+    #[cfg(unix)]
     struct MessageCapture {
         level: tracing::Level,
         messages: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     }
 
+    #[cfg(unix)]
     impl tracing::Subscriber for MessageCapture {
         fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
             *metadata.level() <= self.level
@@ -1283,6 +1295,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn discover_skills_propagates_a_hash_error_that_is_not_a_vanished_file() {
         use std::os::unix::fs::PermissionsExt;
@@ -2299,6 +2312,40 @@ Content
         assert!(sources.contains(&"user"));
         assert!(sources.contains(&"project"));
         assert!(sources.contains(&"hookify"));
+    }
+
+    /// A server started in the home directory has it as its project too, and
+    /// listed every user rule a second time.
+    #[test]
+    fn discover_rules_lists_each_rule_once_when_the_project_is_the_home() {
+        let tmp = tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let hooks = home.join(".claude/hooks");
+        fs::create_dir_all(&hooks).unwrap();
+        fs::write(hooks.join("pre-push-check.json"), "{}").unwrap();
+        fs::create_dir_all(home.join(".hookify")).unwrap();
+        fs::write(home.join(".hookify/prompt-validate.yml"), "{}").unwrap();
+
+        #[cfg(unix)]
+        let link = {
+            let link = tmp.path().join("link");
+            std::os::unix::fs::symlink(&home, &link).unwrap();
+            link
+        };
+        for project in [
+            home.clone(),
+            home.join("."),
+            #[cfg(unix)]
+            link,
+        ] {
+            let found: Vec<_> = discover_rules(&home, Some(&project))
+                .into_iter()
+                .map(|rule| (rule.name, rule.source))
+                .collect();
+            let expected = [("pre-push-check", "user"), ("prompt-validate", "hookify")]
+                .map(|(name, source)| (name.to_string(), source.to_string()));
+            assert_eq!(found, expected, "{}", project.display());
+        }
     }
 
     #[test]
