@@ -170,9 +170,6 @@ pub(crate) fn handle_mirror_command(
     )?;
     print_skill_warnings(&codex_report);
     // Mirror commands/mcp/prefs
-    let source = skrills_sync::ClaudeAdapter::new()?;
-    let target = skrills_sync::CodexAdapter::new()?;
-    let orch = skrills_sync::SyncOrchestrator::new(source, target).with_default_sync_state();
     let params = skrills_sync::SyncParams {
         dry_run,
         sync_skills: false,
@@ -181,8 +178,12 @@ pub(crate) fn handle_mirror_command(
         sync_mcp_servers: true,
         sync_preferences: true,
         include_marketplace,
+        exclude_plugins: skrills_sync::excluded_plugins(),
         ..Default::default()
     };
+    let source = skrills_sync::create_source_adapter(skrills_sync::Platform::Claude, &params)?;
+    let target = skrills_sync::CodexAdapter::new()?;
+    let orch = skrills_sync::SyncOrchestrator::new(source, target).with_default_sync_state();
     let sync_report = orch.sync(&params)?;
     if !codex_report.success {
         bail!("the skill sync to Codex failed; see the warnings above");
@@ -236,6 +237,27 @@ pub(crate) fn run_sync_with_adapters(
     }
     // Adapter creation, built-in or configured, is the library's job.
     skrills_sync::orchestrator::sync_between_endpoints(&from, &to, params)
+}
+
+/// Runs the narrow sync `params` selects and reports it, for the commands that
+/// sync one kind of item. Without `to`, the source's default target is used.
+pub(crate) fn sync_category(
+    from: SyncEndpoint,
+    to: Option<SyncEndpoint>,
+    params: skrills_sync::SyncParams,
+) -> Result<()> {
+    let target = to.unwrap_or_else(|| from.default_target());
+    let params = skrills_sync::SyncParams {
+        from: Some(from.as_str().to_string()),
+        exclude_plugins: skrills_sync::excluded_plugins(),
+        ..params
+    };
+    let report = run_sync_with_adapters(from, target, &params)?;
+    tracing::info!("{}", report.summary);
+    if params.dry_run {
+        tracing::info!("(dry run - no changes made)");
+    }
+    check_phases(&report)
 }
 
 /// [`run_sync_with_adapters`] that asks about each change at the terminal.
@@ -484,7 +506,12 @@ pub(crate) fn handle_sync_all_command(args: SyncAllArgs) -> Result<()> {
             sync_preferences: true,
             sync_skills: delivery.sync_skills,
             include_marketplace: args.include_marketplace,
-            exclude_plugins: args.exclude_plugins.clone(),
+            // Typed as "a, b", or read from the variable in that form.
+            exclude_plugins: args
+                .exclude_plugins
+                .iter()
+                .map(|name| name.trim().to_string())
+                .collect(),
             full_plugin_mirror: delivery.full_plugin_mirror,
             keep_versions: args.keep_versions,
             interactive: args.interactive,
@@ -659,6 +686,7 @@ pub(crate) fn handle_sync_status_command(
         sync_preferences: true,
         sync_skills: delivery.sync_skills,
         full_plugin_mirror: delivery.full_plugin_mirror,
+        exclude_plugins: skrills_sync::excluded_plugins(),
         ..Default::default()
     };
 

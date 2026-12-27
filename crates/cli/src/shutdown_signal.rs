@@ -41,7 +41,8 @@ pub(crate) struct StopSignals {
 }
 
 impl StopSignals {
-    /// Starts listening. Must be called inside a tokio runtime.
+    /// Starts listening on unix. Elsewhere listening starts with the first
+    /// [`recv`](Self::recv). Must be called inside a tokio runtime.
     pub(crate) fn listen() -> io::Result<Self> {
         #[cfg(unix)]
         {

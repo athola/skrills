@@ -317,15 +317,16 @@ pub enum Commands {
     /// Diagnoses the Codex MCP registration of this server and the custom
     /// adapter files in `~/.skrills/adapters`; exits non-zero on a problem.
     Doctor,
-    /// Validates skills for Claude Code and/or Codex CLI compatibility.
+    /// Validates skills for Claude Code, Codex CLI and Copilot CLI compatibility.
     Validate {
         /// Skills directory to validate (default: all discovered skills).
         #[arg(long = "skill-dir", value_name = "DIR")]
         skill_dirs: Vec<PathBuf>,
-        /// Validation target: claude, codex, or both.
+        /// Validation target: claude, codex, copilot, both (claude and codex), or all.
         #[arg(long, value_enum, default_value = "both")]
         target: ValidationTarget,
-        /// Automatically fix validation issues (add frontmatter).
+        /// Automatically fix validation issues (add frontmatter). Skills that a
+        /// plugin owns are reported, not changed.
         #[arg(long)]
         autofix: bool,
         /// Create backup files before autofix.
@@ -471,7 +472,7 @@ pub enum Commands {
         #[arg(long = "skill-dir", value_name = "DIR")]
         skill_dirs: Vec<PathBuf>,
     },
-    /// Create a new skill via GitHub search, LLM generation, empirical patterns, or both.
+    /// Create a new skill via GitHub search, LLM generation, or both.
     CreateSkill {
         /// Name or topic for the skill.
         #[arg(required_unless_present = "template")]
@@ -479,7 +480,7 @@ pub enum Commands {
         /// Detailed description of what the skill should do (optional with --template).
         #[arg(long, required_unless_present = "template")]
         description: Option<String>,
-        /// Creation method: github, llm, both, or empirical.
+        /// Creation method: github, llm, or both (empirical is not implemented yet).
         #[arg(long, default_value = "both", value_enum, conflicts_with = "template")]
         method: CreateSkillMethod,
         /// Scaffold from a built-in template without network or LLM access; `list` prints them.
@@ -583,9 +584,9 @@ pub enum Commands {
         #[arg(long, short = 'C', default_value = "3")]
         context: usize,
     },
-    /// Sets up skrills for Claude Code, Codex, Copilot, or Cursor (hooks, MCP, directories).
+    /// Sets up skrills for Claude Code, Codex, Copilot, or Cursor (binary, MCP registration, directories).
     Setup {
-        /// Client to set up for (claude, codex, copilot, cursor, or all). If not specified, prompts interactively.
+        /// Client to set up for (claude, codex, copilot, cursor, both for claude and codex, or all). If not specified, prompts interactively.
         #[arg(long)]
         client: Option<String>,
         /// Binary installation directory. If not specified, uses default or prompts.
@@ -594,7 +595,7 @@ pub enum Commands {
         /// Reinstall/reconfigure existing setup.
         #[arg(long)]
         reinstall: bool,
-        /// Uninstall skrills configuration (removes hooks, MCP registration).
+        /// Uninstall skrills configuration (removes the MCP registration).
         #[arg(long)]
         uninstall: bool,
         /// Add installation for an additional client (preserves existing setup).
@@ -646,9 +647,10 @@ pub enum Commands {
         #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
         format: OutputFormat,
     },
-    /// Pull skill updates from remote sources.
+    /// Not implemented yet: pulling skills from a remote source. Lists the
+    /// commands to use instead.
     SyncPull {
-        /// Remote source URL (git repo, HTTP endpoint, or registry).
+        /// Remote source URL. Always refused, as remote sources are not implemented.
         #[arg(long)]
         source: Option<String>,
         /// Specific skill name to pull (if omitted, pulls all from source).
@@ -665,6 +667,9 @@ pub enum Commands {
         format: OutputFormat,
     },
     /// View skill execution statistics and performance metrics.
+    ///
+    /// Counts skill calls in the analytics cache. Slash commands and skills
+    /// Codex reads through a shell are not in it; the dashboard counts those.
     SkillProfile {
         /// Skill name to profile (if omitted, shows overall stats).
         name: Option<String>,
@@ -727,6 +732,9 @@ pub enum Commands {
         format: OutputFormat,
     },
     /// Generate detailed usage reports for skills.
+    ///
+    /// Counts skill calls in the analytics cache. Slash commands and skills
+    /// Codex reads through a shell are not in it; the dashboard counts those.
     SkillUsageReport {
         /// Time period in days to analyze.
         #[arg(long, default_value = "30")]
@@ -756,7 +764,7 @@ pub enum Commands {
         #[arg(
             long,
             value_name = "DAYS",
-            default_value_t = 90,
+            default_value_t = skrills_discovery::cleanup::DEFAULT_UNUSED_DAYS,
             value_parser = clap::value_parser!(u32).range(1..)
         )]
         older_than_days: u32,
@@ -765,9 +773,9 @@ pub enum Commands {
         // `--suggest --yes` through; the mode group makes the two equivalent.
         #[arg(long, conflicts_with = "suggest")]
         yes: bool,
-        /// With --apply, delete even when session history starts later than
-        /// the --older-than-days cutoff, so "never used" may only mean
-        /// "older than the history".
+        /// With --apply, delete even when session history has a gap: it starts
+        /// later than the --older-than-days cutoff, an installed CLI has none,
+        /// or part of it cannot be read. "Never used" may then be wrong.
         #[arg(long, conflicts_with = "suggest")]
         ignore_short_history: bool,
         /// Skills directory to search (default: all discovered skills).

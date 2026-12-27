@@ -91,7 +91,7 @@ pub(crate) fn run_validation(
         // `has_errors` covers whichever target was checked: `codex_valid` stayed
         // true under `--target copilot`, so the fix never ran.
         let fixable = autofix != Autofix::Off && result.has_errors() && target != VT::Claude;
-        if fixable && meta.source.is_managed() {
+        if fixable && skrills_discovery::cleanup::is_managed_skill(meta) {
             run.managed.push(meta.path.clone());
         } else if fixable {
             let opts = AutofixOptions {
@@ -323,6 +323,21 @@ mod tests {
             assert!(run.fixed.is_empty() && run.failed(), "{run:?}");
             assert_eq!(std::fs::read_to_string(&path).unwrap(), body);
         }
+    }
+
+    /// `--skill-dir` into a plugin's cache labels its skills as the user's.
+    #[test]
+    fn write_autofix_leaves_a_plugin_skill_alone_whatever_its_root_is_called() {
+        let dir = tempfile::tempdir().unwrap();
+        let body = "# Bare\nNo frontmatter, but a body long enough to describe.\n";
+        let skills = dir.path().join(".claude/plugins/cache/m/p/1.0.0/skills");
+        let path = write_skill(&skills, "bare", body);
+
+        let run =
+            run_validation(&root(&skills), VT::Codex, Autofix::Write { backup: false }).unwrap();
+
+        assert_eq!(run.managed, vec![path.clone()]);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), body);
     }
 
     #[test]

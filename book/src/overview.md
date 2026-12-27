@@ -64,7 +64,7 @@ Skrills can generate a self-contained HTML portal on demand via the `html-portal
 ## Key Concepts
 
 ### Skills
-Skills are `SKILL.md` files containing instructions and metadata. By default Skrills scans `~/.codex/skills`, `~/.copilot/skills`, `~/.cursor/skills` and the shared `~/.agents/skills` directory that Codex, Cursor and Copilot CLI load. `SKRILLS_INCLUDE_CLAUDE=1` adds `~/.claude/skills` and the Claude Code plugin cache. Cursor rules under `~/.cursor/rules/` are not scanned by default.
+Skills are `SKILL.md` files containing instructions and metadata. By default Skrills scans `~/.codex/skills`, `~/.copilot/skills` (and `$COPILOT_HOME/skills` when set), `~/.cursor/skills` and the shared `~/.agents/skills` directory that Codex, Cursor and Copilot CLI load. `SKRILLS_INCLUDE_CLAUDE=1` adds `~/.claude/skills` and the Claude Code plugin cache. Cursor rules under `~/.cursor/rules/` are not scanned by default.
 
 ### MCP (Model Context Protocol)
 Skrills implements the Model Context Protocol, allowing assistants to invoke its tools (validation, analysis, sync) directly during a session.

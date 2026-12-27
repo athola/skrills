@@ -27,13 +27,15 @@ use crate::commands::{
     handle_suggest_new_skills_command, handle_sync_agents_command, handle_sync_all_command,
     handle_sync_command, handle_sync_pull_command, handle_sync_rollback_command,
     handle_sync_status_command, handle_validate_command, run_sync_with_adapters,
-    skipped_commands_note, ServeOptions, SetupOptions, SmartRecommendOptions, SyncAllArgs,
+    skipped_commands_note, sync_category, ServeOptions, SetupOptions, SmartRecommendOptions,
+    SyncAllArgs,
 };
 use crate::doctor::doctor_report;
 use crate::tui::tui_flow;
 use anyhow::Result;
 use clap::Parser;
 use skrills_discovery::merge_extra_dirs;
+use skrills_sync::SyncParams;
 
 /// Whether stdin and stdout are both a terminal.
 fn is_interactive_terminal() -> bool {
@@ -48,6 +50,9 @@ pub fn run() -> Result<()> {
     // `serve`, where a log line is a protocol error.
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
+        // A failed log write is otherwise reported with `eprintln!`, which
+        // panics once stderr is gone, as when the terminal closes.
+        .log_internal_errors(false)
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
@@ -187,8 +192,6 @@ pub fn run() -> Result<()> {
             skip_existing_commands,
             include_marketplace,
         } => {
-            use skrills_sync::SyncParams;
-
             let target = to.unwrap_or_else(|| from.default_target());
 
             if !skip_existing_commands {
@@ -218,46 +221,24 @@ pub fn run() -> Result<()> {
             }
             check_phases(&report)
         }
-        Commands::SyncMcpServers { from, to, dry_run } => {
-            use skrills_sync::SyncParams;
-
-            let target = to.unwrap_or_else(|| from.default_target());
-
-            let params = SyncParams {
-                from: Some(from.as_str().to_string()),
-                dry_run,
+        Commands::SyncMcpServers { from, to, dry_run } => sync_category(
+            from,
+            to,
+            SyncParams {
                 sync_mcp_servers: true,
-                ..SyncParams::none()
-            };
-
-            let report = run_sync_with_adapters(from, target, &params)?;
-
-            tracing::info!("{}", report.summary);
-            if dry_run {
-                tracing::info!("(dry run - no changes made)");
-            }
-            check_phases(&report)
-        }
-        Commands::SyncPreferences { from, to, dry_run } => {
-            use skrills_sync::SyncParams;
-
-            let target = to.unwrap_or_else(|| from.default_target());
-
-            let params = SyncParams {
-                from: Some(from.as_str().to_string()),
                 dry_run,
-                sync_preferences: true,
                 ..SyncParams::none()
-            };
-
-            let report = run_sync_with_adapters(from, target, &params)?;
-
-            tracing::info!("{}", report.summary);
-            if dry_run {
-                tracing::info!("(dry run - no changes made)");
-            }
-            check_phases(&report)
-        }
+            },
+        ),
+        Commands::SyncPreferences { from, to, dry_run } => sync_category(
+            from,
+            to,
+            SyncParams {
+                sync_preferences: true,
+                dry_run,
+                ..SyncParams::none()
+            },
+        ),
         Commands::SyncAll {
             from,
             to,

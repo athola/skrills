@@ -78,7 +78,7 @@ pub enum CreateSkillMethod {
     Llm,
     /// Use both GitHub search and LLM generation.
     Both,
-    /// Generate from empirical session patterns.
+    /// Not implemented yet: generate from session patterns.
     Empirical,
 }
 

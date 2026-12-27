@@ -97,6 +97,11 @@ fn key_names_skill(key: &str, name: &str) -> bool {
     dir_name.is_some_and(|d| d == name)
 }
 
+/// Printed under every count these commands show, since the dashboard and
+/// `prune` count more.
+pub(super) const UNCOUNTED_NOTE: &str = "Note: slash commands and skills Codex read through a \
+    shell are not counted here; the dashboard counts them.";
+
 /// Handle the skill-profile command.
 pub(crate) fn handle_skill_profile_command(
     name: Option<String>,
@@ -149,6 +154,7 @@ pub(crate) fn handle_skill_profile_command(
             if count == 0 {
                 println!("  No usage data found for this skill.");
             }
+            println!("{UNCOUNTED_NOTE}");
         }
         return Ok(());
     }
@@ -172,6 +178,7 @@ pub(crate) fn handle_skill_profile_command(
                 stats.invocations
             );
         }
+        println!("\n{UNCOUNTED_NOTE}");
     }
 
     Ok(())

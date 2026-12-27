@@ -201,3 +201,78 @@ fn given_a_codex_skill_when_sync_all_to_cursor_then_it_lands_in_cursor_skills() 
     );
     Ok(())
 }
+
+/// Runs `skrills` with `HOME` at `home`, and returns what it printed.
+fn run_with(home: &std::path::Path, vars: &[(&str, &str)], args: &[&str]) -> String {
+    let output = Command::new(env!("CARGO_BIN_EXE_skrills"))
+        .env("HOME", home)
+        .env("RUST_LOG", "info")
+        .env_remove("CLAUDE_CONFIG_DIR")
+        .env_remove("CODEX_HOME")
+        .envs(vars.iter().copied())
+        .args(args)
+        .output()
+        .unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.status.success(), "{args:?}: {text}");
+    text
+}
+
+/// Names after a comma and a space were never matched, and only `sync-all`
+/// read the variable.
+#[test]
+fn excluded_plugins_stay_behind_in_every_sync_command() -> Result<()> {
+    let excluded = [("SKRILLS_EXCLUDE_PLUGINS", "other, my-plugin")];
+    for (args, copied) in [
+        (
+            &["sync-all", "--to", "cursor"][..],
+            ".cursor/plugins/local/my-plugin",
+        ),
+        (&["sync"], ".agents/skills/deep-work"),
+        (
+            &["mirror", "--skip-existing-commands"],
+            ".agents/skills/deep-work",
+        ),
+    ] {
+        let tmp = tempfile::tempdir()?;
+        seed_claude_plugin_skill(tmp.path())?;
+        run_with(tmp.path(), &excluded, args);
+        assert!(!tmp.path().join(copied).exists(), "{args:?}");
+        run_with(tmp.path(), &[], args);
+        assert!(tmp.path().join(copied).exists(), "{args:?}");
+    }
+    Ok(())
+}
+
+/// `mirror` took skills and agents from the directory the variable names and
+/// commands from `~/.claude`.
+#[test]
+fn mirror_reads_commands_from_the_mirror_source_and_servers_from_the_user() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let home = tmp.path();
+    let source = home.join("elsewhere");
+    for (dir, name) in [(home.join(".claude"), "mine"), (source.clone(), "theirs")] {
+        fs::create_dir_all(dir.join("commands"))?;
+        fs::write(dir.join("commands").join(format!("{name}.md")), "# c\n")?;
+    }
+    fs::write(
+        home.join(".claude.json"),
+        r#"{"mcpServers": {"tool": {"command": "tool-server"}}}"#,
+    )?;
+
+    run_with(
+        home,
+        &[("SKRILLS_MIRROR_SOURCE", source.to_str().unwrap())],
+        &["mirror"],
+    );
+
+    let prompts = home.join(".codex/prompts");
+    assert!(prompts.join("theirs.md").exists());
+    assert!(!prompts.join("mine.md").exists());
+    assert!(fs::read_to_string(home.join(".codex/config.toml"))?.contains("tool-server"));
+    Ok(())
+}

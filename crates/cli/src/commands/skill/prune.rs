@@ -1,12 +1,11 @@
 use anyhow::{anyhow, bail, Context, Result};
 use serde::Serialize;
 use skrills_discovery::cleanup::{
-    dir_refusal, records_usage, removal_refusal, LastUse, LastUses, UNRECORDED_REASON,
+    dir_refusal, may_be_used_by, records_usage, removal_refusal, LastUse, LastUses,
+    UNRECORDED_REASON,
 };
-use skrills_discovery::{discover_skills, SkillMeta};
-use skrills_intelligence::{
-    load_or_build_analytics, Harness, LoadScanner, SkillLoad, UsageAnalytics,
-};
+use skrills_discovery::{discover_every_copy, discover_skills, SkillMeta};
+use skrills_intelligence::{load_or_build_analytics, CliDirs, Harness, LoadScanner, SkillLoad};
 use std::collections::BTreeMap;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
@@ -56,16 +55,38 @@ struct SuggestReport<'a> {
     /// RFC 3339 time of the oldest mined event, so a reader can judge whether
     /// "never used" covers the whole threshold window.
     history_start: Option<String>,
-    /// The same per CLI: one CLI's old logs say nothing about another's use.
+    /// The same per CLI (`claude`, `codex`): one CLI's old logs say nothing
+    /// about another's use.
     history_starts: BTreeMap<&'static str, String>,
+    /// Installed CLIs with no dated record, whose use is unknown.
+    no_history: Vec<&'static str>,
+    /// Transcripts and directories that could not be read in full.
+    unread: Vec<Unread>,
     candidates: &'a [Candidate],
     skipped: &'a [Skipped],
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct Unread {
+    path: PathBuf,
+    reason: String,
+}
+
+/// How much of the past the session logs cover.
+#[derive(Debug, Default)]
+struct History {
+    /// Unix time each CLI's records start; `None` when the records do not say
+    /// which CLI they came from.
+    starts: Vec<(Option<Harness>, u64)>,
+    /// Installed CLIs with no dated record.
+    missing: Vec<Harness>,
+    unread: Vec<Unread>,
+}
+
 /// `--suggest` (`apply == false`) only reports. `--apply` deletes the same
 /// candidates through a snapshot session so `sync-rollback` can restore them,
-/// and refuses when session history is too short to call a skill unused
-/// unless `ignore_short_history`.
+/// and refuses when session history is too short or incomplete to call a skill
+/// unused, unless `ignore_short_history`.
 pub(crate) fn handle_prune_command(
     apply: bool,
     older_than_days: u32,
@@ -82,17 +103,22 @@ pub(crate) fn handle_prune_command(
 
     let roots = crate::commands::skill_roots_for(&skill_dirs)?;
     let skills = discover_skills(&roots, None)?;
-    let (analytics, starts) = load_usage()?;
+    // Not `skills`, which holds one copy of each: a nested copy of a skill
+    // listed elsewhere would go with its parent.
+    let every_copy = discover_every_copy(&roots)?;
+    let (last_uses, history) = load_usage()?;
     let now = now_secs();
-    let mut plan = plan(&skills, &analytics, now, older_than_days);
+    let mut plan = plan(&skills, &every_copy, &last_uses, now, older_than_days);
     if let Some(home) = dirs::home_dir() {
-        name_unrecorded_users(&mut plan, &home);
+        for candidate in &mut plan.candidates {
+            candidate.may_be_used_by = may_be_used_by(&candidate.path, &home);
+        }
     }
 
     if !apply {
-        return print_suggestions(&plan, &starts, now, older_than_days, format);
+        return print_suggestions(&plan, &history, now, older_than_days, format);
     }
-    let caveat = short_history_caveat(&starts, now, older_than_days);
+    let caveat = history_caveat(&history, now, older_than_days);
     if let Some(caveat) = &caveat {
         if !plan.candidates.is_empty() && !ignore_short_history {
             bail!(
@@ -109,50 +135,44 @@ pub(crate) fn handle_prune_command(
     apply_plan(&plan, yes, caveat.as_deref(), &snapshot_root)
 }
 
-/// Notes on each candidate in a shared folder which of Cursor and Copilot are
-/// installed and load it (ADR 0008 lists who reads what).
-///
-/// The candidates stay: nearly every skill `prune` may delete is in such a
-/// folder, so protecting them would leave it nothing to do.
-fn name_unrecorded_users(plan: &mut PrunePlan, home: &Path) {
-    let cursor = home.join(".cursor").is_dir();
-    let copilot = [".copilot", ".config/copilot"]
-        .iter()
-        .any(|dir| home.join(dir).is_dir());
-    for candidate in &mut plan.candidates {
-        let under = |dir: &str| candidate.path.starts_with(home.join(dir));
-        let shared = under(".agents/skills");
-        if cursor && (shared || under(".claude/skills") || under(".codex/skills")) {
-            candidate.may_be_used_by.push("Cursor");
-        }
-        if copilot && shared {
-            candidate.may_be_used_by.push("Copilot");
-        }
-    }
-}
-
-/// Unix time each CLI's recorded history starts, by the CLI's display name.
-type HistoryStarts = BTreeMap<&'static str, u64>;
-
-/// The warning that a CLI's history starts after the cutoff, or `None` when
-/// every CLI's covers the whole window (or its start is unknown).
-fn short_history_caveat(starts: &HistoryStarts, now: u64, days: u32) -> Option<String> {
+/// Why "never used" may be wrong, or `None` when every installed CLI's history
+/// was read and covers the whole window.
+fn history_caveat(history: &History, now: u64, days: u32) -> Option<String> {
     let cutoff = now.saturating_sub(u64::from(days) * SECONDS_PER_DAY);
-    let short: Vec<String> = starts
+    let mut gaps = Vec::new();
+    let short: Vec<String> = history
+        .starts
         .iter()
-        .filter(|(_, &start)| start > cutoff)
-        .map(|(cli, &start)| {
+        .filter(|(_, start)| *start > cutoff)
+        .map(|&(cli, start)| {
+            let cli = cli.map_or("Session", Harness::display_name);
             let date = rfc3339(start).map_or_else(|| start.to_string(), |t| t[..10].to_string());
             format!("{cli} history only starts {date}")
         })
         .collect();
-    (!short.is_empty()).then(|| {
-        format!(
+    if !short.is_empty() {
+        gaps.push(format!(
             "{}, which is less than {days} days ago; \"never used\" may just mean the use \
              predates it.",
             short.join(" and ")
-        )
-    })
+        ));
+    }
+    for cli in &history.missing {
+        gaps.push(format!(
+            "{} is installed but has no session history, so a skill may be in use there.",
+            cli.display_name()
+        ));
+    }
+    if let Some(first) = history.unread.first() {
+        gaps.push(format!(
+            "{} session log path(s) could not be read, so a use there is not counted; the first \
+             is {} ({}).",
+            history.unread.len(),
+            first.path.display(),
+            first.reason
+        ));
+    }
+    (!gaps.is_empty()).then(|| gaps.join(" "))
 }
 
 fn is_interactive() -> bool {
@@ -163,62 +183,83 @@ fn is_interactive() -> bool {
 /// unused, so this fails rather than return an empty analysis.
 ///
 /// The cache is not written: `--suggest` must leave the machine unchanged.
-fn load_usage() -> Result<(UsageAnalytics, HistoryStarts)> {
-    let mut analytics = load_or_build_analytics(false, false)
+fn load_usage() -> Result<(LastUses, History)> {
+    let analytics = load_or_build_analytics(false, false)
         .context("Failed to read session history for skill usage")?;
+    let mut last_uses = LastUses::default();
+    for (name, &time) in &analytics.recency {
+        // 0 is a time that could not be parsed.
+        last_uses.record(name, Some(time).filter(|&time| time > 0));
+    }
     let mut scanner = LoadScanner::default();
-    if let Some(home) = dirs::home_dir() {
-        scanner.scan(&home, |loads| {
-            add_loads(&mut analytics, loads);
+    let dirs = dirs::home_dir().map(|home| CliDirs::from_env(&home));
+    if let Some(dirs) = &dirs {
+        scanner.scan_dirs(dirs, |loads| {
+            record_loads(&mut last_uses, loads);
             Ok(())
         })?;
     }
     // A call with no result yet, or ever, may still be a use: keep the skill.
-    add_loads(&mut analytics, scanner.unconfirmed());
-    let mut starts: HistoryStarts = scanner
-        .history_starts()
-        .map(|(harness, start)| (cli_name(harness), start))
-        .collect();
-    if analytics.recency.is_empty() {
+    record_loads(&mut last_uses, scanner.unconfirmed());
+    if last_uses.is_empty() {
+        let read = dirs.map_or_else(String::new, |dirs| {
+            format!(
+                " ({}, {})",
+                dirs.claude_transcripts().display(),
+                dirs.codex_transcripts().display()
+            )
+        });
         bail!(
-            "no skill usage found in session history (~/.claude/projects, ~/.codex/sessions); \
-             without it every skill would look stale, so nothing is suggested"
+            "no skill usage found in session history{read}; without it every skill would look \
+             stale, so nothing is suggested"
         );
+    }
+
+    let mut history = History {
+        starts: scanner
+            .history_starts()
+            .map(|(cli, start)| (Some(cli), start))
+            .collect(),
+        unread: scanner
+            .unread()
+            .map(|(path, reason)| Unread {
+                path: path.to_path_buf(),
+                reason: reason.to_string(),
+            })
+            .collect(),
+        ..History::default()
+    };
+    history
+        .starts
+        .sort_by_key(|(cli, _)| cli.map(Harness::as_str));
+    if let Some(dirs) = &dirs {
+        history.missing = [
+            (Harness::Claude, &dirs.claude),
+            (Harness::Codex, &dirs.codex),
+        ]
+        .into_iter()
+        .filter(|(cli, dir)| {
+            dir.is_dir() && !history.starts.iter().any(|(seen, _)| *seen == Some(*cli))
+        })
+        .map(|(cli, _)| cli)
+        .collect();
     }
     // The analytics do not say which CLI a use came from, so their range only
     // helps when no transcript gives a time.
-    if starts.is_empty() {
+    if history.starts.is_empty() {
         let start = analytics.time_range.as_ref().map(|range| range.start);
-        starts.extend(start.filter(|&at| at > 0).map(|at| ("Session", at)));
+        history
+            .starts
+            .extend(start.filter(|&at| at > 0).map(|at| (None, at)));
     }
-    Ok((analytics, starts))
-}
-
-fn cli_name(harness: Harness) -> &'static str {
-    match harness {
-        Harness::Claude => "Claude Code",
-        Harness::Codex => "Codex",
-    }
+    Ok((last_uses, history))
 }
 
 /// Adds uses the analytics miss, such as slash commands and `SKILL.md` files
 /// Codex read through a shell, so a skill used only that way is not stale.
-fn add_loads<'a>(analytics: &mut UsageAnalytics, loads: impl IntoIterator<Item = &'a SkillLoad>) {
+fn record_loads<'a>(last_uses: &mut LastUses, loads: impl IntoIterator<Item = &'a SkillLoad>) {
     for load in loads {
-        let name = load.skill.rsplit(':').next().unwrap_or(&load.skill);
-        let time = load.loaded_at.unwrap_or(0);
-        analytics
-            .recency
-            .entry(name.to_string())
-            // 0 is an unknown time, which outranks any known one: see `plan`.
-            .and_modify(|last| {
-                *last = if *last == 0 || time == 0 {
-                    0
-                } else {
-                    time.max(*last)
-                }
-            })
-            .or_insert(time);
+        last_uses.record(&load.skill, load.loaded_at);
     }
 }
 
@@ -227,23 +268,18 @@ fn add_loads<'a>(analytics: &mut UsageAnalytics, loads: impl IntoIterator<Item =
 ///
 /// A skill is stale when its latest recorded use is more than
 /// `older_than_days` before `now` (exactly that many days is still fresh), or
-/// when none is recorded. Usage is keyed by directory name (analytics reduce
-/// every path, URI and `plugin:name` to it), so a skill matches under its
-/// directory name or its frontmatter name; the latest use under either counts.
-/// A use whose time could not be parsed (recorded as 0) under either name
-/// proves the skill is used, so it is never stale.
+/// when none is recorded. A use at an unknown time might be recent, so it
+/// keeps the skill. A skill with another of `every_copy` inside it is
+/// protected.
 fn plan(
     skills: &[SkillMeta],
-    analytics: &UsageAnalytics,
+    every_copy: &[SkillMeta],
+    last_uses: &LastUses,
     now: u64,
     older_than_days: u32,
 ) -> PrunePlan {
-    let mut last_uses = LastUses::default();
-    for (name, &time) in &analytics.recency {
-        last_uses.record(name, Some(time).filter(|&time| time > 0));
-    }
     let cutoff = now.saturating_sub(u64::from(older_than_days) * SECONDS_PER_DAY);
-    let all_dirs: Vec<&Path> = skills.iter().filter_map(|s| s.path.parent()).collect();
+    let all_dirs: Vec<&Path> = every_copy.iter().filter_map(|s| s.path.parent()).collect();
 
     let mut plan = PrunePlan::default();
     for skill in skills {
@@ -279,7 +315,7 @@ fn plan(
 
 fn print_suggestions(
     plan: &PrunePlan,
-    starts: &HistoryStarts,
+    history: &History,
     now: u64,
     older_than_days: u32,
     format: OutputFormat,
@@ -287,22 +323,32 @@ fn print_suggestions(
     if format.is_json() {
         let report = SuggestReport {
             older_than_days,
-            history_start: starts.values().min().copied().and_then(rfc3339),
-            history_starts: starts
+            history_start: history
+                .starts
                 .iter()
-                .filter_map(|(&cli, &start)| Some((cli, rfc3339(start)?)))
+                .map(|&(_, start)| start)
+                .min()
+                .and_then(rfc3339),
+            history_starts: history
+                .starts
+                .iter()
+                .filter_map(|&(cli, start)| {
+                    Some((cli.map_or("unknown", Harness::as_str), rfc3339(start)?))
+                })
                 .collect(),
+            no_history: history.missing.iter().map(|cli| cli.as_str()).collect(),
+            unread: history.unread.clone(),
             candidates: &plan.candidates,
             skipped: &plan.skipped,
         };
         println!("{}", serde_json::to_string_pretty(&report)?);
         return Ok(());
     }
-    print!("{}", render_text(plan, starts, now, older_than_days));
+    print!("{}", render_text(plan, history, now, older_than_days));
     Ok(())
 }
 
-fn render_text(plan: &PrunePlan, starts: &HistoryStarts, now: u64, days: u32) -> String {
+fn render_text(plan: &PrunePlan, history: &History, now: u64, days: u32) -> String {
     let mut text = String::new();
     if plan.candidates.is_empty() {
         text.push_str(&format!("No skills unused for more than {days} days.\n"));
@@ -324,7 +370,7 @@ fn render_text(plan: &PrunePlan, starts: &HistoryStarts, now: u64, days: u32) ->
             ));
         }
     }
-    if let Some(caveat) = short_history_caveat(starts, now, days) {
+    if let Some(caveat) = history_caveat(history, now, days) {
         text.push_str(&format!("\nNote: {caveat}\n"));
     }
     text
@@ -363,7 +409,7 @@ fn render_candidates(candidates: &[Candidate]) -> String {
 /// Deletes `plan.candidates` inside a snapshot session under
 /// `snapshot_root`, after confirmation unless `yes`, and names the snapshot.
 /// No candidates means no snapshot and no prompt. `caveat`, when the history
-/// is short, is shown before the prompt.
+/// has gaps, is shown before the prompt.
 fn apply_plan(
     plan: &PrunePlan,
     yes: bool,
@@ -457,12 +503,17 @@ mod tests {
         }
     }
 
-    fn used(entries: &[(&str, u64)]) -> UsageAnalytics {
-        let mut analytics = UsageAnalytics::default();
+    fn used(entries: &[(&str, u64)]) -> LastUses {
+        let mut uses = LastUses::default();
         for (name, time) in entries {
-            analytics.recency.insert((*name).to_string(), *time);
+            uses.record(name, Some(*time).filter(|&time| time > 0));
         }
-        analytics
+        uses
+    }
+
+    /// [`super::plan`] over a 90-day window for skills with no other copies.
+    fn plan(skills: &[SkillMeta], uses: &LastUses) -> PrunePlan {
+        super::plan(skills, skills, uses, NOW, 90)
     }
 
     fn names(plan: &PrunePlan) -> Vec<&str> {
@@ -476,12 +527,12 @@ mod tests {
             skill_in(root.path(), "at-limit", SkillSource::Extra(0), None),
             skill_in(root.path(), "past-limit", SkillSource::Extra(0), None),
         ];
-        let analytics = used(&[
+        let uses = used(&[
             ("at-limit", NOW - 90 * SECONDS_PER_DAY),
             ("past-limit", NOW - 90 * SECONDS_PER_DAY - 1),
         ]);
 
-        let plan = plan(&skills, &analytics, NOW, 90);
+        let plan = plan(&skills, &uses);
 
         assert_eq!(names(&plan), ["past-limit"]);
     }
@@ -491,7 +542,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let skills = [skill_in(root.path(), "unused", SkillSource::Extra(0), None)];
 
-        let plan = plan(&skills, &used(&[("other", NOW)]), NOW, 90);
+        let plan = plan(&skills, &used(&[("other", NOW)]));
 
         assert_eq!(names(&plan), ["unused"]);
         assert_eq!(plan.candidates[0].last_used, None);
@@ -503,9 +554,9 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let skills = [skill_in(root.path(), "old", SkillSource::Extra(0), None)];
         // 2023-11-14T22:13:20Z
-        let analytics = used(&[("old", 1_700_000_000)]);
+        let uses = used(&[("old", 1_700_000_000)]);
 
-        let plan = plan(&skills, &analytics, NOW, 90);
+        let plan = plan(&skills, &uses);
 
         assert!(plan.candidates[0]
             .last_used
@@ -541,8 +592,10 @@ mod tests {
             ),
         ];
         let users = || {
-            let mut plan = plan(&skills, &used(&[("other", NOW)]), NOW, 90);
-            name_unrecorded_users(&mut plan, home.path());
+            let mut plan = plan(&skills, &used(&[("other", NOW)]));
+            for candidate in &mut plan.candidates {
+                candidate.may_be_used_by = may_be_used_by(&candidate.path, home.path());
+            }
             let users: Vec<_> = plan
                 .candidates
                 .iter()
@@ -572,11 +625,11 @@ mod tests {
     }
 
     #[test]
-    fn a_load_the_analytics_missed_keeps_the_skill() {
+    fn a_load_the_uses_missed_keeps_the_skill() {
         let root = tempfile::tempdir().unwrap();
         let skills = [skill_in(root.path(), "slash", SkillSource::Extra(0), None)];
-        let mut analytics = used(&[("slash", 1_700_000_000)]);
-        assert_eq!(names(&plan(&skills, &analytics, NOW, 90)), ["slash"]);
+        let mut uses = used(&[("slash", 1_700_000_000)]);
+        assert_eq!(names(&plan(&skills, &uses)), ["slash"]);
 
         let load = |loaded_at| SkillLoad {
             event_key: "k".into(),
@@ -585,12 +638,12 @@ mod tests {
             skill: "plugin:slash".into(),
             loaded_at,
         };
-        add_loads(&mut analytics, &[load(Some(NOW))]);
-        assert!(plan(&skills, &analytics, NOW, 90).candidates.is_empty());
+        record_loads(&mut uses, &[load(Some(NOW))]);
+        assert!(plan(&skills, &uses).candidates.is_empty());
 
         let mut undated = used(&[("slash", 1_700_000_000)]);
-        add_loads(&mut undated, &[load(None), load(Some(1))]);
-        assert!(plan(&skills, &undated, NOW, 90).candidates.is_empty());
+        record_loads(&mut undated, &[load(None), load(Some(1))]);
+        assert!(plan(&skills, &undated).candidates.is_empty());
     }
 
     #[test]
@@ -603,7 +656,7 @@ mod tests {
             None,
         )];
 
-        let plan = plan(&skills, &used(&[("undated", 0)]), NOW, 90);
+        let plan = plan(&skills, &used(&[("undated", 0)]));
 
         assert!(plan.candidates.is_empty());
     }
@@ -617,9 +670,9 @@ mod tests {
             SkillSource::Extra(0),
             Some("front-name"),
         )];
-        let analytics = used(&[("dir-name", 1_700_000_000), ("front-name", 0)]);
+        let uses = used(&[("dir-name", 1_700_000_000), ("front-name", 0)]);
 
-        let plan = plan(&skills, &analytics, NOW, 90);
+        let plan = plan(&skills, &uses);
 
         assert!(plan.candidates.is_empty(), "{plan:?}");
     }
@@ -652,7 +705,7 @@ mod tests {
             ..skill
         });
 
-        let plan = plan(&skills, &used(&[("other", NOW)]), NOW, 90);
+        let plan = plan(&skills, &used(&[("other", NOW)]));
 
         assert!(plan.candidates.is_empty(), "{plan:?}");
         assert_eq!(plan.skipped.len(), 3, "{plan:?}");
@@ -679,7 +732,7 @@ mod tests {
             frontmatter_name: None,
         };
 
-        let plan = plan(&[skill], &used(&[("other", NOW)]), NOW, 90);
+        let plan = plan(&[skill], &used(&[("other", NOW)]));
 
         assert!(plan.candidates.is_empty(), "{plan:?}");
         assert_eq!(plan.skipped[0].reason, PLUGIN_REASON);
@@ -729,9 +782,9 @@ mod tests {
             ),
             skill_in(root.path(), "Dir-B", SkillSource::Extra(0), None),
         ];
-        let analytics = used(&[("friendly-name", NOW), ("dir-b", NOW)]);
+        let uses = used(&[("friendly-name", NOW), ("dir-b", NOW)]);
 
-        let plan = plan(&skills, &analytics, NOW, 90);
+        let plan = plan(&skills, &uses);
 
         assert!(plan.candidates.is_empty(), "{plan:?}");
     }
@@ -745,13 +798,13 @@ mod tests {
             skill_in(root.path(), "mirrored", SkillSource::Mirror, None),
         ];
 
-        let plan = plan(&skills, &used(&[("other", NOW)]), NOW, 90);
+        let plan = plan(&skills, &used(&[("other", NOW)]));
 
         assert!(plan.candidates.is_empty());
         assert_eq!(plan.skipped.len(), 3);
         assert!(plan.skipped.iter().any(|s| s.reason.contains("plugin")));
         assert!(plan.skipped.iter().any(|s| s.reason.contains("mirror")));
-        assert!(render_text(&plan, &HistoryStarts::new(), NOW, 90).contains("Stale but protected"));
+        assert!(render_text(&plan, &History::default(), NOW, 90).contains("Stale but protected"));
     }
 
     #[test]
@@ -768,7 +821,7 @@ mod tests {
             frontmatter_name: None,
         }];
 
-        let plan = plan(&skills, &used(&[("other", NOW)]), NOW, 90);
+        let plan = plan(&skills, &used(&[("other", NOW)]));
 
         assert!(plan.candidates.is_empty());
         assert_eq!(plan.skipped.len(), 1);
@@ -781,7 +834,7 @@ mod tests {
         std::fs::write(root.path().join("flat/notes.md"), "x").unwrap();
         skill.path = root.path().join("flat/notes.md");
 
-        let plan = plan(&[skill], &used(&[("other", NOW)]), NOW, 90);
+        let plan = plan(&[skill], &used(&[("other", NOW)]));
 
         assert!(plan.candidates.is_empty());
         assert_eq!(plan.skipped.len(), 1);
@@ -797,9 +850,9 @@ mod tests {
             SkillSource::Extra(0),
             None,
         );
-        let analytics = used(&[("inner", NOW)]);
+        let uses = used(&[("inner", NOW)]);
 
-        let plan = plan(&[outer, inner], &analytics, NOW, 90);
+        let plan = plan(&[outer, inner], &uses);
 
         assert!(plan.candidates.is_empty(), "{plan:?}");
         assert!(plan.skipped[0].reason.contains("contains another skill"));
@@ -819,7 +872,7 @@ mod tests {
             ..target
         };
 
-        let plan = plan(&[linked], &used(&[("other", NOW)]), NOW, 90);
+        let plan = plan(&[linked], &used(&[("other", NOW)]));
 
         assert!(plan.candidates.is_empty());
         assert!(plan.skipped[0].reason.contains("symlink"));
@@ -857,11 +910,12 @@ mod tests {
     fn history_shorter_than_the_threshold_adds_a_caveat() {
         let plan = PrunePlan::default();
 
-        let starts = |days| {
-            HistoryStarts::from([
-                ("Claude Code", NOW - days * SECONDS_PER_DAY),
-                ("Codex", NOW - 400 * SECONDS_PER_DAY),
-            ])
+        let starts = |days| History {
+            starts: vec![
+                (Some(Harness::Claude), NOW - days * SECONDS_PER_DAY),
+                (Some(Harness::Codex), NOW - 400 * SECONDS_PER_DAY),
+            ],
+            ..History::default()
         };
         let short = render_text(&plan, &starts(10), NOW, 90);
         let long = render_text(&plan, &starts(400), NOW, 90);

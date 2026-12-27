@@ -4,7 +4,8 @@ use crate::cli::OutputFormat;
 use anyhow::{anyhow, Result};
 use serde_json::json;
 use skrills_discovery::{
-    discover_skills, merge_extra_dirs, skill_roots, RootSettings, SkillRoot, SkillSource,
+    discover_skills, merge_extra_dirs, skill_diff_roots, skill_roots, RootSettings, SkillRoot,
+    SkillSource,
 };
 use skrills_state::home_dir;
 use skrills_sync::text_diff::unified_diff;
@@ -13,30 +14,51 @@ use std::path::PathBuf;
 /// One copy of a skill: where it was found and what it says.
 type Version = (SkillSource, PathBuf, String);
 
-/// Every readable copy of the skill `name` under `roots`, one entry per file.
+/// The copies of a skill, and those that could not be read, with the reason.
+#[derive(Debug, Default)]
+struct Copies {
+    versions: Vec<Version>,
+    unreadable: Vec<(PathBuf, String)>,
+}
+
+impl Copies {
+    fn unreadable_json(&self) -> Vec<serde_json::Value> {
+        self.unreadable
+            .iter()
+            .map(|(path, error)| json!({ "path": path.to_string_lossy(), "error": error }))
+            .collect()
+    }
+}
+
+/// Every copy of the skill `name` under `roots`, one entry per file.
 ///
 /// Each root is searched on its own so discovery's de-duplication does not
 /// hide a copy. A map keyed by source kept only the last copy per source.
-fn find_versions(roots: &[SkillRoot], name: &str) -> Result<Vec<Version>> {
+fn find_versions(roots: &[SkillRoot], name: &str) -> Result<Copies> {
     let search_name = normalize_skill_name(name);
-    let mut versions: Vec<Version> = Vec::new();
+    let mut copies = Copies::default();
     for root in roots {
         for meta in discover_skills(std::slice::from_ref(root), None)? {
             if normalize_skill_name(&meta.name) != search_name && meta.name != name {
                 continue;
             }
-            if versions.iter().any(|(_, p, _)| *p == meta.path) {
+            let seen = |path: &PathBuf| *path == meta.path;
+            if copies.versions.iter().any(|(_, p, _)| seen(p))
+                || copies.unreadable.iter().any(|(p, _)| seen(p))
+            {
                 continue;
             }
             match std::fs::read_to_string(&meta.path) {
-                Ok(content) => versions.push((meta.source.clone(), meta.path.clone(), content)),
-                Err(e) => {
-                    tracing::warn!(path = %meta.path.display(), error = %e, "skipping unreadable copy")
+                Ok(content) => {
+                    copies
+                        .versions
+                        .push((meta.source.clone(), meta.path.clone(), content));
                 }
+                Err(e) => copies.unreadable.push((meta.path.clone(), e.to_string())),
             }
         }
     }
-    Ok(versions)
+    Ok(copies)
 }
 
 /// Handle the `skill-diff` command.
@@ -57,9 +79,16 @@ pub(crate) fn handle_skill_diff_command(
         &std::env::current_dir().unwrap_or_default(),
         &settings,
     );
-    let versions = find_versions(&roots, &name)?;
+    let copies = find_versions(&roots, &name)?;
+    let versions = &copies.versions;
+    for (path, error) in &copies.unreadable {
+        eprintln!("Could not read {}: {error}", path.display());
+    }
 
     if versions.is_empty() {
+        if !copies.unreadable.is_empty() {
+            return Err(anyhow!("Skill '{name}' was found but could not be read"));
+        }
         return Err(anyhow!("Skill '{}' not found in any CLI", name));
     }
 
@@ -67,7 +96,11 @@ pub(crate) fn handle_skill_diff_command(
         if format.is_json() {
             println!(
                 "{}",
-                serde_json::to_string_pretty(&single_copy_json(&name, source))?
+                serde_json::to_string_pretty(&single_copy_json(
+                    &name,
+                    source,
+                    &copies.unreadable_json()
+                ))?
             );
         } else {
             println!(
@@ -125,7 +158,8 @@ pub(crate) fn handle_skill_diff_command(
                 "skill": name,
                 "found_in": sources,
                 "identical": all_identical,
-                "comparisons": comparisons
+                "comparisons": comparisons,
+                "unreadable": copies.unreadable_json()
             }))?
         );
     } else if all_identical {
@@ -154,41 +188,29 @@ fn estimate_token_diff(a: &str, b: &str) -> i64 {
     tokens_b as i64 - tokens_a as i64
 }
 
-/// The roots `skill-diff` searches, as the MCP tool does: the default roots
-/// `settings` selects plus `SKRILLS_SKILL_DIR`, the Cursor skills directory,
-/// and the project's `.cursor/rules` when present.
+/// The roots `skill-diff` searches, as the MCP tool does: those `settings`
+/// selects plus `SKRILLS_SKILL_DIR`, and the project's `.cursor/rules`.
 fn diff_roots(
     home: &std::path::Path,
     cwd: &std::path::Path,
     settings: &RootSettings,
 ) -> Vec<SkillRoot> {
-    let mut roots = skill_roots(home, settings, &merge_extra_dirs(&[]));
-    let cursor_skills =
-        crate::commands::sync::source_skill_root(crate::cli::Platform::Cursor, home);
-    if !roots.iter().any(|r| r.root == cursor_skills) {
-        roots.push(SkillRoot {
-            root: cursor_skills,
-            source: SkillSource::Cursor,
-        });
-    }
-    let cursor_rules = cwd.join(".cursor/rules");
-    if cursor_rules.exists() {
-        roots.push(SkillRoot {
-            root: cursor_rules,
-            source: SkillSource::Cursor,
-        });
-    }
-    roots
+    skill_diff_roots(skill_roots(home, settings, &merge_extra_dirs(&[])), cwd)
 }
 
 /// The JSON for a skill found once: nothing was compared, so `identical`
 /// is null rather than true.
-fn single_copy_json(name: &str, source: &SkillSource) -> serde_json::Value {
+fn single_copy_json(
+    name: &str,
+    source: &SkillSource,
+    unreadable: &[serde_json::Value],
+) -> serde_json::Value {
     json!({
         "skill": name,
         "found_in": [source.label()],
         "identical": null,
-        "message": "Skill only exists in one CLI"
+        "message": "Skill only exists in one CLI",
+        "unreadable": unreadable
     })
 }
 
@@ -244,7 +266,7 @@ mod tests {
             })
             .collect();
 
-        let versions = find_versions(&roots, "review").unwrap();
+        let versions = find_versions(&roots, "review").unwrap().versions;
 
         let paths: Vec<_> = versions.iter().map(|(_, p, _)| p.clone()).collect();
         assert_eq!(paths, vec![a, b]);
@@ -259,7 +281,9 @@ mod tests {
             source: SkillSource::Claude,
         };
 
-        let versions = find_versions(&[root.clone(), root], "review").unwrap();
+        let versions = find_versions(&[root.clone(), root], "review")
+            .unwrap()
+            .versions;
 
         assert_eq!(versions.len(), 1);
     }
@@ -315,7 +339,7 @@ mod tests {
 
     #[test]
     fn single_copy_report_says_nothing_was_compared() {
-        let report = single_copy_json("review", &SkillSource::Extra(0));
+        let report = single_copy_json("review", &SkillSource::Extra(0), &[]);
 
         assert!(report["identical"].is_null(), "{report}");
         assert_eq!(report["found_in"][0], "extra0");

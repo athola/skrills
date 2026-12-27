@@ -220,7 +220,7 @@ pub(crate) fn handle_skill_import_command(
     if let Some(source_dir) = source_path.parent().filter(|_| Path::new(&source).is_dir()) {
         copy_skill_tree(source_dir, skill_dir)?;
     }
-    super::write_skill_file(&target_path, &skill_content)
+    skrills_validate::autofix::write_atomically(&target_path, &skill_content)
         .with_context(|| format!("Failed to write skill to {}", target_path.display()))?;
 
     let result = ImportResult {

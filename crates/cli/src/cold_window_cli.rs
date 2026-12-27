@@ -1,7 +1,7 @@
 //! Cold-window subcommand entry point.
 //!
 //! Wires the engine, a tick producer, and the optional HTTP browser
-//! surface together. Listens for SIGINT and SIGTERM and cleanly tears
+//! surface together. Listens for SIGINT, SIGTERM and SIGHUP and cleanly tears
 //! everything down within the 2-second budget.
 //!
 //! Two surfaces are available, independently or together:
@@ -141,7 +141,7 @@ async fn await_task_handle(handle: tokio::task::JoinHandle<Result<()>>, kind: &s
     }
 }
 
-/// Run the cold-window subcommand to completion (or until SIGINT/SIGTERM).
+/// Run the cold-window subcommand to completion (or until SIGINT, SIGTERM or SIGHUP).
 ///
 /// The async runtime is created/used by the caller, this function
 /// is meant to be invoked from inside `tokio::main` or
@@ -296,8 +296,7 @@ pub async fn run(args: ColdWindowArgs) -> Result<()> {
         anyhow::bail!("--tui requires the `dashboard` feature, which was not compiled in");
     }
 
-    // Wait for SIGINT or SIGTERM, or for the browser server to end on its
-    // own: a server that fails while running is the command's error, not
+    // Wait for a stop signal, or for the browser server to end on its own: a server that fails while running is the command's error, not
     // something to find out about at Ctrl-C.
     let mut server_handle = server_handle;
     let server_ended = match server_handle.as_mut() {
@@ -354,13 +353,6 @@ async fn shut_down(
     }
 }
 
-/// Producer loop: synthesize a `TickInput` from the local environment
-/// every `next_tick_ms` (read from the most recent snapshot) and call
-/// `engine.tick`. Demo body uses a small synthetic ledger that
-/// grows over time so the alert policy gets exercised, but plugin
-/// participation is real: each tick re-walks
-/// `<plugins_dir>/*/health.toml` cold and feeds the result to the
-/// engine. Token attribution from real discovery is a follow-up.
 /// Keeps the kill-switch marker at `path` in step with the switch: created
 /// once it engages, removed when it releases. Another cold-window shares the
 /// path and removes the marker when it releases, so one still engaged puts it
@@ -383,6 +375,13 @@ fn hold_marker(engaged: bool, path: &std::path::Path, held: &mut Option<EngagedM
     }
 }
 
+/// Producer loop: synthesize a `TickInput` from the local environment
+/// every `next_tick_ms` (read from the most recent snapshot) and call
+/// `engine.tick`. Demo body uses a small synthetic ledger that
+/// grows over time so the alert policy gets exercised, but plugin
+/// participation is real: each tick re-walks
+/// `<plugins_dir>/*/health.toml` cold and feeds the result to the
+/// engine. Skill tokens come from real discovery in both modes.
 // Each argument is a separate CLI setting; the tests drive them one by one.
 #[allow(clippy::too_many_arguments)]
 async fn producer_loop(

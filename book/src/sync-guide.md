@@ -30,7 +30,7 @@ skrills sync-all --from cursor --to claude
 Skills are copied between skill directories:
 - **Claude**: `~/.claude/skills/`
 - **Codex**: `~/.agents/skills/{name}/SKILL.md`, the user skills directory Codex loads (frontmatter `name` set to the folder name, `description` required). Skills under the old `~/.codex/skills/` are still read as a source.
-- **Copilot**: `~/.copilot/skills/` (same SKILL.md format as Codex)
+- **Copilot**: `~/.copilot/skills/`, or `$COPILOT_HOME/skills/` when `COPILOT_HOME` is set (same SKILL.md format as Codex)
 - **Cursor**: `~/.cursor/skills/{name}/SKILL.md` (frontmatter cut to `name` and `description`, which Cursor requires)
 
 Codex skills are disabled by default. Enable them in `~/.codex/config.toml`:
@@ -246,7 +246,8 @@ phase fails, and refuses a `dry_run` that is not a boolean.
 
 ## Environment Variables
 
-- `SKRILLS_MIRROR_SOURCE`: Override mirror source root (default `~/.claude`)
+- `SKRILLS_MIRROR_SOURCE`: Read skills, commands, agents and the rest from this directory (default `~/.claude`). MCP servers still come from `~/.claude.json`
+- `SKRILLS_EXCLUDE_PLUGINS`: Comma-separated plugins that no sync copies, from the command line or through the MCP tools
 - `SKRILLS_CURSOR_COPY_CLAUDE_PLUGINS`: `1` or `true` copies every plugin to Cursor, including the ones Cursor loads from Claude Code itself (default off)
 
 ## Best Practices

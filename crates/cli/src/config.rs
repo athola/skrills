@@ -195,9 +195,9 @@ pub fn load_config() -> Result<Option<Config>> {
 /// the file exists but cannot be read or parsed.
 ///
 /// Only sets environment variables that are not already set, preserving
-/// the precedence: CLI > ENV > config file. Failing
-/// matters to callers that start a server: a typo in the file would otherwise
-/// drop a configured `auth_token` and start unauthenticated.
+/// the precedence: CLI > ENV > config file. `auth_token` is not among them.
+/// `serve` reads it from the same file, so it must not start when this fails:
+/// a typo could hide a configured token and leave the server open.
 pub fn try_apply_config_to_env() -> Result<()> {
     if let Some(config) = load_config()? {
         warn_unknown_keys(&config);

@@ -246,7 +246,8 @@ skrills sync-preferences --from claude
 `--from` and `--to` of these commands, `sync-all` and `sync-status` also take the name of a [custom adapter](custom-adapters.md). An unknown name fails and lists the built-in and configured names.
 
 **Technical notes:**
-- `skrills sync` honors `SKRILLS_MIRROR_SOURCE` to change the source root
+- Every sync from Claude honors `SKRILLS_MIRROR_SOURCE` to change the source root. MCP servers still come from `~/.claude.json`
+- Every sync, `mirror` and the MCP sync tools leave out the plugins named in `SKRILLS_EXCLUDE_PLUGINS`
 - Commands are copied byte-for-byte, preserving non-UTF-8 files without re-encoding
 - Use `--skip-existing-commands` to preserve local command customizations
 
@@ -361,8 +362,14 @@ load. The dashboard and `GET /api/metrics/loads` report, per skill and per CLI:
   still there does not count; loading it after a compaction dropped it does.
 - **sessions**: distinct sessions with at least one load.
 
+Codex records no skill event, so for Codex a load is a shell command that prints
+an installed `SKILL.md`: `cat` and similar, or `Get-Content` and `type` on
+Windows.
+
 Prompt text is not stored. Loads stay in `~/.skrills/metrics.db` after the
-transcripts are deleted.
+transcripts are deleted, with no time limit; see
+[Usage Metrics](persistence.md#usage-metrics) for what it holds and how to
+delete it.
 
 Skrills can generate a self-contained HTML portal (`skrills-portal.html`) via the `html-portal-generator` skill. It works offline without a running server and includes a skills browser, validator with autofix, token analyzer, cross-CLI converter, and full CLI/MCP reference. Open it directly in any browser or upload it into AI application portals. The file is git-ignored, so regenerate it as part of release prep.
 
@@ -523,7 +530,7 @@ skrills suggest-new-skills --focus-area ci --focus-area deployment
 
 ### create-skill
 
-Generate a new skill via GitHub search, LLM generation, empirical patterns, or both:
+Create a new skill via GitHub search, LLM generation, or both:
 
 ```bash
 skrills create-skill my-new-skill --description "Helps with testing"
@@ -539,7 +546,7 @@ skrills create-skill my-new-skill --template debugging --target codex
 | Option | Purpose |
 |--------|---------|
 | `--description <TEXT>` | Description of the skill. Required, except with `--template`, where it replaces the template's own |
-| `--method <METHOD>` | `github`, `llm`, `empirical`, or `both` (default: `both`). Cannot be combined with `--template` |
+| `--method <METHOD>` | `github`, `llm`, or `both` (default: `both`). `empirical` is accepted but not implemented. Cannot be combined with `--template` |
 | `--template <NAME>` | Scaffold from a built-in template, or pass `list` to print them (no skill name needed) |
 | `--target <CLI>` | With `--template`: `claude`, `codex`, `copilot`, or `cursor` (default: `claude`). Picks the default directory and the validator the output must pass |
 | `--target-dir <DIR>` | Where to save (default: installed client, Claude preferred) |
@@ -547,9 +554,9 @@ skrills create-skill my-new-skill --template debugging --target codex
 | `--dry-run` | Preview without writing files |
 | `--format <FORMAT>` | `text` or `json` (default: `text`) |
 
-The built-in templates are `debugging`, `code-review`, `testing`, `documentation`, and `refactoring`. They are compiled into the binary, so `--template` makes no network or LLM call. Each run renders `name` and `description` frontmatter plus the template body, then checks the result against the target's validator before writing (Cursor has no validator of its own and is checked against all three). Without `--target-dir` the skill goes to `~/.claude/skills`, `~/.agents/skills` (Codex), `~/.copilot/skills`, or `~/.cursor/skills`. Like the other methods, it refuses to replace an existing `SKILL.md`. An unknown template name fails and lists the valid names.
+The built-in templates are `debugging`, `code-review`, `testing`, `documentation`, and `refactoring`. They are compiled into the binary, so `--template` makes no network or LLM call. Each run renders `name` and `description` frontmatter plus the template body, then checks the result against the target's validator before writing (Cursor has no validator of its own and is checked against all three). Without `--target-dir` the skill goes to `~/.claude/skills`, `~/.agents/skills` (Codex), `~/.copilot/skills` (or `$COPILOT_HOME/skills`), or `~/.cursor/skills`. Like the other methods, it refuses to replace an existing `SKILL.md`. An unknown template name fails and lists the valid names.
 
-The `empirical` method is not implemented yet: it reads Claude Code session history, reports how many events it found, and creates no skill. Use `llm` or `both` instead.
+`--method empirical` is not implemented: it reads Claude Code session history, reports how many events it found, and creates no skill. Use `llm` or `both` instead.
 
 ### search-skills-github
 
@@ -667,7 +674,7 @@ skill from the directory it is already installed in is an error.
 
 ### sync-pull
 
-Remote skill registries are not implemented. `skrills sync-pull` without
+Not implemented. There is no remote skill registry to pull from. `skrills sync-pull` without
 `--source` prints the alternatives (`skill-import`, `sync`, `sync-all`); with
 `--source` it exits with an error.
 
@@ -708,6 +715,11 @@ skrills skill-profile commit --period 7
 
 `--period <DAYS>` sets the window (default: `30`).
 
+This command and `skill-usage-report` count the skill calls in the
+[analytics cache](persistence.md#analytics-cache). Slash commands, and skills
+Codex read through a shell, are not in it. The dashboard and `prune` count
+them, so their numbers can be higher.
+
 ### skill-usage-report
 
 Generate a usage report:
@@ -733,7 +745,8 @@ skrills prune --apply
 `--suggest` lists each stale skill with the date it was last used and changes
 nothing. A skill that no mined session used is listed as "never used in
 mined sessions", with no date. Usage comes from the Claude and Codex session
-logs (`~/.claude/projects`, `~/.codex/sessions`). When they hold no skill use
+logs: `~/.claude/projects` and `~/.codex/sessions`, or the same folders under
+`CLAUDE_CONFIG_DIR` and `CODEX_HOME` when set. When they hold no skill use
 at all, `prune` stops with an error instead of calling every skill stale. A
 skill preloaded into a subagent, and a skill call whose result was never
 recorded, count as uses.
@@ -758,8 +771,13 @@ for Claude Code. It starts at the first record in that CLI's logs, whether or
 not a skill was loaded then. When one starts later than the threshold (10 days of
 logs and `--older-than-days 90`), "never used" may only mean "older than the
 history", so `--apply` refuses, names the date the history starts and deletes
-nothing. `--ignore-short-history` deletes anyway and prints the warning.
-`--suggest` shows the same warning as a note.
+nothing. It also refuses when Claude Code or Codex is installed but has no
+session logs, and when a log cannot be read. `--ignore-short-history` deletes
+anyway and prints the warning. `--suggest` shows the same warning as a note.
+
+In JSON, `history_starts` gives the start for `claude` and `codex`,
+`no_history` lists the installed CLIs without logs, and `unread` lists each
+log that could not be read with the reason.
 
 `--older-than-days <DAYS>` sets the threshold (default: `90`). A skill is
 stale when its last use is more than that many days ago, so one used exactly
@@ -851,9 +869,9 @@ skrills setup --universal                 # Also sync to ~/.agents/skills
 | Option | Purpose |
 |--------|---------|
 | `--client` | `claude`, `codex`, `copilot`, `cursor`, `both` (Claude and Codex), or `all`. Prompts when omitted |
-| `--bin-dir` | Override install location |
+| `--bin-dir` | Override install location. A relative path is made absolute, since clients start the registered command from any directory |
 | `--reinstall` / `--uninstall` / `--add` | Control lifecycle. `--reinstall` also points an existing MCP registration at the new binary. `--uninstall` without `--client` removes every configured client, confirming each unless `--yes` |
-| `--yes` | Skip confirmation prompts |
+| `--yes` | Skip confirmation prompts. Also updates a registration whose binary is gone or that names a copy in another directory setup or an installer uses; any other binary is kept, with a warning |
 | `--universal` | Also sync skills to `~/.agents/skills` |
 | `--mirror-source` | Override source directory for mirroring (default: `~/.claude`) |
 | `--include-marketplace` | With `--universal`, also copy skills from `~/.claude/plugins/marketplaces` (uninstalled plugins). Off by default; `SKRILLS_INCLUDE_MARKETPLACE` sets it too |
@@ -861,7 +879,12 @@ skrills setup --universal                 # Also sync to ~/.agents/skills
 For Claude, `--reinstall` passes the registration to `claude mcp add-json` on
 stdin, so its `env` values never appear on a command line. Claude Code refuses
 that inside one of its own sessions, so run it from your own terminal. If it
-fails, setup puts the previous registration back.
+fails, setup puts the previous registration back. Until then that registration
+is also kept in `~/.claude.json.skrills-backup`, readable only by you; if it
+cannot be put back, the error names the file and the next setup uses it.
+
+When one client fails, setup and uninstall go on to the others, then exit
+non-zero and name each failed client with its reason.
 
 ### tui
 

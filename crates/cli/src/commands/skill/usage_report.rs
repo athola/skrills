@@ -5,7 +5,9 @@ use std::path::PathBuf;
 
 use crate::cli::OutputFormat;
 
-use super::profiling::{load_usage_analytics, now_secs, period_label, rfc3339, usage_counts};
+use super::profiling::{
+    load_usage_analytics, now_secs, period_label, rfc3339, usage_counts, UNCOUNTED_NOTE,
+};
 use super::{skill_dir_name, UsageReportResult, UsageStats};
 
 /// Handle the skill-usage-report command.
@@ -83,6 +85,10 @@ fn names_under(skill_dirs: &[PathBuf]) -> Result<Option<HashSet<String>>> {
     if skrills_discovery::merge_extra_dirs(skill_dirs).is_empty() {
         return Ok(None);
     }
+    // A mistyped directory would otherwise report no use at all.
+    if let Some(missing) = skill_dirs.iter().find(|dir| !dir.is_dir()) {
+        anyhow::bail!("--skill-dir {} is not a directory", missing.display());
+    }
     let roots = crate::commands::skill_roots_for(skill_dirs)?;
     let names = discover_skills(&roots, None)?
         .iter()
@@ -135,6 +141,7 @@ fn render_text(result: &UsageReportResult) -> String {
             stats.skill_name, stats.invocations, stats.percentage
         ));
     }
+    text.push_str(&format!("\n{UNCOUNTED_NOTE}\n"));
     text
 }
 
@@ -211,5 +218,18 @@ mod tests {
             serde_json::from_str(&std::fs::read_to_string(out).unwrap()).unwrap();
         assert_eq!(report["unique_skills"], 1, "{report}");
         assert_eq!(report["skills"][0]["skill_name"], "review", "{report}");
+    }
+
+    #[test]
+    fn a_skill_dir_that_does_not_exist_is_refused() {
+        let temp = tempfile::tempdir().unwrap();
+        let missing = temp.path().join("skils");
+
+        let error = names_under(std::slice::from_ref(&missing)).unwrap_err();
+
+        assert!(
+            error.to_string().contains(missing.to_str().unwrap()),
+            "{error}"
+        );
     }
 }

@@ -11,7 +11,7 @@ Create a new skill using the skrills MCP server.
 Use the `mcp__plugin_skrills_skrills__create-skill` tool with:
 - `name`: Name or topic for the skill (required)
 - `description`: What the skill should do (required)
-- `method`: Creation method - github (search), llm (generate), both, or empirical
+- `method`: Creation method - github (search), llm (generate), or both
 - `target_dir`: Directory to create skill in
 - `dry_run`: Preview without creating files
 

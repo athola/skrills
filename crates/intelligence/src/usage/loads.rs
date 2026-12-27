@@ -37,6 +37,7 @@ const READER_VERSION: u32 = 1;
 
 /// The agent CLI a load was recorded by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Harness {
     /// Claude Code.
     Claude,

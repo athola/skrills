@@ -9,8 +9,8 @@ use skrills_state::home_dir;
 use std::io::IsTerminal;
 use std::path::PathBuf;
 
+use skrills_sync::{create_source_adapter, CodexAdapter, Platform, SyncOrchestrator, SyncParams};
 use skrills_sync::{mirror_source_root, sync_agents_only_from_claude};
-use skrills_sync::{ClaudeAdapter, CodexAdapter, SyncOrchestrator, SyncParams};
 
 /// Runs an interactive TUI for sync management.
 ///
@@ -61,11 +61,6 @@ fn mirror_to_codex(skip_existing_commands: bool, include_marketplace: bool) -> R
     crate::commands::print_skill_warnings(&codex_report);
 
     // Mirror commands/prefs/MCP
-    let source = ClaudeAdapter::new()?;
-    let target = CodexAdapter::new()?;
-    let orch = SyncOrchestrator::new(source, target)
-        .with_default_snapshots()
-        .with_default_sync_state();
     let params = SyncParams {
         sync_skills: false,
         sync_commands: true,
@@ -73,8 +68,13 @@ fn mirror_to_codex(skip_existing_commands: bool, include_marketplace: bool) -> R
         sync_mcp_servers: true,
         sync_preferences: true,
         include_marketplace,
+        exclude_plugins: skrills_sync::excluded_plugins(),
         ..Default::default()
     };
+    let source = create_source_adapter(Platform::Claude, &params)?;
+    let orch = SyncOrchestrator::new(source, CodexAdapter::new()?)
+        .with_default_snapshots()
+        .with_default_sync_state();
     let sync_report = orch.sync(&params)?;
     // A failed phase only shows in the report.
     if !codex_report.success {
