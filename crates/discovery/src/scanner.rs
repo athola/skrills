@@ -2736,6 +2736,7 @@ Content
 
     #[test]
     fn skill_roots_or_default_without_dirs_honours_the_settings() {
+        let _guard = skrills_test_utils::env_guard();
         let Some(home) = dirs::home_dir() else {
             return;
         };

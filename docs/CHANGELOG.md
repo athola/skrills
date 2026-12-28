@@ -140,6 +140,8 @@
 
 - **Docs**: security reports go through GitHub's private vulnerability reporting. `SECURITY.md` links to the form.
 
+- **Fix: `sync-rollback` right after a sync** could say the sync was still running, when another program was being started at that moment.
+
 - **Fix: `doctor`** exits 1 when Codex's `config.toml` or `mcp_servers.json` cannot be parsed. It printed the error and exited 0.
 
 - **Fix: errors that were silent**: `skill-diff` names a copy it cannot read (`unreadable` in the JSON), `validate --watch` reports a changed skill it cannot read, and `skill-usage-report --skill-dir` refuses a directory that does not exist. `skill-usage-report` and `skill-profile` say which loads they do not count.

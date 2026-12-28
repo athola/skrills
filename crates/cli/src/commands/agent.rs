@@ -348,7 +348,8 @@ mod tests {
         );
         let cmd = fake_cli(tmp.path(), &body);
 
-        run_agent_cli(cmd, "codex", agent_timeout(5)).unwrap_err();
+        let err = run_agent_cli(cmd, "codex", agent_timeout(5)).unwrap_err();
+        assert!(err.to_string().contains("timed out"), "{err}");
 
         let pids = std::fs::read_to_string(&pids).unwrap();
         assert_eq!(pids.split_whitespace().count(), 2, "{pids}");
@@ -379,7 +380,8 @@ mod tests {
         );
         let cmd = fake_cli(tmp.path(), &body);
 
-        run_agent_cli(cmd, "codex", agent_timeout(1)).unwrap_err();
+        let err = run_agent_cli(cmd, "codex", agent_timeout(1)).unwrap_err();
+        assert!(err.to_string().contains("timed out"), "{err}");
 
         let pids = std::fs::read_to_string(&pids).unwrap();
         let running = |pid: &&str| {
