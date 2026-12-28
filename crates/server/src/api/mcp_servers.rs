@@ -139,11 +139,11 @@ fn redact_args(args: &[String]) -> Vec<String> {
             continue;
         }
         // A `=` inside a URL (a query string) does not make it `name=value`.
+        if let Some(shown) = redact_after_secret_name(arg) {
+            out.push(shown);
+            continue;
+        }
         if let Some((name, value)) = arg.split_once('=').filter(|(n, _)| !n.contains("://")) {
-            if looks_secret(name) {
-                out.push(format!("{name}={REDACTED}"));
-                continue;
-            }
             if value.contains("://") {
                 out.push(format!("{name}={}", redact_url(value)));
                 continue;
@@ -154,12 +154,6 @@ fn redact_args(args: &[String]) -> Vec<String> {
             // query, which `redact_url` strips.
             out.push(redact_url(arg));
             continue;
-        }
-        if let Some((name, _)) = arg.split_once(':') {
-            if !arg.contains("://") && looks_secret(name) {
-                out.push(format!("{name}: {REDACTED}"));
-                continue;
-            }
         }
         if arg.starts_with('-') && !arg.contains('=') && looks_secret(arg) {
             redact_next = true;
@@ -173,57 +167,61 @@ fn redact_args(args: &[String]) -> Vec<String> {
     out
 }
 
+/// `arg` with everything after a secret name withheld: `TOKEN=x`,
+/// `--env=TOKEN=x`, `X-Api-Key: x`. The first `=` or `:` with such a name
+/// before it ends the name, since the secret may hold either.
+fn redact_after_secret_name(arg: &str) -> Option<String> {
+    for (at, separator) in arg.match_indices(['=', ':']) {
+        // The rest is a URL, which `redact_url` handles.
+        if separator == ":" && arg[at..].starts_with("://") {
+            return None;
+        }
+        if looks_secret(&arg[..at]) {
+            let space = if separator == ":" { " " } else { "" };
+            return Some(format!("{}{separator}{space}{REDACTED}", &arg[..at]));
+        }
+    }
+    None
+}
+
 /// Redacts a shell command line the way [`redact_args`] redacts argv. The
 /// line is split on whitespace with quotes dropped, so the result is for
 /// display, not for running.
 ///
-/// A secret header (`X-Api-Key: value`) spans words and the split loses where
-/// it ends, so everything after its name is withheld.
+/// The split loses where a secret holding spaces ends. After a secret header
+/// (`X-Api-Key: value`), or a withheld word that may go on in the next one,
+/// nothing more is shown.
 pub(crate) fn redact_command_line(command: &str) -> String {
     let raw: Vec<&str> = command.split_whitespace().collect();
     let words: Vec<String> = raw
         .iter()
-        .map(|w| w.trim_matches(|c| c == '\'' || c == '"').to_string())
+        .map(|w| w.trim_matches(['\'', '"']).to_string())
         .collect();
-    let header = words.iter().enumerate().find_map(|(at, word)| {
-        let (head, value) = word.split_once(':')?;
-        // `--header='Name:` carries the flag in front of the header.
-        let (flag, header) = head.rsplit_once('=').unwrap_or(("", head));
-        // In `--password=a:b` the flag names the secret and `a` is part of
-        // it: `redact_words` withholds it.
-        if looks_secret(flag) {
-            return None;
-        }
-        // Not a URL (`scheme://`).
-        (!value.starts_with("//") && looks_secret(header)).then_some((at, head))
+    let mut shown = redact_args(&words);
+    let end = (0..shown.len()).find(|&i| {
+        shown[i] != words[i]
+            && (shown[i].ends_with(&format!(": {REDACTED}")) || may_continue(raw[i]))
     });
-    match header {
-        Some((at, name)) => {
-            let mut out = redact_words(&raw[..at], &words[..at]);
-            out.push(format!("{name}: {REDACTED}"));
-            out.join(" ")
-        }
-        None => redact_words(&raw, &words).join(" "),
+    if let Some(end) = end {
+        shown.truncate(end + 1);
     }
+    shown.join(" ")
 }
 
-/// [`redact_args`] for `words`, which are `raw` without their quotes. A word
-/// that lost a secret and leaves a quote open, or ends in an escaped space,
-/// continues in the next ones, so nothing after it is shown.
-fn redact_words(raw: &[&str], words: &[String]) -> Vec<String> {
-    let mut out = redact_args(words);
-    let cut = raw
-        .iter()
-        .zip(words)
-        .zip(&out)
-        .position(|((raw, word), shown)| {
-            let open = |quote| raw.matches(quote).count() % 2 == 1;
-            shown != word && (open('\'') || open('"') || raw.ends_with('\\'))
-        });
-    if let Some(at) = cut {
-        out.truncate(at + 1);
+/// Whether a word of a shell command may be only the start of an argument: it
+/// leaves a quote open or holds a backslash. The word may itself be inside
+/// quotes, so an odd number of either quote counts too.
+fn may_continue(raw: &str) -> bool {
+    let mut open = None;
+    for c in raw.chars().filter(|c| matches!(c, '\'' | '"')) {
+        open = match open {
+            None => Some(c),
+            Some(quote) if quote == c => None,
+            other => other,
+        };
     }
-    out
+    let odd = |quote| raw.matches(quote).count() % 2 == 1;
+    open.is_some() || odd('\'') || odd('"') || raw.contains('\\')
 }
 
 /// Strip credentials from a URL: user info, and the value of every query
@@ -396,6 +394,16 @@ mod tests {
             "PASSWORD=two\\ hunter2 run",
             "curl -u 'me:two hunter2' x",
             "AUTH='a: hunter2' curl -H 'X-Api-Key: hunter2'",
+            r#"tool --password "a\" hunter2""#,
+            r"tool --password 'it'\''s hunter2'",
+            r#"tool --password 'a"'"b hunter2""#,
+            "tool --password 'two hunter2key:rest'",
+            "tool --password hunter2key:rest",
+            "curl -u hunter2key:pw x",
+            "docker run --env=API_TOKEN=abc:hunter2 img",
+            "docker run --env=API_TOKEN=hunter2 img",
+            "docker run --env='API_TOKEN=two hunter2' img",
+            "curl -H X-Api-Key:https://a/hunter2",
         ] {
             let shown = redact_command_line(command);
             assert!(!shown.contains("hunter2"), "{command} -> {shown}");
@@ -405,6 +413,23 @@ mod tests {
             redact_command_line("tool --password='a:b' --verbose"),
             format!("tool --password={REDACTED} --verbose")
         );
+    }
+
+    /// The first separator after a secret name ends the name, whichever it is.
+    #[test]
+    fn what_follows_a_secret_name_is_withheld_whatever_separates_it() {
+        for (arg, shown) in [
+            (
+                "Authorization: Basic aHVudGVyMg==",
+                "Authorization: [redacted]",
+            ),
+            ("--password=a:b", "--password=[redacted]"),
+            ("--env=API_TOKEN=abc:def", "--env=API_TOKEN=[redacted]"),
+            ("--header=X-Api-Key: a=b", "--header=X-Api-Key: [redacted]"),
+            ("X-Api-Key:https://a/b", "X-Api-Key: [redacted]"),
+        ] {
+            assert_eq!(redact_args(&strings(&[arg])), [shown], "{arg}");
+        }
     }
 
     #[test]
