@@ -58,6 +58,10 @@ fn run_sync_with_adapters_same_source_all_variants() {
 ///        (proving the explicit value was used rather than the default "codex")
 #[test]
 fn sync_skills_tool_explicit_to_overrides_default() {
+    // A temp HOME: the service creates its run store there.
+    let _g = skrills_test_utils::env_guard();
+    let fixture = skrills_test_utils::TestFixture::new().expect("fixture");
+    let _home = fixture.home_guard();
     let service =
         SkillService::new_with_ttl(Vec::new(), Duration::from_secs(1)).expect("create service");
     let mut args = serde_json::Map::new();

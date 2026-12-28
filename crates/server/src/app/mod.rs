@@ -268,7 +268,13 @@ impl SkillService {
         );
         #[cfg(feature = "subagents")]
         let subagents = {
-            let service = Arc::new(SubagentService::new()?);
+            // Nothing under `HOME`: another test may point it at a temporary
+            // directory that is being deleted.
+            let service = Arc::new(SubagentService::with_store_and_registry(
+                Arc::new(skrills_subagents::store::MemRunStore::default()),
+                skrills_subagents::BackendKind::Codex,
+                Arc::new(skrills_subagents::AgentRegistry::discover_from_roots(&[])?),
+            )?);
             mcp_registry::register_subagent_tools(&mut mcp_registry.lock(), &service.tools());
             service
         };

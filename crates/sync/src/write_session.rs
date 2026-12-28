@@ -82,6 +82,12 @@ impl Drop for WriteSession {
         let Some(recorder) = ACTIVE.with(|active| active.borrow_mut().take()) else {
             return;
         };
+        // Closing the file is not enough: a process another thread is just
+        // starting shares it, and with it the lock, until it runs its own
+        // program. A rollback right after the sync then found it in use.
+        if let Err(e) = recorder.manifest.unlock() {
+            tracing::debug!(error = %e, "Could not unlock the snapshot manifest");
+        }
         if !recorder.seen.is_empty() {
             return;
         }
@@ -873,5 +879,27 @@ mod tests {
             mode(dir.join(BLOB_DIR).join(hash_content(b"{\"token\":1}"))),
             0o600
         );
+    }
+
+    /// A process started while the session is open shares its files until it
+    /// runs its own program, and closing ours does not end a shared lock.
+    #[test]
+    fn a_finished_session_frees_its_lock_though_a_new_process_still_shares_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("snaps");
+        let target = tmp.path().join("t.txt");
+        std::fs::write(&target, b"v1").unwrap();
+        let session = crate::snapshot::begin(&root).unwrap();
+        crate::adapters::utils::write_file(&target, b"v2").unwrap();
+        let shared = ACTIVE.with(|active| {
+            let active = active.borrow();
+            active.as_ref().unwrap().manifest.try_clone().unwrap()
+        });
+
+        drop(session);
+
+        crate::snapshot::rollback(&root, None).unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"v1");
+        drop(shared);
     }
 }

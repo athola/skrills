@@ -318,7 +318,14 @@ args = ["--flag"]
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
         }
-        let _path = skrills_test_utils::set_env_var("PATH", Some(bin_dir.to_str().unwrap()));
+        // Added to `PATH`, not put in its place: tests running beside this one
+        // start `kill`, `ps` and `git`.
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let path = std::env::join_paths(
+            std::iter::once(bin_dir.clone()).chain(std::env::split_paths(&path)),
+        )
+        .unwrap();
+        let _path = skrills_test_utils::set_env_var("PATH", Some(path.to_str().unwrap()));
         let cfg_path = temp.path().join("config.toml");
         fs::write(
             &cfg_path,
@@ -343,7 +350,6 @@ args = ["--flag"]
     fn a_bare_command_missing_from_path_is_reported_as_such() {
         let _guard = skrills_test_utils::env_guard();
         let temp = tempdir().expect("tempdir");
-        let _path = skrills_test_utils::set_env_var("PATH", Some(temp.path().to_str().unwrap()));
         let cfg_path = temp.path().join("config.toml");
         fs::write(
             &cfg_path,
