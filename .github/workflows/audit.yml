@@ -27,6 +27,7 @@ jobs:
               - 'crates/**'
               - 'Cargo.toml'
               - 'Cargo.lock'
+              - 'deny.toml'
               - 'scripts/**'
               - '.github/workflows/audit.yml'
       - id: set
@@ -66,6 +67,9 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Install cargo-deny
         run: cargo install cargo-deny --locked
+      # cargo audit passes yanked and unmaintained crates; this fails on them.
+      - name: Run cargo deny (advisories)
+        run: cargo deny check advisories
       - name: Run cargo deny (licenses)
         run: cargo deny check licenses
       - name: Run cargo deny (bans)

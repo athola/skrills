@@ -35,14 +35,6 @@ pub enum MetricsError {
     #[error("home directory not found")]
     HomeNotFound,
 
-    /// Channel send error.
-    #[deprecated(
-        since = "0.9.1",
-        note = "never constructed: a broadcast with no subscribers is not an error"
-    )]
-    #[error("channel send error")]
-    ChannelSend,
-
     /// Invalid argument.
     #[error("invalid argument: {0}")]
     InvalidArgument(String),

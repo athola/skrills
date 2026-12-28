@@ -3,14 +3,14 @@
 //! Provides a user-friendly interface to sync skills, commands,
 //! and configurations between Claude and Codex.
 
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, bail, Result};
 use inquire::Confirm;
 use skrills_state::home_dir;
 use std::io::IsTerminal;
 use std::path::PathBuf;
 
+use skrills_sync::{create_source_adapter, CodexAdapter, Platform, SyncOrchestrator, SyncParams};
 use skrills_sync::{mirror_source_root, sync_agents_only_from_claude};
-use skrills_sync::{ClaudeAdapter, CodexAdapter, SyncOrchestrator, SyncParams};
 
 /// Runs an interactive TUI for sync management.
 ///
@@ -38,7 +38,15 @@ pub(crate) fn tui_flow(_extra_dirs: &[PathBuf]) -> Result<()> {
         .with_default(false)
         .prompt()?;
 
+    mirror_to_codex(skip_existing_commands, include_marketplace)
+}
+
+/// The sync the answers above ask for.
+fn mirror_to_codex(skip_existing_commands: bool, include_marketplace: bool) -> Result<()> {
     let home = home_dir()?;
+    // The agent copy, the skills and the orchestrator below are one sync; a
+    // shared session makes one rollback undo all of it.
+    let _snapshot = skrills_sync::snapshot::begin_default();
     let agent_report = sync_agents_only_from_claude(
         &mirror_source_root(&home),
         &home.join(".codex/agents"),
@@ -53,11 +61,6 @@ pub(crate) fn tui_flow(_extra_dirs: &[PathBuf]) -> Result<()> {
     crate::commands::print_skill_warnings(&codex_report);
 
     // Mirror commands/prefs/MCP
-    let source = ClaudeAdapter::new()?;
-    let target = CodexAdapter::new()?;
-    let orch = SyncOrchestrator::new(source, target)
-        .with_default_snapshots()
-        .with_default_sync_state();
     let params = SyncParams {
         sync_skills: false,
         sync_commands: true,
@@ -65,9 +68,21 @@ pub(crate) fn tui_flow(_extra_dirs: &[PathBuf]) -> Result<()> {
         sync_mcp_servers: true,
         sync_preferences: true,
         include_marketplace,
+        exclude_plugins: skrills_sync::excluded_plugins(),
         ..Default::default()
     };
+    let source = create_source_adapter(Platform::Claude, &params)?;
+    let orch = SyncOrchestrator::new(source, CodexAdapter::new()?)
+        .with_default_snapshots()
+        .with_default_sync_state();
     let sync_report = orch.sync(&params)?;
+    // A failed phase only shows in the report.
+    if !codex_report.success {
+        bail!("the skill sync to Codex failed; see the warnings above");
+    }
+    if !sync_report.success {
+        bail!("a sync phase failed:\n{}", sync_report.summary);
+    }
 
     println!(
         "Sync complete:\n  Agents: copied {}, skipped {}\n  Skills (codex): copied {}, skipped {}\n  Commands: written {}, skipped {}{}\n  Prefs: {}  MCP: {}",
@@ -146,5 +161,77 @@ mod tests {
             msg.contains("TTY"),
             "error message should mention TTY, got: {msg}"
         );
+    }
+
+    /// A temp HOME with one Claude agent and one Claude skill, and nothing in
+    /// the environment pointing the sync anywhere else.
+    fn claude_home() -> (tempfile::TempDir, Vec<skrills_test_utils::EnvVarGuard>) {
+        let home = tempfile::tempdir().unwrap();
+        let mut guards: Vec<_> = [
+            "XDG_CONFIG_HOME",
+            "CODEX_HOME",
+            "CLAUDE_CONFIG_DIR",
+            "COPILOT_HOME",
+            "SKRILLS_MIRROR_SOURCE",
+        ]
+        .into_iter()
+        .map(|key| skrills_test_utils::set_env_var(key, None))
+        .collect();
+        guards.push(skrills_test_utils::set_env_var(
+            "HOME",
+            Some(home.path().to_str().unwrap()),
+        ));
+        for (path, body) in [
+            (".claude/agents/helper.md", "from claude\n"),
+            (
+                ".claude/skills/alpha/SKILL.md",
+                "---\nname: alpha\ndescription: A\n---\nBody\n",
+            ),
+        ] {
+            put(&home.path().join(path), body);
+        }
+        (home, guards)
+    }
+
+    fn put(path: &std::path::Path, body: &str) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, body).unwrap();
+    }
+
+    /// The agent copy ran outside any snapshot, and the skills and the rest
+    /// took one each, so a rollback undid only the last.
+    #[test]
+    fn one_rollback_undoes_the_whole_tui_sync() {
+        let _g = skrills_test_utils::env_guard();
+        let (home, _home) = claude_home();
+        let agent = home.path().join(".codex/agents/agents/helper.md");
+        put(&agent, "my codex edit\n");
+        put(&home.path().join(".claude/commands/hi.md"), "# hi\n");
+
+        mirror_to_codex(true, false).expect("sync");
+
+        let root = home.path().join(".skrills/snapshots");
+        assert_eq!(skrills_sync::snapshot::list(&root).unwrap().len(), 1);
+        skrills_sync::snapshot::rollback(&root, None).unwrap();
+        assert_eq!(std::fs::read_to_string(agent).unwrap(), "my codex edit\n");
+        assert!(!home.path().join(".agents/skills/alpha/SKILL.md").exists());
+    }
+
+    #[test]
+    fn a_failed_phase_is_an_error() {
+        let _g = skrills_test_utils::env_guard();
+        let (home, _home) = claude_home();
+        put(
+            &home.path().join(".claude.json"),
+            r#"{"mcpServers":{"fixture":{"command":"echo"}}}"#,
+        );
+        put(
+            &home.path().join(".codex/config.toml"),
+            "this is = = not toml [",
+        );
+
+        let err = mirror_to_codex(true, false).expect_err("the MCP phase fails");
+
+        assert!(err.to_string().contains("sync phase failed"), "{err}");
     }
 }

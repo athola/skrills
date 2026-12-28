@@ -170,8 +170,8 @@ pub use adapter_config::{
     McpLocation,
 };
 pub use adapters::{
-    AgentAdapter, ClaudeAdapter, CodexAdapter, ConfigAdapter, CopilotAdapter, CursorAdapter,
-    FieldSupport, MirrorOptions,
+    copilot_mcp_config_path, copilot_server_entry, write_private_file, AgentAdapter, ClaudeAdapter,
+    CodexAdapter, ConfigAdapter, CopilotAdapter, CursorAdapter, FieldSupport, MirrorOptions,
 };
 pub use common::{
     Artifact, Command, CommonConfig, ContentFormat, McpServer, PluginAsset, Preferences,
@@ -180,7 +180,7 @@ pub use endpoint::SyncEndpoint;
 pub use models::transform_model;
 pub use orchestrator::{
     create_adapter, create_endpoint_adapter, create_endpoint_source_adapter, create_source_adapter,
-    sync_between, sync_between_endpoints, sync_between_endpoints_with_decider,
+    excluded_plugins, sync_between, sync_between_endpoints, sync_between_endpoints_with_decider,
     sync_between_with_decider, sync_claude_skills_to_codex, SyncOrchestrator, SyncParams,
 };
 pub use platform::{Platform, UnknownPlatform};

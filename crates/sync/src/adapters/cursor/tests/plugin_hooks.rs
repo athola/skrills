@@ -58,15 +58,15 @@ fn plugin_hooks_json_points_commands_at_the_mirrored_plugin() {
     let tmp = TempDir::new().unwrap();
     let (hooks, _) = mirrored_plugin_hooks(&tmp, CLAUDE_PLUGIN_HOOKS);
 
-    let root = tmp.path().join("plugins/local/hooked");
+    let root = skrills_discovery::slash_name(&tmp.path().join("plugins/local/hooked"));
     assert_eq!(
         hooks["hooks"]["postToolUse"][0]["command"],
-        format!("{}/hooks/watch.py", root.display()),
+        format!("{root}/hooks/watch.py"),
         "{hooks:#}"
     );
     assert_eq!(
         hooks["hooks"]["sessionStart"][0]["command"],
-        format!("{}/hooks/start.sh", root.display()),
+        format!("{root}/hooks/start.sh"),
         "{hooks:#}"
     );
 }

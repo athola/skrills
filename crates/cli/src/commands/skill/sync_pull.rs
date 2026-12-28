@@ -41,8 +41,7 @@ pub(crate) fn handle_sync_pull_command(
         target: target.as_str().to_string(),
         skills_pulled: 0,
         dry_run,
-        message: "No source specified. Use --source <url> to specify a remote registry."
-            .to_string(),
+        message: "Pulling from a remote source is not implemented yet.".to_string(),
     };
 
     if format.is_json() {

@@ -20,7 +20,7 @@ Codex CLI, GitHub Copilot CLI, and Cursor**, all from a single Rust binary.
 [Install](book/src/installation.md) ·
 [User Guide](https://athola.github.io/skrills/) ·
 [CLI Reference](book/src/cli.md) ·
-[FAQ](docs/FAQ.md) ·
+[FAQ](book/src/faq.md) ·
 [Changelog](book/src/changelog.md)
 
 ## Install
@@ -32,8 +32,7 @@ curl -LsSf https://raw.githubusercontent.com/athola/skrills/HEAD/scripts/install
 
 **Windows PowerShell:**
 ```powershell
-powershell -ExecutionPolicy Bypass -NoLogo -NoProfile -Command ^
-"Remove-Item alias:curl -ErrorAction SilentlyContinue; iwr https://raw.githubusercontent.com/athola/skrills/HEAD/scripts/install.ps1 -UseBasicParsing | iex"
+powershell -ExecutionPolicy Bypass -NoLogo -NoProfile -Command "iwr https://raw.githubusercontent.com/athola/skrills/HEAD/scripts/install.ps1 -UseBasicParsing | iex"
 ```
 
 Or `cargo install skrills`. See the
@@ -164,7 +163,7 @@ project_roots = ["~/src"]                # project_dir a client may have analyze
 ```
 
 See [security docs](docs/security.md) for TLS setup and the
-[FAQ](docs/FAQ.md) for environment variables.
+[FAQ](book/src/faq.md) for environment variables.
 
 Without network access, set `SKRILLS_OFFLINE=1` or pass `--offline`:
 research and GitHub search serve cached answers, and sync, `validate`
@@ -201,7 +200,7 @@ and `analyze` never need the network
 make fmt precommit   # every check the pre-commit hook runs
 ```
 
-Builds on Rust 1.91 or later; the test suite needs 1.93.1 or later. See the
+Builds and tests on Rust 1.101 or later. See the
 [development guide](book/src/development.md) and
 [process guidelines](docs/process-guidelines.md). Update docs and tests
 with code. Report bugs with your OS, `skrills --version`, and logs

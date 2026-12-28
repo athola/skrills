@@ -1,6 +1,6 @@
 # Security Considerations
 
-This chapter summarizes security guidance from [`docs/security.md`](docs/security.md) and [`docs/threat-model.md`](docs/threat-model.md) into an actionable playbook. It explains assets to protect, common attack methods, and critical configurations for a secure `skrills` deployment.
+This chapter summarizes security guidance from [`docs/security.md`](https://github.com/athola/skrills/blob/master/docs/security.md) and [`docs/threat-model.md`](https://github.com/athola/skrills/blob/master/docs/threat-model.md) into an actionable playbook. It explains assets to protect, common attack methods, and critical configurations for a secure `skrills` deployment.
 
 ## Assets Protected
 
@@ -10,19 +10,20 @@ This chapter summarizes security guidance from [`docs/security.md`](docs/securit
 ## Threat Model
 
 Key Attackers:
-- **Malicious Skills**: Untrusted `SKRILL.md` content used to inject harmful instructions into prompts.
+- **Malicious Skills**: Untrusted `SKILL.md` content used to inject harmful instructions into prompts.
 - **Supply-Chain Compromises**: Vulnerabilities in compromised dependencies.
 - **Local Attackers**: Users with filesystem access who try to tamper with skill files or configuration.
 
 Primary Mitigations:
-- Path canonicalization and skill-root allowlists to prevent directory traversal attacks.
-- Strict size guards (e.g., `--max-bytes`) to limit the impact of malicious content.
+- MCP clients name skills by URI, looked up in the list of discovered skills, so they cannot pass a file path to read.
+- Fixed limits: 4 MiB per MCP request body over HTTP and 64 live HTTP sessions. No flag sets a maximum skill size.
+- Over HTTP, an optional bearer token (`SKRILLS_AUTH_TOKEN`), optional TLS, and a `Host` allow-list. Authentication and TLS are off until you configure them.
 - Future skill signing and allowlisting to reduce the skill injection attack surface.
 
 ## Production Checklist
 
 1. **Operate as an unprivileged service account** and configure strict file permissions (`chmod 600`) for sensitive configuration files.
-2. **Enable audit logging** (once available) and review logs regularly.
+2. **Collect the server's stderr log** and review it regularly. A wrong or malformed token is logged as a warning. A request with no token is logged at `debug`, because the dashboard page sends one before it prompts: `RUST_LOG=info,skrills::http::auth=debug`.
 3. **Restrict skill sources**: Only load skills from trusted directories.
 4. **Monitor skill content**: Review skill files for suspicious content before use.
 

@@ -135,7 +135,7 @@ pub(super) fn preview_items_keyed(
 
 /// Dry-run count for MCP servers: a server the target already holds with the
 /// same settings is `Unchanged`.
-pub(super) fn preview_servers(
+pub(crate) fn preview_servers(
     servers: &HashMap<String, crate::common::McpServer>,
     target: &HashMap<String, crate::common::McpServer>,
 ) -> WriteReport {
@@ -295,6 +295,26 @@ pub(crate) fn existing_key(name: &str) -> String {
     } else {
         key
     }
+}
+
+/// Forgets the conflict of each server the writer left as the target has it,
+/// and names them: the target still holds its edits, so they are neither
+/// reported as overwritten nor recorded.
+pub(super) fn forget_kept_servers(ledger: &Ledger, report: &WriteReport) -> Vec<String> {
+    let kept: Vec<String> = report
+        .skipped
+        .iter()
+        .filter_map(|reason| match reason {
+            SkipReason::Refused { item, .. } | SkipReason::AgentSpecificFeature { item, .. } => {
+                Some(item.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    for name in &kept {
+        ledger.forget(ItemKind::McpServer, name);
+    }
+    kept
 }
 
 /// The warning for a target that could not be read to look for conflicts.

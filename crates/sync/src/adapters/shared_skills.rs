@@ -192,14 +192,7 @@ pub(crate) fn write_shared_skills(dir: &Path, skills: &[Command]) -> Result<Writ
         report
             .action_needed
             .extend(missing_description_notice(skill, "Codex and Cursor"));
-        writer.write(
-            &skill.name,
-            &folder,
-            "SKILL.md",
-            body.as_bytes(),
-            &skill.modules,
-            &mut report,
-        )?;
+        writer.write_skill(skill, &folder, body.as_bytes(), &mut report)?;
     }
     Ok(report)
 }

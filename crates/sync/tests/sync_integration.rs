@@ -502,7 +502,9 @@ mod sync_error_handling_tests {
         // Create source adapter
         let source = ClaudeAdapter::with_root(setup.source_dir.path().to_path_buf());
 
-        // Create target with read-only permissions to simulate failure
+        // A config.toml that does not parse fails the MCP phase alone.
+        let config = setup.target_dir.path().join("config.toml");
+        fs::write(&config, "[unclosed").unwrap();
         let target = CodexAdapter::with_root(setup.target_dir.path().to_path_buf());
 
         let params = SyncParams {
@@ -529,24 +531,15 @@ mod sync_error_handling_tests {
         let orchestrator = SyncOrchestrator::new(source, target);
         let result = orchestrator.sync(&params);
 
-        // Note: Actual failure simulation would require more complex setup
-        // This test structure validates the pattern for error handling
-        match result {
-            Ok(report) => {
-                // If sync succeeds, verify report structure
-                assert!(
-                    report.skills.written > 0 || report.commands.written > 0,
-                    "At least some components should be processed"
-                );
-            }
-            Err(e) => {
-                // If sync fails, verify error is properly structured
-                assert!(
-                    !e.to_string().is_empty(),
-                    "Error should have descriptive message"
-                );
-            }
-        }
+        let report = result.expect("one failed phase does not abort the sync");
+
+        assert!(!report.success, "{report:?}");
+        assert!(
+            report.mcp_servers.warnings.iter().any(|w| !w.is_empty()),
+            "{report:?}"
+        );
+        assert!(report.commands.written > 0, "{report:?}");
+        assert_eq!(fs::read_to_string(&config).unwrap(), "[unclosed");
     }
 }
 

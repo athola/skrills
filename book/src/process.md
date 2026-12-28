@@ -14,7 +14,7 @@ Effective child process management is critical to prevent system instability, li
 
 Follow these practices to maintain code quality and development standards:
 
-- **Keep the Crate Boundary**: `crates/cli` owns the command-line surface: the clap definitions, subcommand handlers, dispatcher, sync TUI, doctor and cold-window CLI. `crates/server` owns the MCP server and the engine those handlers call, and the leaf crates own their domains. Code both the MCP path and a subcommand need stays in `crates/server`, and `setup.rs` is there for that reason.
+- **Keep the Crate Boundary**: `crates/cli` owns the command-line surface: the clap definitions, subcommand handlers, dispatcher, sync TUI, doctor and cold-window CLI. `crates/server` owns the MCP server and the engine those handlers call, and the leaf crates own their domains. Code both the MCP path and a subcommand need goes in the crate that owns its domain, as setup moved to `crates/setup`, and not in `crates/server`.
 - **Changelog Updates**: Ensure the changelog is updated for all user-visible changes, including new CLI flags, changes to output formats, `AGENTS` sync behavior, and priority rule adjustments.
 - **Pre-Publishing Checks**: Before publishing, run `cargo fmt` to ensure code formatting and `cargo test` to confirm test integrity.
 
@@ -25,4 +25,4 @@ Before finalizing and merging changes, consider the following checklist:
 - Verify that no new zombie or unmanaged child processes are introduced.
 - Confirm a changelog entry exists for all user-facing changes.
 - Ensure all tests pass and code formatting adheres to standards.
-- Confirm all new CLI flags are documented in both [`README.md`](README.md) and the project book.
+- Confirm all new CLI flags are documented in both [`README.md`](https://github.com/athola/skrills/blob/master/README.md) and the project book.

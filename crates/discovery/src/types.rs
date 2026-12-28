@@ -50,6 +50,16 @@ impl SkillSource {
         }
     }
 
+    /// Whether another tool owns the files and replaces them on its next
+    /// update: plugin marketplaces, the plugin cache and the Codex mirror.
+    /// An edit there would be lost.
+    pub fn is_managed(&self) -> bool {
+        matches!(
+            self,
+            SkillSource::Marketplace | SkillSource::Cache | SkillSource::Mirror
+        )
+    }
+
     /// Returns a human-friendly location tag for diagnostics.
     ///
     /// - `global`: user-level shared skills (`~/.codex`, `~/.claude`, `~/.copilot`, mirror).
@@ -477,45 +487,6 @@ pub struct DuplicateInfo {
     pub kept_source: String,
     /// The root path of the kept skill.
     pub kept_root: String,
-}
-
-/// A skill that was included in the output.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct IncludedSkill {
-    /// The skill name.
-    pub name: String,
-    /// The discovery source label.
-    pub source: String,
-    /// The root directory path.
-    pub root: String,
-    /// The location tag (global/project/universal).
-    pub location: String,
-}
-
-/// A skill that was skipped during processing.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct SkippedSkill {
-    /// The skill name.
-    pub name: String,
-    /// The reason the skill was skipped.
-    pub reason: String,
-}
-
-/// Diagnostic information related to skill processing.
-#[derive(Default, Serialize, Deserialize, Debug)]
-pub struct Diagnostics {
-    /// Skills included in the output.
-    pub included: Vec<IncludedSkill>,
-    /// Skills skipped with a reason.
-    pub skipped: Vec<SkippedSkill>,
-    /// Duplicate skills encountered and resolved by priority.
-    pub duplicates: Vec<DuplicateInfo>,
-    /// Indicates if the output was truncated.
-    pub truncated: bool,
-    /// Indicates if skill content was omitted to fit manifest size.
-    pub truncated_content: bool,
-    /// The render mode selected for the output.
-    pub render_mode: Option<String>,
 }
 
 #[cfg(test)]

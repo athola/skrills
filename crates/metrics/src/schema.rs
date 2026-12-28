@@ -57,9 +57,53 @@ CREATE INDEX IF NOT EXISTS idx_rule_triggers_time ON rule_triggers(created_at);
 CREATE INDEX IF NOT EXISTS idx_rule_triggers_category ON rule_triggers(category);
 "#;
 
+/// SQL statements for the V3 migration (skill loads read from transcripts).
+///
+/// Kept apart from `skill_invocations`, which holds skills this server served
+/// and measured: a transcript says neither how long a load took nor whether
+/// the skill succeeded.
+const SCHEMA_V3: &str = r#"
+CREATE TABLE IF NOT EXISTS skill_loads (
+    id INTEGER PRIMARY KEY,
+    event_key TEXT NOT NULL UNIQUE,
+    harness TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    skill_name TEXT NOT NULL,
+    loaded_at INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_skill_loads_skill ON skill_loads(skill_name);
+CREATE INDEX IF NOT EXISTS idx_skill_loads_time ON skill_loads(loaded_at);
+"#;
+
+/// SQL statements for the V4 migration (what the transcript scans covered).
+///
+/// `load_history` keeps the first record time of each CLI's transcripts, since
+/// one without a skill load leaves no row in `skill_loads`. `load_scans` holds
+/// one row. `read_transcripts` lets a restart skip files already read; `stamp`
+/// is the reader's own.
+const SCHEMA_V4: &str = r#"
+CREATE TABLE IF NOT EXISTS load_history (
+    harness TEXT PRIMARY KEY,
+    first_record_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS load_scans (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    first_completed_at INTEGER,
+    last_scan_at INTEGER NOT NULL,
+    last_error TEXT
+);
+
+CREATE TABLE IF NOT EXISTS read_transcripts (
+    path TEXT PRIMARY KEY,
+    stamp TEXT NOT NULL
+);
+"#;
+
 /// Migrations in order: entry `i` brings the schema to version `i + 1`.
 /// Append new migrations here; the current version follows from the length.
-const MIGRATIONS: &[&str] = &[SCHEMA_V1, SCHEMA_V2];
+const MIGRATIONS: &[&str] = &[SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4];
 
 /// Current schema version: the number of migrations.
 const SCHEMA_VERSION: i32 = MIGRATIONS.len() as i32;
@@ -136,7 +180,7 @@ mod tests {
                 row.get(0)
             })
             .unwrap();
-        assert_eq!(version, 2);
+        assert_eq!(version, 4);
     }
 
     #[test]
@@ -164,6 +208,69 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM rule_triggers", [], |row| row.get(0))
             .unwrap();
         assert_eq!(count, 1);
+    }
+
+    /// A database as `versions` of skrills left it, each migration applied by
+    /// hand.
+    fn database_at(versions: &[&str]) -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE schema_version (version INTEGER PRIMARY KEY)")
+            .unwrap();
+        for (version, migration) in (1..).zip(versions) {
+            conn.execute_batch(migration).unwrap();
+            conn.execute("INSERT INTO schema_version VALUES (?1)", [version])
+                .unwrap();
+        }
+        conn
+    }
+
+    #[test]
+    fn a_v2_database_keeps_its_rows_and_gains_the_load_tables() {
+        let conn = database_at(&[SCHEMA_V1, SCHEMA_V2]);
+        conn.execute(
+            "INSERT INTO skill_invocations (skill_name, duration_ms) VALUES ('kept', 7)",
+            [],
+        )
+        .unwrap();
+
+        init_schema(&conn).unwrap();
+
+        let kept: (String, i64) = conn
+            .query_row(
+                "SELECT skill_name, duration_ms FROM skill_invocations",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(kept, ("kept".to_string(), 7));
+        conn.execute_batch(
+            "INSERT INTO skill_loads (event_key, harness, session_id, skill_name)
+                 VALUES ('k', 'claude', 's', 'x');
+             INSERT INTO load_history (harness, first_record_at) VALUES ('claude', 1);
+             INSERT INTO load_scans (id, last_scan_at) VALUES (1, 2);
+             INSERT INTO read_transcripts (path, stamp) VALUES ('/t', '1');",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_v3_database_keeps_its_loads() {
+        let conn = database_at(&[SCHEMA_V1, SCHEMA_V2, SCHEMA_V3]);
+        conn.execute(
+            "INSERT INTO skill_loads (event_key, harness, session_id, skill_name)
+             VALUES ('k', 'claude', 's', 'x')",
+            [],
+        )
+        .unwrap();
+        init_schema(&conn).unwrap();
+        let loads: i64 = conn
+            .query_row("SELECT COUNT(*) FROM skill_loads", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(loads, 1);
+        conn.query_row("SELECT COUNT(*) FROM load_scans", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .unwrap();
     }
 
     /// RT-45: the latest recorded version is the number of migrations.

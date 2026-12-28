@@ -26,8 +26,8 @@ optional (feature-gated). `test-utils` is a dev-dependency only and is left out.
 graph TD
     cli[cli<br/>clap, commands, dispatcher] --> server[server<br/>MCP runtime, engine]
     cli --> sync & validate & analyze & intelligence & setup
-    cli --> tome & discovery & state & snapshot
-    cli -. optional .-> dashboard[dashboard<br/>TUI and browser UI]
+    cli --> tome & discovery & state & snapshot & subagents
+    cli -. optional .-> dashboard[dashboard<br/>terminal UI]
     server --> sync[sync]
     server --> setup[setup<br/>install and MCP registration]
     server --> validate[validate]
@@ -39,12 +39,13 @@ graph TD
     server --> state & snapshot
     server -. optional .-> subagents[subagents]
     dashboard --> metrics & discovery & sync & snapshot
-    analyze --> validate & discovery & intelligence & snapshot
+    analyze --> snapshot
+    analyze -. optional .-> intelligence
     sync --> validate & discovery & snapshot
     setup --> sync
     discovery --> validate & state
     subagents --> discovery & state
-    intelligence --> snapshot
+    intelligence --> snapshot & subagents
     tome --> snapshot
 
     subgraph leaf["Leaf Crates (no internal deps)"]
@@ -70,14 +71,14 @@ graph TD
 | `state` | Environment config, persistence |
 | `subagents` | Multi-backend agent runtime |
 | `dashboard` | Terminal skill dashboard (ratatui) |
-| `metrics` | SQLite-based telemetry for invocations, validations, sync |
+| `metrics` | SQLite store for skill loads, invocations, validations, sync |
 | `tome` | Research API orchestration, knowledge graph, citation tracking, caching |
 | `snapshot` | Cold-window wire-format types shared by the analyzer, the TUI and the browser SSE handler |
 | `test-utils` | Shared test infrastructure (fixtures, RAII guards, temp dirs) |
 
 ## Design Principles
 
-Leaf crates (`validate`, `state`, `metrics` and `snapshot`) have no internal dependencies, and `discovery` depends only on `validate` and `state`, which keeps the graph acyclic. `AgentAdapter` allows pluggable adapters for Claude, Codex, Copilot, and Cursor, while `SyncOrchestrator<S, T>` uses compile-time dispatch for type safety. We gate features like `subagents` behind flags to minimize binary size.
+Leaf crates (`validate`, `state`, `metrics` and `snapshot`) have no internal dependencies, and `discovery` depends only on `validate` and `state`, which keeps the graph acyclic. `AgentAdapter` allows pluggable adapters for Claude, Codex, Copilot, and Cursor, while `SyncOrchestrator<S, T>` uses compile-time dispatch for type safety. The `subagents` feature turns on the server's subagent tools only: `cli` and `intelligence` always link the `subagents` crate.
 
 ## Module Organization
 

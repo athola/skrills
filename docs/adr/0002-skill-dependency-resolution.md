@@ -1,8 +1,12 @@
 # ADR 0002: Skill Dependency Resolution
 
-- Status: Accepted
+- Status: Withdrawn (2026-12-27)
 - Date: 2025-12-15
 - Issue: #20
+
+## Withdrawal
+
+The `depends` parser and resolver were built as a library, but no CLI command or MCP tool ever called them, so a `depends` entry had no effect. They were removed. Dependencies come from links between skills instead; see [dependency-resolution.md](../dependency-resolution.md). The rest of this record is kept as written.
 
 ## Context
 
@@ -35,5 +39,4 @@ Implement a dependency tracking and resolution system with these key choices:
 
 ## References
 
-- Full specification: [docs/dependency-resolution.md](../dependency-resolution.md)
-- Implementation: `crates/analyze/src/resolve/`
+- Implementation: `crates/analyze/src/resolve/`, until its removal

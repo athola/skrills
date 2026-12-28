@@ -83,12 +83,97 @@ fn wait_until(child: &mut Child, limit: Duration) -> std::io::Result<Option<Exit
     }
 }
 
+/// Kills `child` and, on unix, every process below it: shells, builds and MCP
+/// servers that would otherwise keep running. A process whose own parent has
+/// already exited no longer shows as a descendant and is missed.
+fn kill_tree(child: &mut Child) {
+    #[cfg(unix)]
+    {
+        // Listed while the child lives: its children lose their parent, the
+        // only link to them, as soon as it dies.
+        match stop_tree(child.id()) {
+            Ok(pids) => {
+                if let Err(e) = send_signal("KILL", &pids) {
+                    tracing::warn!(error = %e, "could not kill the tools the agent CLI started");
+                }
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "could not list the tools the agent CLI started");
+            }
+        }
+    }
+    if let Err(e) = child.kill() {
+        tracing::warn!(error = %e, "could not kill the timed-out agent CLI");
+    }
+}
+
+/// Suspends `root` and every process below it, and returns their pids. A
+/// suspended process cannot start another, so listing again until nothing new
+/// shows up finds the tools started while `ps` ran.
+#[cfg(unix)]
+fn stop_tree(root: u32) -> std::io::Result<Vec<u32>> {
+    let mut stopped = vec![root];
+    send_signal("STOP", &stopped)?;
+    loop {
+        let new: Vec<u32> = descendants(root)?
+            .into_iter()
+            .filter(|pid| !stopped.contains(pid))
+            .collect();
+        if new.is_empty() {
+            return Ok(stopped);
+        }
+        send_signal("STOP", &new)?;
+        stopped.extend(new);
+    }
+}
+
+/// Sends `signal` to `pids`. One that has exited since makes `kill` fail,
+/// which is fine, so only failing to run `kill` is an error.
+#[cfg(unix)]
+fn send_signal(signal: &str, pids: &[u32]) -> std::io::Result<()> {
+    Command::new("kill")
+        .arg(format!("-{signal}"))
+        .args(pids.iter().map(u32::to_string))
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(drop)
+}
+
+/// The pids of every process below `root`, from `ps`.
+#[cfg(unix)]
+fn descendants(root: u32) -> std::io::Result<Vec<u32>> {
+    let listing = Command::new("ps")
+        .args(["-A", "-o", "pid=", "-o", "ppid="])
+        .output()?;
+    if !listing.status.success() {
+        return Err(std::io::Error::other(format!("ps: {}", listing.status)));
+    }
+    let text = String::from_utf8_lossy(&listing.stdout);
+    let pairs: Vec<(u32, u32)> = text
+        .lines()
+        .filter_map(|line| {
+            let mut ids = line.split_whitespace().map(str::parse);
+            Some((ids.next()?.ok()?, ids.next()?.ok()?))
+        })
+        .collect();
+    let mut found = vec![root];
+    let mut next = 0;
+    while let Some(&parent) = found.get(next) {
+        next += 1;
+        for &(pid, ppid) in &pairs {
+            if ppid == parent && !found.contains(&pid) {
+                found.push(pid);
+            }
+        }
+    }
+    Ok(found.split_off(1))
+}
+
 /// Runs an agent CLI to completion, killing it once `timeout` passes.
 ///
-/// The child keeps the terminal's process group, so Ctrl-C still reaches it;
-/// on timeout only the CLI itself is killed, not tools it started. The MCP
-/// subagent backend's group kill is async and assumes piped stdio, so it is
-/// not reused here.
+/// The child keeps the terminal's process group, so Ctrl-C still reaches it
+/// and it may read the terminal. There is then no group to kill on timeout,
+/// so the tools it started are found by parent; see [`kill_tree`].
 pub(super) fn run_agent_cli(
     mut cmd: Command,
     label: &str,
@@ -105,9 +190,7 @@ pub(super) fn run_agent_cli(
             Ok(None) => {
                 // The child may exit between the last poll and the kill; the
                 // wait below reaps it either way.
-                if let Err(e) = child.kill() {
-                    tracing::warn!(error = %e, "could not kill the timed-out agent CLI");
-                }
+                kill_tree(&mut child);
                 child
                     .wait()
                     .map_err(|e| anyhow!("could not reap {program}: {e}"))?;
@@ -224,21 +307,23 @@ mod tests {
         );
     }
 
-    /// A script that ignores the agent arguments appended to it.
+    /// A CLI that runs the shell script `body` and ignores its arguments. `sh`
+    /// reads the script: executing a file just written fails with "Text file
+    /// busy" when another test forks while it is open.
     #[cfg(unix)]
-    fn fake_cli(dir: &Path, body: &str) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
+    fn fake_cli(dir: &Path, body: &str) -> Command {
         let script = dir.join("fake-cli");
-        std::fs::write(&script, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        script
+        std::fs::write(&script, format!("{body}\n")).unwrap();
+        let mut cmd = Command::new("/bin/sh");
+        cmd.arg(script);
+        cmd
     }
 
     #[cfg(unix)]
     #[test]
     fn agent_run_is_killed_and_errors_when_the_timeout_expires() {
         let tmp = tempfile::tempdir().unwrap();
-        let mut cmd = Command::new(fake_cli(tmp.path(), "sleep 30"));
+        let mut cmd = fake_cli(tmp.path(), "sleep 30");
         cmd.arg("exec");
         let started = std::time::Instant::now();
         let err = run_agent_cli(cmd, "codex", agent_timeout(1)).unwrap_err();
@@ -251,11 +336,82 @@ mod tests {
         assert!(msg.contains("timed out after 1s"), "{msg}");
     }
 
+    /// The CLI's own tools, here one started through a second shell.
+    #[cfg(unix)]
+    #[test]
+    fn a_timeout_kills_the_tools_the_cli_started() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pids = tmp.path().join("pids");
+        let body = format!(
+            "sh -c 'sleep 30 & echo $$ $! > \"{}\"; wait' &\nwait",
+            pids.display()
+        );
+        let cmd = fake_cli(tmp.path(), &body);
+
+        run_agent_cli(cmd, "codex", agent_timeout(5)).unwrap_err();
+
+        let pids = std::fs::read_to_string(&pids).unwrap();
+        assert_eq!(pids.split_whitespace().count(), 2, "{pids}");
+        for pid in pids.split_whitespace() {
+            let gone = (0..100).any(|_| {
+                std::thread::sleep(Duration::from_millis(50));
+                !Command::new("kill")
+                    .args(["-0", pid])
+                    .stderr(std::process::Stdio::null())
+                    .status()
+                    .unwrap()
+                    .success()
+            });
+            assert!(gone, "{pid} outlived the timeout");
+        }
+    }
+
+    /// A CLI that keeps starting tools cannot slip one in between the listing
+    /// and the kill.
+    #[cfg(unix)]
+    #[test]
+    fn a_timeout_kills_tools_started_while_it_lists_them() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pids = tmp.path().join("pids");
+        let body = format!(
+            "while :; do sleep 30 & echo $! >> \"{}\"; sleep 0.002; done",
+            pids.display()
+        );
+        let cmd = fake_cli(tmp.path(), &body);
+
+        run_agent_cli(cmd, "codex", agent_timeout(1)).unwrap_err();
+
+        let pids = std::fs::read_to_string(&pids).unwrap();
+        let running = |pid: &&str| {
+            Command::new("kill")
+                .args(["-0", pid])
+                .stderr(std::process::Stdio::null())
+                .status()
+                .unwrap()
+                .success()
+        };
+        // A killed process still answers until its new parent reaps it.
+        let mut left: Vec<&str> = pids.split_whitespace().collect();
+        for _ in 0..100 {
+            left.retain(running);
+            if left.is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let _ = Command::new("kill")
+            .arg("-KILL")
+            .args(&left)
+            .stderr(std::process::Stdio::null())
+            .status();
+        assert!(left.is_empty(), "outlived the timeout: {left:?}");
+    }
+
     #[cfg(unix)]
     #[test]
     fn agent_run_that_finishes_inside_the_timeout_succeeds() {
         let tmp = tempfile::tempdir().unwrap();
-        let cmd = Command::new(fake_cli(tmp.path(), "exit 0"));
+        let cmd = fake_cli(tmp.path(), "exit 0");
         run_agent_cli(cmd, "codex", agent_timeout(30)).unwrap();
     }
 
@@ -263,7 +419,7 @@ mod tests {
     #[test]
     fn agent_run_reports_a_failing_exit_code() {
         let tmp = tempfile::tempdir().unwrap();
-        let cmd = Command::new(fake_cli(tmp.path(), "exit 3"));
+        let cmd = fake_cli(tmp.path(), "exit 3");
         let err = run_agent_cli(cmd, "claude", None).unwrap_err();
         assert_eq!(err.to_string(), "claude agent exited with code 3");
     }

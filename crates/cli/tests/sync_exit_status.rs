@@ -165,3 +165,128 @@ fn sync_status_to_a_custom_adapter_previews_without_writing() {
         "a preview wrote the target"
     );
 }
+
+fn put(path: std::path::PathBuf, body: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, body).unwrap();
+}
+
+#[test]
+fn a_narrow_sync_command_writes_no_other_category() {
+    let mut leaked = Vec::new();
+    for command in ["sync-commands", "sync-mcp-servers", "sync-preferences"] {
+        let home = tempfile::tempdir().unwrap();
+        put(
+            home.path().join(".claude/agents/rev.md"),
+            "---\nname: rev\ndescription: d\n---\nbody\n",
+        );
+
+        let output = skrills(home.path(), &[command, "--from", "claude", "--to", "codex"]);
+
+        assert!(output.status.success(), "{command}: {}", both(&output));
+        if home.path().join(".codex/agents").exists() || home.path().join(".agents").exists() {
+            leaked.push(command);
+        }
+    }
+    assert!(leaked.is_empty(), "{leaked:?}");
+}
+
+#[test]
+fn a_narrow_sync_command_exits_non_zero_when_its_phase_fails() {
+    let mut passed = Vec::new();
+    for command in ["sync-commands", "sync-mcp-servers", "sync-preferences"] {
+        let home = tempfile::tempdir().unwrap();
+        put(
+            home.path().join(".codex/config.toml"),
+            "model = \"gpt-5\"\n[mcp_servers.x]\ncommand = \"echo\"\n",
+        );
+        put(home.path().join(".codex/prompts/c.md"), "body\n");
+        // Copilot files that do not parse are not rewritten, and the prompts
+        // directory cannot be created.
+        put(home.path().join(".copilot/config.json"), "[unclosed");
+        put(home.path().join(".copilot/mcp-config.json"), "[unclosed");
+        put(home.path().join(".copilot/prompts"), "a file");
+
+        let output = skrills(
+            home.path(),
+            &[command, "--from", "codex", "--to", "copilot"],
+        );
+
+        let shown = both(&output);
+        assert!(shown.contains("sync failed"), "{command}: {shown}");
+        if output.status.success() {
+            passed.push(command);
+        }
+    }
+    assert!(passed.is_empty(), "exit 0 on a failed phase: {passed:?}");
+}
+
+#[test]
+fn sync_exits_non_zero_when_the_skill_phase_fails() {
+    let home = tempfile::tempdir().unwrap();
+    seed_claude_skill(
+        home.path(),
+        "alpha",
+        "---\nname: alpha\ndescription: A fixture skill\n---\n# Alpha\n",
+    );
+    put(home.path().join(".agents/skills"), "a file");
+
+    let output = skrills(home.path(), &["sync"]);
+
+    assert!(!output.status.success(), "{}", both(&output));
+}
+
+/// Codex reads `~/.agents/skills` first, so a skill there is part of the
+/// source.
+#[test]
+fn sync_status_from_codex_counts_the_shared_skills_root() {
+    let home = tempfile::tempdir().unwrap();
+    put(
+        home.path().join(".agents/skills/alpha/SKILL.md"),
+        "---\nname: alpha\ndescription: A fixture skill\n---\n# Alpha\n",
+    );
+
+    let output = skrills(
+        home.path(),
+        &["sync-status", "--from", "codex", "--to", "claude"],
+    );
+
+    assert!(output.status.success(), "{}", both(&output));
+    let shown = both(&output);
+    // Field names and `=` are styled separately, so drop the styling.
+    let plain: String = shown
+        .split('\u{1b}')
+        .enumerate()
+        .map(|(i, part)| match (i, part.split_once('m')) {
+            (0, _) | (_, None) => part,
+            (_, Some((_, rest))) => rest,
+        })
+        .collect();
+    assert!(plain.contains("skill_count=1"), "{plain}");
+}
+
+/// `--validate` reports on the skills the sync reads, both Codex roots.
+#[test]
+fn sync_all_from_codex_validates_the_shared_skills_root() {
+    let home = tempfile::tempdir().unwrap();
+    put(
+        home.path().join(".agents/skills/bare/SKILL.md"),
+        "# No frontmatter\n",
+    );
+
+    let output = skrills(
+        home.path(),
+        &[
+            "sync-all",
+            "--from",
+            "codex",
+            "--to",
+            "copilot",
+            "--dry-run",
+            "--validate",
+        ],
+    );
+
+    let shown = both(&output);
+    assert!(shown.contains("bare"), "{shown}");
+}

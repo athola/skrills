@@ -33,6 +33,11 @@ impl<S: AgentAdapter, T: AgentAdapter> SyncOrchestrator<S, T> {
         // the report and the rest still run, so the caller learns what was
         // already written instead of getting a bare error.
         let mut failed = false;
+        // Plugin skills the mirror carries, whose earlier flat copies can go
+        // once the mirror has run.
+        let mut carried_by_mirror: Vec<String> = Vec::new();
+        // What a preview's mirror would write; empty once it has been written.
+        let mut unwritten_assets = Vec::new();
 
         // Sync commands
         if params.sync_commands
@@ -179,17 +184,6 @@ impl<S: AgentAdapter, T: AgentAdapter> SyncOrchestrator<S, T> {
                         *slot = self.target.preview_skills(&skills)?;
                         slot.warnings.extend(unchecked);
                     }
-                    // The flat copies go only because the plugin mirror carries
-                    // those skills; a rejected mirror leaves them as the only copy.
-                    let mirror_rejected = gate.category_rejected(ItemKind::PluginAssets);
-                    if !params.keep_versions && !in_mirror_names.is_empty() && !mirror_rejected {
-                        let removed = self.target.remove_flat_skill_copies(
-                            &in_mirror_names,
-                            params.dry_run || gate.is_collecting(),
-                        )?;
-                        slot.warnings.extend(removed.warnings);
-                        slot.action_needed.extend(removed.action_needed);
-                    }
                     if !params.keep_versions {
                         let removed = self.target.remove_legacy_skill_folders(
                             &folders,
@@ -202,6 +196,9 @@ impl<S: AgentAdapter, T: AgentAdapter> SyncOrchestrator<S, T> {
                     for _ in 0..excluded_count {
                         slot.skipped.push(SkipReason::PluginExcluded);
                     }
+                    // A local skill's own folder is not a copy of a plugin's.
+                    in_mirror_names.retain(|name| folders.iter().all(|(_, folder)| folder != name));
+                    carried_by_mirror = in_mirror_names;
                     Ok(())
                 },
             )?;
@@ -232,7 +229,8 @@ impl<S: AgentAdapter, T: AgentAdapter> SyncOrchestrator<S, T> {
                         for (name, server) in &servers {
                             ledger.server_conflict(name, server, target.get(name));
                         }
-                        *slot = preview_servers(&servers, &target);
+                        *slot = self.target.preview_mcp_servers(&servers, &target)?;
+                        forget_kept_servers(ledger, slot);
                     }
                     Ok(())
                 },
@@ -522,9 +520,9 @@ impl<S: AgentAdapter, T: AgentAdapter> SyncOrchestrator<S, T> {
                             };
                             // The mirror prunes as well as writes and has no
                             // per-file round trip, so it is one question. It
-                            // shows only a count, so its answer carries no
-                            // fingerprint: the skills phase has already acted
-                            // on it when this phase runs again.
+                            // shows only a count, which the earlier phases of
+                            // the applying pass can change, so its answer
+                            // carries no fingerprint.
                             let decision = if gate.is_off() {
                                 Some(crate::decision::Decision::Accept)
                             } else {
@@ -560,9 +558,39 @@ impl<S: AgentAdapter, T: AgentAdapter> SyncOrchestrator<S, T> {
                             // the adapter rather than from the batch length alone.
                             *slot = self.target.preview_plugin_assets(&assets)?;
                         }
+                        if params.dry_run || gate.is_collecting() {
+                            unwritten_assets = assets;
+                        }
                         for _ in 0..excluded_asset_count {
                             slot.skipped.push(SkipReason::PluginExcluded);
                         }
+                        Ok(())
+                    },
+                )?;
+            }
+        }
+
+        // The flat copies go only because the plugin mirror carries those
+        // skills; a rejected mirror leaves them as the only copy, and so does
+        // one that did not write a skill (refused directory, failed phase).
+        if !params.keep_versions && !gate.category_rejected(ItemKind::PluginAssets) {
+            let preview = params.dry_run || gate.is_collecting();
+            if !carried_by_mirror.is_empty() {
+                let present = self.target.mirrored_skill_folders(&unwritten_assets);
+                carried_by_mirror.retain(|name| present.contains(name));
+            }
+            if !carried_by_mirror.is_empty() {
+                run_phase(
+                    ItemKind::Skill,
+                    ledger,
+                    &mut report.skills,
+                    &mut failed,
+                    |slot| {
+                        let removed = self
+                            .target
+                            .remove_flat_skill_copies(&carried_by_mirror, preview)?;
+                        slot.warnings.extend(removed.warnings);
+                        slot.action_needed.extend(removed.action_needed);
                         Ok(())
                     },
                 )?;

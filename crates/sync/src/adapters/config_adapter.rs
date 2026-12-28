@@ -14,7 +14,7 @@ use super::utils::{
     collect_module_files, hash_content, is_hidden_component, read_item_file, sanitize_name,
     skill_folder_name, BatchWriter,
 };
-use crate::adapter_config::AdapterConfig;
+use crate::adapter_config::{AdapterConfig, McpLocation};
 use crate::common::{Command, ContentFormat, McpServer, ModuleFile, Preferences};
 use crate::report::WriteReport;
 use crate::Result;
@@ -31,6 +31,38 @@ impl ConfigAdapter {
     /// Wraps a validated config.
     pub fn new(config: AdapterConfig) -> Self {
         Self { config }
+    }
+
+    /// Merges `servers` into the document at `mcp`, which the caller writes
+    /// or, for a preview, drops.
+    fn merge_mcp_servers(
+        &self,
+        mcp: &McpLocation,
+        servers: &HashMap<String, McpServer>,
+    ) -> Result<(serde_json::Value, WriteReport)> {
+        let mut document = json_config::load_object(&mcp.path)?;
+        // An entry this adapter cannot read back looks absent to the
+        // conflict check and the interactive diff, so merging over it would
+        // replace settings sync does not carry without anyone seeing them.
+        let mut carried = servers.clone();
+        let mut warnings = Vec::new();
+        for (name, reason) in json_config::undecodable_servers(&document, &mcp.servers_key) {
+            if carried.remove(&name).is_some() {
+                warnings.push(format!(
+                    "Left MCP server `{name}` in {} as it was: sync cannot read it ({reason})",
+                    mcp.path.display()
+                ));
+            }
+        }
+        let mut report = json_config::merge_servers_at(
+            &mut document,
+            &mcp.servers_key,
+            &carried,
+            Dialect::Claude,
+            self.config.name(),
+        )?;
+        report.warnings.extend(warnings);
+        Ok((document, report))
     }
 }
 
@@ -191,32 +223,24 @@ impl AgentAdapter for ConfigAdapter {
         let Some(mcp) = self.config.mcp() else {
             return Ok(WriteReport::default());
         };
-        let mut document = json_config::load_object(&mcp.path)?;
-        // An entry this adapter cannot read back looks absent to the
-        // conflict check and the interactive diff, so merging over it would
-        // replace settings sync does not carry without anyone seeing them.
-        let mut carried = servers.clone();
-        let mut warnings = Vec::new();
-        for (name, reason) in json_config::undecodable_servers(&document, &mcp.servers_key) {
-            if carried.remove(&name).is_some() {
-                warnings.push(format!(
-                    "Left MCP server `{name}` in {} as it was: sync cannot read it ({reason})",
-                    mcp.path.display()
-                ));
-            }
-        }
-        let mut report = json_config::merge_servers_at(
-            &mut document,
-            &mcp.servers_key,
-            &carried,
-            Dialect::Claude,
-            self.config.name(),
-        )?;
-        report.warnings.extend(warnings);
+        let (document, report) = self.merge_mcp_servers(mcp, servers)?;
         if report.written > 0 {
             json_config::write_json_config(&mcp.path, &document)?;
         }
         Ok(report)
+    }
+
+    /// The real merge without the write, so an entry it leaves alone is not
+    /// counted as a change.
+    fn preview_mcp_servers(
+        &self,
+        servers: &HashMap<String, McpServer>,
+        _current: &HashMap<String, McpServer>,
+    ) -> Result<WriteReport> {
+        let Some(mcp) = self.config.mcp() else {
+            return Ok(WriteReport::default());
+        };
+        Ok(self.merge_mcp_servers(mcp, servers)?.1)
     }
 
     fn write_preferences(&self, _prefs: &Preferences) -> Result<WriteReport> {
@@ -234,12 +258,10 @@ impl AgentAdapter for ConfigAdapter {
         crate::adapters::utils::create_dir_all(dir)?;
         let mut writer = BatchWriter::new(dir);
         for skill in skills {
-            writer.write(
-                &skill.name,
+            writer.write_skill(
+                skill,
                 &skill_folder_name(skill),
-                "SKILL.md",
                 &skill.content,
-                &skill.modules,
                 &mut report,
             )?;
         }

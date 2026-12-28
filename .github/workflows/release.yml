@@ -16,6 +16,19 @@ jobs:
       is-draft: ${{ steps.release-info.outputs.is_draft }}
     steps:
       - uses: actions/checkout@v7
+      # publish-crates.yml checks this too, but it runs after the release is
+      # public.
+      - name: Check tag matches crate version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="$(cargo metadata --no-deps --format-version 1 \
+            | jq -r 'first(.packages[] | select(.name == "skrills") | .version)')"
+          if [ "v${version}" != "${TAG}" ]; then
+            echo "Tag ${TAG} checks out skrills ${version}; refusing to release." >&2
+            exit 1
+          fi
       - name: Ensure draft release exists
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

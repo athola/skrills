@@ -84,8 +84,8 @@ pub(crate) fn read_servers(doc: &DocumentMut) -> Result<HashMap<String, McpServe
 /// Merges `servers` into `mcp_servers` by name.
 ///
 /// Servers only the file has are kept, and so are unmanaged keys inside an
-/// updated server. An HTTP server with no `url`, or with headers Codex cannot
-/// express (see [`split_headers`]), is skipped.
+/// updated server. A server Codex cannot run as written is skipped and named
+/// in the report's action items: see [`unsupported`].
 pub(crate) fn merge_servers(
     doc: &mut DocumentMut,
     servers: &HashMap<String, McpServer>,
@@ -96,29 +96,16 @@ pub(crate) fn merge_servers(
     let names: Vec<_> = names
         .into_iter()
         .filter(|name| {
-            let server = &servers[*name];
-            if server.transport != McpTransport::Http {
-                return true;
-            }
-            if server.url.is_none() {
-                // Neither `url` nor `command`: Codex cannot parse the entry.
-                report.skipped.push(SkipReason::AgentSpecificFeature {
-                    item: (*name).clone(),
-                    feature: "HTTP server without a url".to_string(),
-                    suggestion: "add a `url` to the server in the source config".to_string(),
-                });
-                return false;
-            }
-            let Err(header) = split_headers(server.headers.as_ref()) else {
+            let Some((feature, suggestion)) = unsupported(&servers[*name]) else {
                 return true;
             };
+            report.action_needed.push(format!(
+                "MCP server `{name}` was not written to Codex ({feature}): {suggestion}"
+            ));
             report.skipped.push(SkipReason::AgentSpecificFeature {
                 item: (*name).clone(),
-                feature: format!("header `{header}` with an environment variable inside its value"),
-                suggestion:
-                    "codex expands no ${VAR} inside a header; make the whole value ${VAR}, \
-                             or `Bearer ${VAR}` for Authorization, or add this server by hand"
-                        .to_string(),
+                feature,
+                suggestion: suggestion.to_string(),
             });
             false
         })
@@ -175,6 +162,69 @@ pub(crate) fn merge_servers(
         report.written += 1;
     }
     Ok(report)
+}
+
+/// What in `server` Codex cannot express, and what the person can do about it.
+fn unsupported(server: &McpServer) -> Option<(String, &'static str)> {
+    let placeholder = |value: &String| value.contains("${");
+    let http = server.transport == McpTransport::Http;
+    let unexpanded = if http {
+        server.url.as_ref().is_some_and(placeholder)
+    } else {
+        let script = shell_script_arg(&server.command, &server.args);
+        placeholder(&server.command)
+            || server.env.values().any(placeholder)
+            || server
+                .args
+                .iter()
+                .enumerate()
+                .any(|(i, arg)| Some(i) != script && placeholder(arg))
+    };
+    if unexpanded {
+        return Some((
+            "an environment variable placeholder".to_string(),
+            "codex expands no ${VAR} in command, args, env or url; add this server by hand \
+             (`env_vars` forwards a variable by name)",
+        ));
+    }
+    if !http {
+        return None;
+    }
+    if server.url.is_none() {
+        // Neither `url` nor `command`: Codex cannot parse the entry.
+        return Some((
+            "HTTP server without a url".to_string(),
+            "add a `url` to the server in the source config",
+        ));
+    }
+    let header = split_headers(server.headers.as_ref()).err()?;
+    Some((
+        format!("header `{header}` with an environment variable inside its value"),
+        "codex expands no ${VAR} inside a header; make the whole value ${VAR}, or \
+         `Bearer ${VAR}` for Authorization, or add this server by hand",
+    ))
+}
+
+/// Index of the script in `sh -c '<script>'`, whose `${VAR}` the shell
+/// expands itself. fish is not one of these: it rejects `${VAR}`.
+fn shell_script_arg(command: &str, args: &[String]) -> Option<usize> {
+    let shell = Path::new(command).file_name()?.to_str()?;
+    if !matches!(shell, "sh" | "bash" | "zsh" | "dash" | "ksh") {
+        return None;
+    }
+    // Options end at the first word that is not one, except the name `-o`
+    // takes. A script file there means no `-c` was given.
+    let mut takes_script = false;
+    let mut i = 0;
+    while let Some(arg) = args.get(i) {
+        if !arg.starts_with(['-', '+']) {
+            return takes_script.then_some(i);
+        }
+        let short = !arg.starts_with("--");
+        takes_script |= short && arg.starts_with('-') && arg.contains('c');
+        i += if short && arg.ends_with('o') { 2 } else { 1 };
+    }
+    None
 }
 
 /// Whether `entry` is already spelled for `transport`, so an otherwise equal

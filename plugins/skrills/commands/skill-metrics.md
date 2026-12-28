@@ -16,7 +16,7 @@ Parse `$ARGUMENTS` for:
 
 Report metrics including:
 - Total skill count by source (Claude, Codex, Copilot)
-- Quality score distribution (excellent, good, fair, poor)
+- Quality score distribution (high, medium, low)
 - Token usage statistics (total, average, max)
 - Dependency patterns (most depended-on skills)
 - Common tags and categories

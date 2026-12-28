@@ -277,7 +277,8 @@ impl<S: AgentAdapter, T: AgentAdapter> SyncOrchestrator<S, T> {
             }
             let mut report = self.target.write_mcp_servers(&servers)?;
             report.warnings.extend(unchecked);
-            self.record_servers(ledger, &servers, &[], &[]);
+            let kept = forget_kept_servers(ledger, &report);
+            self.record_servers(ledger, &servers, &[], &kept);
             return Ok(report);
         }
         let held = self.target.read_mcp_servers()?;
@@ -292,18 +293,20 @@ impl<S: AgentAdapter, T: AgentAdapter> SyncOrchestrator<S, T> {
         } else {
             self.target.write_mcp_servers(&kept)?
         };
-        self.record_servers(ledger, &source, &declined, &unconfirmed);
+        let mut unmoved = forget_kept_servers(ledger, &report);
+        unmoved.extend(unconfirmed.iter().cloned());
+        self.record_servers(ledger, &source, &declined, &unmoved);
         Ok(gate.annotate(report, &declined, &unconfirmed))
     }
 
     /// [`Self::record_files`] for MCP servers; `declined` names keep their
-    /// baseline unless they were a conflict, and `unconfirmed` ones always.
+    /// baseline unless they were a conflict, and `unmoved` ones always.
     fn record_servers(
         &self,
         ledger: &Ledger,
         servers: &HashMap<String, crate::common::McpServer>,
         declined: &[String],
-        unconfirmed: &[String],
+        unmoved: &[String],
     ) {
         if !ledger.is_enabled() {
             return;
@@ -316,7 +319,7 @@ impl<S: AgentAdapter, T: AgentAdapter> SyncOrchestrator<S, T> {
             }
         };
         for (name, server) in servers {
-            let moved = !unconfirmed.contains(name)
+            let moved = !unmoved.contains(name)
                 && (!declined.contains(name) || ledger.is_found(ItemKind::McpServer, name));
             if let (true, Some(after)) = (moved, held.get(name)) {
                 ledger.record_server(name, server, after);

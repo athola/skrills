@@ -20,9 +20,8 @@ parking_lot.workspace = true
 skrills-snapshot = { path = "../snapshot", version = "0.10.0" }
 
 # Tome-specific deps
-rusqlite = { version = "0.43", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 strum = { version = "0.28", features = ["derive"] }
-url = "2"
 
 [dev-dependencies]
 tempfile.workspace = true

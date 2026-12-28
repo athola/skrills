@@ -6,7 +6,7 @@ use crate::cli::OutputFormat;
 
 use super::{
     escape_yaml_string, find_skill, frontmatter_is_deprecated, is_deprecated_line, skill_dir_name,
-    write_skill_file, DeprecationResult,
+    DeprecationResult,
 };
 
 /// Handle the skill-deprecate command.
@@ -48,7 +48,7 @@ pub(crate) fn handle_skill_deprecate_command(
         return Ok(());
     };
 
-    write_skill_file(&skill_path, &new_content)
+    skrills_validate::autofix::write_atomically(&skill_path, &new_content)
         .with_context(|| format!("Failed to write to skill file: {}", skill_path.display()))?;
 
     let result = DeprecationResult {

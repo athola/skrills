@@ -4,8 +4,8 @@
 //! to the LLM. Each handler processes arguments and returns a `CallToolResult`.
 
 use super::SkillService;
-use crate::handler::invalid_params;
-use crate::mcp_result::{tool_err, tool_ok};
+use crate::handler::{bool_arg, bool_arg_or, invalid_params};
+use crate::mcp_result::{tool_err, tool_ok, tool_result};
 use crate::skill_trace::{self, ClientTarget as TraceTarget, TraceInstallOptions};
 use anyhow::Result;
 use rmcp::model::{CallToolResult, ContentBlock};
@@ -92,12 +92,6 @@ impl SkillService {
 
         let (skills, _) = self.current_skills_with_dups()?;
 
-        // Build a set of all valid skill URIs for dependency checking
-        let valid_skill_uris: std::collections::HashSet<String> = skills
-            .iter()
-            .map(|s| format!("skill://skrills/{}/{}", s.source.label(), s.name))
-            .collect();
-
         let mut results = Vec::new();
         let mut autofixed = 0usize;
         let mut total_dep_issues = 0usize;
@@ -122,13 +116,18 @@ impl SkillService {
             if autofix
                 && ((checks_codex && !result.codex_valid)
                     || (checks_copilot && !result.copilot_valid))
-                && autofix_may_write(&meta.source)
+                && !skrills_discovery::cleanup::is_managed_skill(meta)
             {
                 // Keep a backup: this rewrites files in place on a tool call.
                 let opts = AutofixOptions {
                     create_backup: true,
                     write_changes: true,
-                    suggested_name: Some(meta.name.clone()),
+                    // The directory name, not the discovery key `bad/SKILL.md`.
+                    suggested_name: meta
+                        .path
+                        .parent()
+                        .and_then(|dir| dir.file_name())
+                        .map(|name| name.to_string_lossy().into_owned()),
                     suggested_description: None,
                 };
                 match autofix_frontmatter(&meta.path, &content, &opts) {
@@ -170,26 +169,6 @@ impl SkillService {
                         "line": missing_dep.line
                     }));
                     missing_count += 1;
-                }
-
-                // Check for unresolved skill dependencies
-                let skill_uri = format!("skill://skrills/{}/{}", meta.source.label(), meta.name);
-                match self.resolve_dependencies(&skill_uri) {
-                    Ok(deps) => {
-                        for dep_uri in deps {
-                            // Check if the dependency exists in our valid skills set
-                            if !valid_skill_uris.contains(&dep_uri) {
-                                dependency_issues.push(json!({
-                                    "type": "unresolved_skill",
-                                    "target": dep_uri
-                                }));
-                                missing_count += 1;
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        tracing::warn!(skill_uri = %skill_uri, error = %e, "Failed to resolve skill dependencies");
-                    }
                 }
 
                 total_dep_issues += dependency_issues.len();
@@ -324,7 +303,8 @@ impl SkillService {
         Ok(tool_ok(vec![ContentBlock::text(text)], Some(structured)))
     }
 
-    /// Compares a skill across Claude, Codex, and Copilot to show differences.
+    /// Compares a skill across Claude, Codex, Copilot and Cursor to show
+    /// differences.
     ///
     /// # Arguments
     ///
@@ -364,6 +344,10 @@ impl SkillService {
         let skills = match cached {
             Some(skills) => skills,
             None => {
+                let roots = skrills_discovery::skill_diff_roots(
+                    roots,
+                    &std::env::current_dir().unwrap_or_default(),
+                );
                 let mut skills = Vec::new();
                 for root in &roots {
                     match skrills_discovery::discover_skills(std::slice::from_ref(root), None) {
@@ -382,155 +366,110 @@ impl SkillService {
         let wanted = skill_dir_name(name);
 
         // Find matching skills across each source
-        let mut claude_skill: Option<(String, String)> = None;
-        let mut codex_skill: Option<(String, String)> = None;
-        let mut copilot_skill: Option<(String, String)> = None;
+        let mut copies: [(&str, Option<(String, String)>); 4] = [
+            ("claude", None),
+            ("codex", None),
+            ("copilot", None),
+            ("cursor", None),
+        ];
+        let mut unreadable = Vec::new();
 
         for meta in &skills {
-            if meta.name == name || skill_dir_name(&meta.name) == wanted {
-                let content = fs::read_to_string(&meta.path).ok();
-                if let Some(c) = content {
-                    let path_str = meta.path.display().to_string();
-                    match meta.source {
-                        SkillSource::Claude | SkillSource::Marketplace | SkillSource::Cache
-                            if claude_skill.is_none() =>
-                        {
-                            claude_skill = Some((path_str, c));
-                        }
-                        // `~/.agents/skills` is where Codex loads user skills.
-                        SkillSource::Codex | SkillSource::Agent | SkillSource::Mirror
-                            if codex_skill.is_none() =>
-                        {
-                            codex_skill = Some((path_str, c));
-                        }
-                        SkillSource::Copilot if copilot_skill.is_none() => {
-                            copilot_skill = Some((path_str, c));
-                        }
-                        _ => {}
+            if meta.name != name && skill_dir_name(&meta.name) != wanted {
+                continue;
+            }
+            let slot = match meta.source {
+                SkillSource::Claude | SkillSource::Marketplace | SkillSource::Cache => 0,
+                // `~/.agents/skills` is where Codex loads user skills.
+                SkillSource::Codex | SkillSource::Agent | SkillSource::Mirror => 1,
+                SkillSource::Copilot => 2,
+                SkillSource::Cursor => 3,
+                _ => continue,
+            };
+            let path = meta.path.display().to_string();
+            match fs::read_to_string(&meta.path) {
+                Ok(content) => {
+                    if copies[slot].1.is_none() {
+                        copies[slot].1 = Some((path, content));
                     }
                 }
+                Err(e) => unreadable.push(json!({
+                    "source": copies[slot].0,
+                    "path": path,
+                    "error": e.to_string()
+                })),
             }
         }
 
+        let found: Vec<(&str, &str, &str)> = copies
+            .iter()
+            .filter_map(|(label, copy)| {
+                copy.as_ref()
+                    .map(|(path, content)| (*label, path.as_str(), content.as_str()))
+            })
+            .collect();
+        let unreadable_lines: String = unreadable
+            .iter()
+            .map(|u| {
+                format!(
+                    "\n  Could not read {}: {}",
+                    u["path"].as_str().unwrap_or_default(),
+                    u["error"].as_str().unwrap_or_default()
+                )
+            })
+            .collect();
+
         // Check if skill exists anywhere
-        if claude_skill.is_none() && codex_skill.is_none() && copilot_skill.is_none() {
+        if found.is_empty() {
+            let (error, text) = if unreadable.is_empty() {
+                (
+                    "skill_not_found",
+                    format!("Skill '{name}' not found in any location"),
+                )
+            } else {
+                (
+                    "skill_unreadable",
+                    format!("Skill '{name}' could not be read:{unreadable_lines}"),
+                )
+            };
             return Ok(tool_err(
-                vec![ContentBlock::text(format!(
-                    "Skill '{}' not found in any location",
-                    name
-                ))],
+                vec![ContentBlock::text(text)],
                 Some(json!({
-                    "error": "skill_not_found",
-                    "name": name
+                    "error": error,
+                    "name": name,
+                    "unreadable": unreadable
                 })),
             ));
         }
 
         // Generate diffs
+        let locations: Vec<Value> = found
+            .iter()
+            .map(|(source, path, _)| json!({"source": source, "path": path}))
+            .collect();
         let mut diffs = Vec::new();
-        let mut locations = Vec::new();
-
-        if let Some((path, _)) = &claude_skill {
-            locations.push(json!({"source": "claude", "path": path}));
-        }
-        if let Some((path, _)) = &codex_skill {
-            locations.push(json!({"source": "codex", "path": path}));
-        }
-        if let Some((path, _)) = &copilot_skill {
-            locations.push(json!({"source": "copilot", "path": path}));
-        }
-
-        // Count tokens (simple word count approximation)
-        fn estimate_tokens(content: &str) -> usize {
-            content.split_whitespace().count()
-        }
-
-        let mut token_counts = json!({});
-
-        // Compare Claude vs Codex
-        if let (Some((_, claude_content)), Some((_, codex_content))) = (&claude_skill, &codex_skill)
-        {
-            let diff = unified_diff(
-                claude_content,
-                codex_content,
-                "claude",
-                "codex",
-                context_lines,
-            );
-            if !diff.is_empty() {
-                diffs.push(json!({
-                    "comparison": "claude_vs_codex",
-                    "diff": diff,
-                    "identical": false
-                }));
-            } else {
-                diffs.push(json!({
-                    "comparison": "claude_vs_codex",
-                    "identical": true
-                }));
+        for (i, (label_a, _, a)) in found.iter().enumerate() {
+            for (label_b, _, b) in &found[i + 1..] {
+                let comparison = format!("{label_a}_vs_{label_b}");
+                let diff = unified_diff(a, b, label_a, label_b, context_lines);
+                diffs.push(if diff.is_empty() {
+                    json!({"comparison": comparison, "identical": true})
+                } else {
+                    json!({"comparison": comparison, "diff": diff, "identical": false})
+                });
             }
         }
 
-        // Compare Claude vs Copilot
-        if let (Some((_, claude_content)), Some((_, copilot_content))) =
-            (&claude_skill, &copilot_skill)
-        {
-            let diff = unified_diff(
-                claude_content,
-                copilot_content,
-                "claude",
-                "copilot",
-                context_lines,
-            );
-            if !diff.is_empty() {
-                diffs.push(json!({
-                    "comparison": "claude_vs_copilot",
-                    "diff": diff,
-                    "identical": false
-                }));
-            } else {
-                diffs.push(json!({
-                    "comparison": "claude_vs_copilot",
-                    "identical": true
-                }));
-            }
-        }
-
-        // Compare Codex vs Copilot
-        if let (Some((_, codex_content)), Some((_, copilot_content))) =
-            (&codex_skill, &copilot_skill)
-        {
-            let diff = unified_diff(
-                codex_content,
-                copilot_content,
-                "codex",
-                "copilot",
-                context_lines,
-            );
-            if !diff.is_empty() {
-                diffs.push(json!({
-                    "comparison": "codex_vs_copilot",
-                    "diff": diff,
-                    "identical": false
-                }));
-            } else {
-                diffs.push(json!({
-                    "comparison": "codex_vs_copilot",
-                    "identical": true
-                }));
-            }
-        }
-
-        // Calculate token counts
-        if let Some((_, content)) = &claude_skill {
-            token_counts["claude"] = json!(estimate_tokens(content));
-        }
-        if let Some((_, content)) = &codex_skill {
-            token_counts["codex"] = json!(estimate_tokens(content));
-        }
-        if let Some((_, content)) = &copilot_skill {
-            token_counts["copilot"] = json!(estimate_tokens(content));
-        }
+        // The analyzer's estimate, so it agrees with `analyze` and the CLI.
+        let token_counts: JsonMap<String, Value> = found
+            .iter()
+            .map(|(source, _, content)| {
+                (
+                    (*source).to_string(),
+                    json!(skrills_analyze::estimate_tokens(content.len())),
+                )
+            })
+            .collect();
 
         // Generate summary text
         let identical_count = diffs
@@ -547,16 +486,14 @@ impl SkillService {
             summary.push_str("  All versions are identical\n");
         }
 
+        summary.push_str(&unreadable_lines);
+
         // Add token summary
         summary.push_str("\nToken counts:\n");
-        if let Some(c) = token_counts.get("claude").and_then(|v| v.as_u64()) {
-            summary.push_str(&format!("  Claude: ~{} tokens\n", c));
-        }
-        if let Some(c) = token_counts.get("codex").and_then(|v| v.as_u64()) {
-            summary.push_str(&format!("  Codex: ~{} tokens\n", c));
-        }
-        if let Some(c) = token_counts.get("copilot").and_then(|v| v.as_u64()) {
-            summary.push_str(&format!("  Copilot: ~{} tokens\n", c));
+        for (source, count) in &token_counts {
+            let mut label = source.clone();
+            label[..1].make_ascii_uppercase();
+            summary.push_str(&format!("  {label}: ~{count} tokens\n"));
         }
 
         // Add diff output
@@ -575,7 +512,8 @@ impl SkillService {
                 "locations": locations,
                 "comparisons": diffs,
                 "token_counts": token_counts,
-                "context_lines": context_lines
+                "context_lines": context_lines,
+                "unreadable": unreadable
             })),
         ))
     }
@@ -603,19 +541,10 @@ impl SkillService {
                 .unwrap_or("claude"),
             args.get("to").and_then(|v| v.as_str()),
         )?;
-        let dry_run = args
-            .get("dry_run")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        let include_marketplace = args
-            .get("include_marketplace")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
+        let dry_run = bool_arg(Some(&args), "dry_run")?;
+        let include_marketplace = bool_arg(Some(&args), "include_marketplace")?;
 
-        let skip_existing_commands = args
-            .get("skip_existing_commands")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
+        let skip_existing_commands = bool_arg(Some(&args), "skip_existing_commands")?;
 
         // One rule for every caller, so `sync-all`, `sync-to-cursor` and the CLI
         // cannot drift apart again.
@@ -630,6 +559,7 @@ impl SkillService {
             sync_skills: delivery.sync_skills,
             include_marketplace,
             full_plugin_mirror: delivery.full_plugin_mirror,
+            exclude_plugins: skrills_sync::excluded_plugins(),
             ..Default::default()
         };
 
@@ -655,11 +585,7 @@ impl SkillService {
             "dry_run": dry_run,
             "skip_existing_commands": skip_existing_commands
         }));
-        Ok(if succeeded {
-            tool_ok(content, structured)
-        } else {
-            tool_err(content, structured)
-        })
+        Ok(tool_result(succeeded, content, structured))
     }
 
     /// Gets skill loading status for observability and debugging.
@@ -737,23 +663,14 @@ impl SkillService {
     ) -> Result<CallToolResult> {
         let target = Self::parse_trace_target(&args)?;
         let opts = TraceInstallOptions {
-            instrument: args
-                .get("instrument")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(true),
-            backup: args.get("backup").and_then(|v| v.as_bool()).unwrap_or(true),
-            dry_run: args
-                .get("dry_run")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false),
+            instrument: bool_arg_or(Some(&args), "instrument", true)?,
+            backup: bool_arg_or(Some(&args), "backup", true)?,
+            dry_run: bool_arg(Some(&args), "dry_run")?,
             // Third-party trees are never instrumented (see `enable_trace`).
             include_cache: false,
             include_marketplace: false,
             include_mirror: false,
-            include_agent: args
-                .get("include_agent")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(true),
+            include_agent: bool_arg_or(Some(&args), "include_agent", true)?,
         };
 
         let home = home_dir()?;
@@ -792,10 +709,7 @@ impl SkillService {
         args: JsonMap<String, Value>,
     ) -> Result<CallToolResult> {
         let target = Self::parse_trace_target(&args)?;
-        let dry_run = args
-            .get("dry_run")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
+        let dry_run = bool_arg(Some(&args), "dry_run")?;
         let home = home_dir()?;
         let removed = skill_trace::disable_trace(&home, target, dry_run)?;
 
@@ -827,10 +741,7 @@ impl SkillService {
         args: JsonMap<String, Value>,
     ) -> Result<CallToolResult> {
         let target = Self::parse_trace_target(&args)?;
-        let dry_run = args
-            .get("dry_run")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
+        let dry_run = bool_arg(Some(&args), "dry_run")?;
         let home = home_dir()?;
         let installed = skill_trace::ensure_probe(&home, target, dry_run)?;
         let token = {
@@ -880,10 +791,7 @@ impl SkillService {
         };
 
         let to = args.get("to").and_then(|v| v.as_str()).unwrap_or("claude");
-        let dry_run = args
-            .get("dry_run")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
+        let dry_run = bool_arg(Some(&args), "dry_run")?;
 
         let params = SyncParams {
             from: Some("copilot".to_string()),
@@ -894,6 +802,7 @@ impl SkillService {
             sync_skills: true,
             sync_agents: true,
             sync_instructions: true,
+            exclude_plugins: skrills_sync::excluded_plugins(),
             ..Default::default()
         };
 
@@ -911,11 +820,7 @@ impl SkillService {
             "dry_run": dry_run,
             "report": report
         }));
-        Ok(if succeeded {
-            tool_ok(content, structured)
-        } else {
-            tool_err(content, structured)
-        })
+        Ok(tool_result(succeeded, content, structured))
     }
 
     /// Sync to GitHub Copilot CLI from Claude, Codex, or Cursor.
@@ -941,10 +846,7 @@ impl SkillService {
             .get("from")
             .and_then(|v| v.as_str())
             .unwrap_or("claude");
-        let dry_run = args
-            .get("dry_run")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
+        let dry_run = bool_arg(Some(&args), "dry_run")?;
 
         let params = SyncParams {
             from: Some(from.to_string()),
@@ -955,6 +857,7 @@ impl SkillService {
             sync_skills: true,
             sync_agents: true,
             sync_instructions: true,
+            exclude_plugins: skrills_sync::excluded_plugins(),
             ..Default::default()
         };
 
@@ -979,11 +882,7 @@ impl SkillService {
             "dry_run": dry_run,
             "report": report
         }));
-        Ok(if succeeded {
-            tool_ok(content, structured)
-        } else {
-            tool_err(content, structured)
-        })
+        Ok(tool_result(succeeded, content, structured))
     }
 
     /// Sync from Cursor IDE to Claude, Codex, or Copilot.
@@ -994,10 +893,7 @@ impl SkillService {
         use skrills_sync::{create_adapter, CursorAdapter, Platform, SyncOrchestrator, SyncParams};
 
         let to = args.get("to").and_then(|v| v.as_str()).unwrap_or("claude");
-        let dry_run = args
-            .get("dry_run")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
+        let dry_run = bool_arg(Some(&args), "dry_run")?;
 
         let params = SyncParams {
             from: Some("cursor".to_string()),
@@ -1008,6 +904,7 @@ impl SkillService {
             sync_skills: true,
             sync_agents: true,
             sync_instructions: true,
+            exclude_plugins: skrills_sync::excluded_plugins(),
             ..Default::default()
         };
 
@@ -1029,11 +926,7 @@ impl SkillService {
             "dry_run": dry_run,
             "report": report
         }));
-        Ok(if succeeded {
-            tool_ok(content, structured)
-        } else {
-            tool_err(content, structured)
-        })
+        Ok(tool_result(succeeded, content, structured))
     }
 
     /// Sync to Cursor IDE from Claude, Codex, or Copilot.
@@ -1049,10 +942,7 @@ impl SkillService {
             .get("from")
             .and_then(|v| v.as_str())
             .unwrap_or("claude");
-        let dry_run = args
-            .get("dry_run")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
+        let dry_run = bool_arg(Some(&args), "dry_run")?;
 
         let from = check_sync_peer(
             "from",
@@ -1070,6 +960,7 @@ impl SkillService {
             sync_agents: true,
             sync_instructions: true,
             full_plugin_mirror: delivery.full_plugin_mirror,
+            exclude_plugins: skrills_sync::excluded_plugins(),
             ..Default::default()
         };
 
@@ -1087,11 +978,7 @@ impl SkillService {
             "dry_run": dry_run,
             "report": report
         }));
-        Ok(if succeeded {
-            tool_ok(content, structured)
-        } else {
-            tool_err(content, structured)
-        })
+        Ok(tool_result(succeeded, content, structured))
     }
 
     /// Syncs skills between Claude, Codex, Copilot, and Cursor.
@@ -1116,24 +1003,20 @@ impl SkillService {
                 .unwrap_or("claude"),
             args.get("to").and_then(|v| v.as_str()),
         )?;
-        let dry_run = args
-            .get("dry_run")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        let include_marketplace = args
-            .get("include_marketplace")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
+        let dry_run = bool_arg(Some(&args), "dry_run")?;
+        let include_marketplace = bool_arg(Some(&args), "include_marketplace")?;
 
+        // Cursor gets plugin skills from the plugin mirror, as in sync-all.
+        let delivery = skrills_sync::skill_delivery(from, to);
         let params = SyncParams {
             from: Some(from.to_string()),
             dry_run,
-            sync_commands: false,
-            sync_mcp_servers: false,
-            sync_preferences: false,
-            sync_skills: true,
+            sync_skills: delivery.sync_skills,
+            full_plugin_mirror: delivery.full_plugin_mirror,
+            sync_plugin_assets: delivery.full_plugin_mirror,
             include_marketplace,
-            ..Default::default()
+            exclude_plugins: skrills_sync::excluded_plugins(),
+            ..SyncParams::none()
         };
 
         let report = sync_between(from, to, &params)?;
@@ -1151,11 +1034,7 @@ impl SkillService {
                 "skipped": report.skills.skipped.len(),
             }
         }));
-        Ok(if succeeded {
-            tool_ok(content, structured)
-        } else {
-            tool_err(content, structured)
-        })
+        Ok(tool_result(succeeded, content, structured))
     }
 }
 
@@ -1177,17 +1056,6 @@ fn check_sync_peer(
                 names.join(", ")
             ))
         })
-}
-
-/// Whether autofix may rewrite skills from this source. Marketplace
-/// checkouts, the plugin cache and the Codex mirror belong to other tools and
-/// are overwritten on their next update, so they are reported, not edited.
-fn autofix_may_write(source: &skrills_discovery::SkillSource) -> bool {
-    use skrills_discovery::SkillSource;
-    !matches!(
-        source,
-        SkillSource::Marketplace | SkillSource::Cache | SkillSource::Mirror
-    )
 }
 
 /// The skill's directory name: `review/SKILL.md` and `plugins/x/review` both

@@ -75,7 +75,9 @@ pub use recommend::{
     SkillGapAnalysis, SkillInfo, SkillMatch, SmartRecommendation, DEFAULT_THRESHOLD,
 };
 pub use usage::{
-    build_analytics, default_analytics_cache_path, get_cooccurring_skills, load_analytics,
-    load_or_build_analytics, parse_claude_command_history, parse_claude_sessions, recency_score,
-    save_analytics, CommandEntry, PromptAffinity, SkillUsageEvent, TimeRange, UsageAnalytics,
+    build_analytics, default_analytics_cache_path, get_cooccurring_skills,
+    installed_skill_identity, load_analytics, load_or_build_analytics,
+    parse_claude_command_history, parse_claude_sessions, recency_score, save_analytics,
+    skill_identity, skill_load_names, CliDirs, CommandEntry, Harness, LoadScanner, PromptAffinity,
+    SkillLoad, SkillUsageEvent, TimeRange, UsageAnalytics,
 };

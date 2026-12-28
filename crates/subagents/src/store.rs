@@ -114,6 +114,15 @@ impl RunOwner {
         }
     }
 
+    /// Whether a live server other than this one owns the run.
+    pub(crate) async fn is_another_live_process(self) -> bool {
+        self != Self::current()
+            // The check runs `kill` and waits for it.
+            && tokio::task::spawn_blocking(move || self.is_alive())
+                .await
+                .unwrap_or(true)
+    }
+
     /// Whether the owning process may still finish the run. A failed check
     /// counts as alive: failing a run another server is driving loses work,
     /// leaving a dead one Running only leaves a stale entry.
@@ -145,9 +154,45 @@ fn pid_is_alive(pid: u32) -> bool {
     }
 }
 
-/// No portable check without new dependencies; an unknown owner counts as
-/// alive, so its runs are left as they are.
-#[cfg(not(unix))]
+/// Whether a process with this pid exists, by `tasklist`, which ships with
+/// Windows.
+#[cfg(windows)]
+fn pid_is_alive(pid: u32) -> bool {
+    use std::os::windows::process::CommandExt;
+    /// Without it, a server that has no console flashes one.
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let listed = std::process::Command::new("tasklist")
+        .args(["/NH", "/FO", "CSV", "/FI", &format!("PID eq {pid}")])
+        .stdin(std::process::Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
+    match listed {
+        Ok(output) if output.status.success() => tasklist_names(&output.stdout, pid),
+        Ok(output) => {
+            tracing::warn!(pid, status = %output.status, "could not check whether a run's owner is alive; assuming it is");
+            true
+        }
+        Err(e) => {
+            tracing::warn!(pid, error = %e, "could not check whether a run's owner is alive; assuming it is");
+            true
+        }
+    }
+}
+
+/// Whether `tasklist /FO CSV` output has a row for `pid`. With no match it
+/// prints a sentence in the system's language and still succeeds.
+#[cfg(any(windows, test))]
+fn tasklist_names(output: &[u8], pid: u32) -> bool {
+    let pid = pid.to_string();
+    // `"name.exe","4242","Console","1","21,356 K"`: the session is a number too.
+    String::from_utf8_lossy(output)
+        .lines()
+        .any(|row| row.split("\",\"").nth(1) == Some(pid.as_str()))
+}
+
+/// No check here; an unknown owner counts as alive, so its runs are left as
+/// they are.
+#[cfg(not(any(unix, windows)))]
 fn pid_is_alive(_pid: u32) -> bool {
     true
 }
@@ -393,8 +438,10 @@ const EVENT_EVICTION_BLOCK: usize = MAX_EVENTS_PER_RUN / 10;
 /// Maximum runs kept; the oldest finished runs are dropped beyond this.
 const MAX_RUNS: usize = 500;
 
-/// Message given to runs found unfinished when the store is opened.
-const INTERRUPTED_MESSAGE: &str = "interrupted: the server stopped before the run finished";
+/// Message given to runs a server left unfinished: as it stops, or when the
+/// store is next opened if it never got the chance.
+pub(crate) const INTERRUPTED_MESSAGE: &str =
+    "interrupted: the server stopped before the run finished";
 
 /// Disk-backed store using the shared state directory.
 pub struct StateRunStore {
@@ -678,7 +725,11 @@ impl RunStore for StateRunStore {
             guard.insert(id, record);
             prune_runs(&mut guard);
         }
-        self.persist().await?;
+        if let Err(e) = self.persist().await {
+            // The caller never learns the id, so nothing would finish it.
+            self.inner.lock().await.remove(&id);
+            return Err(e);
+        }
         Ok(id)
     }
 
@@ -785,6 +836,18 @@ mod tests {
             .as_u64()
             .unwrap();
         assert_eq!(dropped_event_count(&record.events) as u64, first_n);
+    }
+
+    /// The image name can hold digits, and "no such task" is a sentence.
+    #[test]
+    fn tasklist_output_names_only_the_asked_pid() {
+        let row = b"\"skrills.exe\",\"4242\",\"Console\",\"1\",\"21,356 K\"\r\n";
+        assert!(tasklist_names(row, 4242));
+        assert!(!tasklist_names(row, 42));
+        assert!(!tasklist_names(row, 1));
+        let none = b"INFO: No tasks are running which match the specified criteria.\r\n";
+        assert!(!tasklist_names(none, 4242));
+        assert!(!tasklist_names(b"", 4242));
     }
 
     #[tokio::test]
@@ -1243,6 +1306,21 @@ mod store_tests {
             .collect();
         assert!(on_disk.contains(&from_first), "{on_disk:?}");
         assert!(on_disk.contains(&from_second), "{on_disk:?}");
+    }
+
+    /// A run whose creation could not be saved was never handed to a caller,
+    /// so nothing would ever finish (or prune) it.
+    #[tokio::test]
+    async fn a_run_that_could_not_be_saved_is_not_kept_in_memory() {
+        let dir = tempfile::tempdir().unwrap();
+        let store_dir = dir.path().join("store");
+        let store = StateRunStore::new(store_dir.join("runs.json")).unwrap();
+        std::fs::remove_dir_all(&store_dir).unwrap();
+        std::fs::write(&store_dir, "").unwrap();
+
+        assert!(store.create_run(sample_request()).await.is_err());
+
+        assert!(store.history(10).await.unwrap().is_empty());
     }
 
     /// M260: a stop recorded by a store that does not own the run is final;

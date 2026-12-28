@@ -163,10 +163,8 @@ fn plugin_assets_mark_each_mirrored_skill_directory() {
         ])
         .unwrap();
 
-    assert!(plugin_dir
-        .join("skills/alpha")
-        .join(SYNCED_MARKER)
-        .is_file());
+    let marker = std::fs::read_to_string(plugin_dir.join("skills/alpha").join(SYNCED_MARKER));
+    assert!(marker.unwrap().contains("\nplugin=my-plugin\n"));
     assert!(
         !plugin_dir
             .join(".cursor-plugin")

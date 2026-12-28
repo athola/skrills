@@ -12,12 +12,14 @@
 //!   loopback names and the operator's allow-list, closing DNS rebinding
 
 use crate::api::{
+    cleanup::{cleanup_routes, CleanupState},
     dashboard_routes, mcp_servers_routes,
     metrics::{metrics_routes, MetricsState},
     rules::{rules_routes, RulesState},
     skills::{skills_routes, ApiState},
 };
 use crate::app::SkillService;
+use crate::load_import::import_loads_forever;
 use anyhow::{anyhow, Context, Result};
 use axum::http::uri::Authority;
 use axum::http::{header, HeaderValue, Method, StatusCode};
@@ -100,9 +102,13 @@ async fn auth_middleware(
     let uri = req.uri().path();
     // The dashboard page and its assets hold no data, and a browser cannot
     // attach a token to a navigation. The page sends the token on every API
-    // call it makes, so only the page itself is let through.
+    // call it makes, so only the page itself is let through. The assets are
+    // named one by one: an unknown `/static/` path reaches the MCP service.
     if matches!(*req.method(), Method::GET | Method::HEAD)
-        && (uri == "/" || uri.starts_with("/static/"))
+        && matches!(
+            uri,
+            "/" | "/static/dashboard.js" | "/static/style.css" | "/static/mascot.png"
+        )
     {
         return next.run(req).await;
     }
@@ -146,14 +152,14 @@ async fn auth_middleware(
                     );
                     return next.run(req).await;
                 }
-                tracing::debug!(
+                tracing::warn!(
                     target: "skrills::http::auth",
                     uri,
                     request_id,
                     "Auth failed: invalid token"
                 );
             } else {
-                tracing::debug!(
+                tracing::warn!(
                     target: "skrills::http::auth",
                     uri,
                     request_id,
@@ -161,7 +167,7 @@ async fn auth_middleware(
                 );
             }
         } else {
-            tracing::debug!(
+            tracing::warn!(
                 target: "skrills::http::auth",
                 uri,
                 request_id,
@@ -169,6 +175,8 @@ async fn auth_middleware(
             );
         }
     } else {
+        // Not a failed login: the dashboard page asks without a token first
+        // and prompts for one on the 401.
         tracing::debug!(
             target: "skrills::http::auth",
             uri,
@@ -441,6 +449,7 @@ fn build_cors_layer(origins: &[String], has_auth: bool) -> CorsLayer {
 struct PreparedServer {
     app: axum::Router,
     tls: Option<(PathBuf, PathBuf)>,
+    metrics: Arc<skrills_metrics::MetricsCollector>,
 }
 
 /// Opens the shared on-disk metrics store (`~/.skrills/metrics.db`), which
@@ -568,7 +577,7 @@ where
     // Build dashboard and API routes
     let api_state = Arc::new(ApiState::new(skill_dirs));
     let metrics_state = Arc::new(MetricsState {
-        collector: metrics_collector,
+        collector: metrics_collector.clone(),
     });
 
     // Discover rules for rules API
@@ -585,23 +594,38 @@ where
         rules: Arc::new(rules),
     });
 
-    // Serve the dashboard stylesheet, embedded at compile time. It is a file
-    // rather than an inline block so the CSP needs no 'unsafe-inline'; the
-    // script is served the same way by `dashboard_routes`.
-    let static_router = axum::Router::new().route(
-        "/static/style.css",
-        axum::routing::get(|| async {
-            (
-                [(axum::http::header::CONTENT_TYPE, "text/css")],
-                include_str!("../static/style.css"),
-            )
-        }),
-    );
+    // Serve the dashboard stylesheet and picture, embedded at compile time.
+    // The stylesheet is a file rather than an inline block so the CSP needs no
+    // 'unsafe-inline'; the script is served the same way by `dashboard_routes`.
+    let static_router = axum::Router::new()
+        .route(
+            "/static/style.css",
+            axum::routing::get(|| async {
+                (
+                    [(axum::http::header::CONTENT_TYPE, "text/css")],
+                    include_str!("../static/style.css"),
+                )
+            }),
+        )
+        .route(
+            "/static/mascot.png",
+            axum::routing::get(|| async {
+                (
+                    [(axum::http::header::CONTENT_TYPE, "image/png")],
+                    include_bytes!("../static/mascot.png").as_slice(),
+                )
+            }),
+        );
 
     // Request ID layers: SetRequestIdLayer generates UUID, PropagateRequestIdLayer copies to response
     let request_id_header = axum::http::HeaderName::from_static(REQUEST_ID_HEADER);
+    let cleanup_state = Arc::new(CleanupState::new(
+        api_state.clone(),
+        metrics_collector.clone(),
+    ));
     let mut app = axum::Router::new()
         .merge(dashboard_routes())
+        .merge(cleanup_routes(cleanup_state))
         .merge(skills_routes(api_state))
         .merge(metrics_routes(metrics_state))
         .merge(rules_routes(rules_state))
@@ -631,7 +655,11 @@ where
         .layer(PropagateRequestIdLayer::new(request_id_header.clone()))
         .layer(SetRequestIdLayer::new(request_id_header, MakeRequestUuid));
 
-    Ok(PreparedServer { app, tls })
+    Ok(PreparedServer {
+        app,
+        tls,
+        metrics: metrics_collector,
+    })
 }
 
 /// Logs the startup line and the non-loopback warning for `addr`.
@@ -744,11 +772,25 @@ async fn run_prepared(
     listener: tokio::net::TcpListener,
     open_browser: bool,
 ) -> Result<()> {
-    match prepared.tls {
-        Some((cert_path, key_path)) => {
-            serve_with_tls(prepared.app, listener, &cert_path, &key_path, open_browser).await
+    let serve = async {
+        match prepared.tls {
+            Some((cert_path, key_path)) => {
+                serve_with_tls(prepared.app, listener, &cert_path, &key_path, open_browser).await
+            }
+            None => serve_without_tls(prepared.app, listener, open_browser).await,
         }
-        None => serve_without_tls(prepared.app, listener, open_browser).await,
+    };
+    let Some(home) = dirs::home_dir() else {
+        return serve.await;
+    };
+    // Runs beside the server and stops with it.
+    let import = async {
+        import_loads_forever(home, prepared.metrics).await;
+        std::future::pending::<std::convert::Infallible>().await
+    };
+    tokio::select! {
+        result = serve => result,
+        never = import => match never {},
     }
 }
 
@@ -1352,6 +1394,81 @@ mod tests {
                     let token = token.clone();
                     auth_middleware(token, req, next)
                 }))
+        }
+
+        /// Only the dashboard's own files are public: any other path under
+        /// `/static/` falls through to the MCP service.
+        #[tokio::test]
+        async fn only_the_dashboard_assets_skip_auth() {
+            for (path, public) in [
+                ("/", true),
+                ("/static/dashboard.js", true),
+                ("/static/style.css", true),
+                ("/static/mascot.png", true),
+                ("/static/nope", false),
+            ] {
+                let req = Request::builder().uri(path).body(Body::empty()).unwrap();
+                let status = test_app("secret-token")
+                    .oneshot(req)
+                    .await
+                    .unwrap()
+                    .status();
+                assert_eq!(
+                    status != StatusCode::UNAUTHORIZED,
+                    public,
+                    "{path}: {status}"
+                );
+            }
+        }
+
+        #[derive(Clone, Default)]
+        struct Captured(Arc<std::sync::Mutex<Vec<u8>>>);
+
+        impl std::io::Write for Captured {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        /// A refused token shows at the default log level. A request without
+        /// one does not: the dashboard page sends those before it prompts.
+        #[tokio::test]
+        async fn a_failed_login_is_a_warning_and_a_missing_token_is_not() {
+            for (header, warned) in [
+                (Some("Bearer wrong-token"), Some("invalid token")),
+                (Some("secret-token"), Some("malformed")),
+                (None, None),
+            ] {
+                let log = Captured::default();
+                let writer = log.clone();
+                let subscriber = tracing_subscriber::fmt()
+                    .with_max_level(tracing::Level::INFO)
+                    .with_writer(move || writer.clone())
+                    .finish();
+                let guard = tracing::subscriber::set_default(subscriber);
+                let mut req = Request::builder().uri("/test");
+                if let Some(header) = header {
+                    req = req.header("Authorization", header);
+                }
+                let req = req.body(Body::empty()).unwrap();
+                let response = test_app("secret-token").oneshot(req).await.unwrap();
+                drop(guard);
+
+                assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+                let log = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+                match warned {
+                    Some(reason) => {
+                        assert!(log.contains("WARN") && log.contains(reason), "{log}");
+                        assert!(!log.contains("wrong-token"), "{log}");
+                    }
+                    None => assert!(log.is_empty(), "{log}"),
+                }
+            }
         }
 
         #[tokio::test]

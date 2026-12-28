@@ -202,6 +202,10 @@ fn parse_claude_session_file(path: &Path) -> Result<Vec<SkillUsageEvent>> {
         let Ok(entry) = serde_json::from_str::<Value>(line) else {
             return;
         };
+        // A copy of messages already recorded on their own lines.
+        if entry.get("type").and_then(|t| t.as_str()) == Some("api-request-blob") {
+            return;
+        }
         let Some(message) = entry.get("message") else {
             return;
         };
@@ -294,11 +298,7 @@ fn extract_skill_path(input: &Value) -> Option<String> {
 }
 
 pub(super) fn parse_timestamp(s: Option<&str>) -> u64 {
-    // A pre-1970 time would wrap to near u64::MAX ("used just now", forever),
-    // so it reads as unknown (0) like an unparseable one.
-    s.and_then(|ts| chrono::DateTime::parse_from_rfc3339(ts).ok())
-        .and_then(|dt| u64::try_from(dt.timestamp()).ok())
-        .unwrap_or(0)
+    s.and_then(super::rfc3339_to_unix).unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -321,6 +321,23 @@ mod tests {
     fn test_parse_nonexistent_directory() {
         let events = parse_claude_sessions(Path::new("/nonexistent/path")).unwrap();
         assert!(events.is_empty());
+    }
+
+    /// Claude Code also writes each request as an `api-request-blob` holding a
+    /// copy of the message, so every such call was counted twice.
+    #[test]
+    fn request_copies_are_not_counted_as_uses() {
+        let tmp = tempdir().unwrap();
+        let project = tmp.path().join("p");
+        fs::create_dir_all(&project).unwrap();
+        let line = |kind: &str| {
+            format!(
+                r#"{{"type":"{kind}","message":{{"role":"assistant","content":[{{"type":"tool_use","id":"a","name":"Skill","input":{{"skill":"p:x"}}}}]}}}}"#
+            )
+        };
+        let log = format!("{}\n{}\n", line("assistant"), line("api-request-blob"));
+        fs::write(project.join("s.jsonl"), log).unwrap();
+        assert_eq!(parse_claude_sessions(tmp.path()).unwrap().len(), 1);
     }
 
     #[test]

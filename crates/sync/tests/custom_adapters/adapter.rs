@@ -172,7 +172,12 @@ fn an_undecodable_target_mcp_entry_is_named_in_the_report_and_not_overwritten() 
         .read_mcp_servers()
         .unwrap();
 
+    let preview = adapter
+        .preview_mcp_servers(&servers, &adapter.read_mcp_servers().unwrap())
+        .unwrap();
     let report = adapter.write_mcp_servers(&servers).unwrap();
+    assert_eq!(preview.written, report.written, "{preview:?}");
+    assert_eq!(preview.warnings, report.warnings);
 
     let written: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();

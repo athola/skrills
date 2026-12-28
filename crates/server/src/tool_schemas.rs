@@ -150,13 +150,19 @@ fn sync_schema(keys: &[&str]) -> Arc<JsonMap<String, serde_json::Value>> {
     Arc::new(schema)
 }
 
+/// [`sync_schema`] for a tool whose peer argument `key` takes only
+/// `platforms`.
+fn peer_schema(key: &str, platforms: &[&str]) -> Arc<JsonMap<String, serde_json::Value>> {
+    let mut schema = sync_schema(&[key, "dry_run"]);
+    Arc::make_mut(&mut schema)["properties"][key]["enum"] = json!(platforms);
+    schema
+}
+
 /// Returns sync-related tools.
 ///
 /// Tools: sync-from-claude, sync-from-copilot, sync-to-copilot, sync-skills,
 /// sync-commands, sync-mcp-servers, sync-preferences, sync-all, sync-status
 pub(crate) fn sync_tools() -> Vec<Tool> {
-    const PEER_FROM: &[&str] = &["from", "dry_run"];
-    const PEER_TO: &[&str] = &["to", "dry_run"];
     const BETWEEN: &[&str] = &["from", "to", "dry_run"];
     const WITH_COMMANDS: &[&str] = &[
         "from",
@@ -169,7 +175,7 @@ pub(crate) fn sync_tools() -> Vec<Tool> {
     vec![
         tool(
             "sync-from-claude",
-            "Copy ~/.claude skills into ~/.codex",
+            "Copy ~/.claude skills into ~/.agents/skills",
             "Copy ~/.claude skills into ~/.agents/skills, where Codex loads user skills",
             sync_from_claude_input_schema(),
         )
@@ -178,29 +184,29 @@ pub(crate) fn sync_tools() -> Vec<Tool> {
             "sync-from-copilot",
             "Sync from GitHub Copilot CLI",
             "Sync skills and instructions from GitHub Copilot CLI \
-             (~/.config/github-copilot) to Claude or Codex.",
-            sync_schema(PEER_TO),
+             (~/.copilot by default) to Claude or Codex.",
+            peer_schema("to", &["claude", "codex"]),
         ),
         tool(
             "sync-to-copilot",
             "Sync to GitHub Copilot CLI",
-            "Sync skills and instructions from Claude or Codex to GitHub Copilot CLI \
-             (~/.config/github-copilot).",
-            sync_schema(PEER_FROM),
+            "Sync skills and instructions from Claude, Codex, or Cursor to GitHub Copilot CLI \
+             (~/.copilot by default).",
+            peer_schema("from", &["claude", "codex", "cursor"]),
         ),
         tool(
             "sync-from-cursor",
             "Sync from Cursor IDE",
             "Sync skills, commands, agents, hooks, rules, and MCP servers from Cursor \
-             (~/.cursor) to Claude or Codex.",
-            sync_schema(PEER_TO),
+             (~/.cursor) to Claude, Codex, or Copilot.",
+            peer_schema("to", &["claude", "codex", "copilot"]),
         ),
         tool(
             "sync-to-cursor",
             "Sync to Cursor IDE",
             "Sync skills, commands, agents, hooks, rules (.mdc), and MCP servers from \
-             Claude or Codex to Cursor (~/.cursor).",
-            sync_schema(PEER_FROM),
+             Claude, Codex, or Copilot to Cursor (~/.cursor).",
+            peer_schema("from", &["claude", "codex", "copilot"]),
         ),
         tool(
             "sync-skills",
@@ -317,7 +323,7 @@ pub(crate) fn validation_tools() -> Vec<Tool> {
         tool(
             "skill-diff",
             "Compare skill versions across CLIs",
-            "Compare a skill across Claude, Codex (including ~/.agents/skills), and Copilot. \
+            "Compare a skill across Claude, Codex (including ~/.agents/skills), Copilot, and Cursor. \
              Shows a unified diff of each pair and token counts; within each client the \
              highest-priority copy is compared.",
             Arc::new({
@@ -501,7 +507,7 @@ pub(crate) fn trace_tools() -> Vec<Tool> {
             "disable-skill-trace",
             "Disable skill tracing",
             "Removes the skrills trace/probe skill directories from primary Claude/Codex \
-             skill roots (does not remove instrumentation markers).",
+             skill roots, and the markers enable-skill-trace added to skill files.",
             Arc::new({
                 let mut schema = JsonMap::new();
                 schema.insert("type".into(), json!("object"));
@@ -671,9 +677,9 @@ pub(crate) fn intelligence_tools() -> Vec<Tool> {
                         },
                         "method": {
                             "type": "string",
-                            "enum": ["github", "llm", "both", "empirical"],
+                            "enum": ["github", "llm", "both"],
                             "default": "both",
-                            "description": "Creation method: 'github' (search), 'llm' (generate), 'both', or 'empirical' (session patterns)"
+                            "description": "Creation method: 'github' (search), 'llm' (generate), or 'both'"
                         },
                         "target_dir": {
                             "type": "string",
@@ -1103,6 +1109,22 @@ mod tests {
         assert_eq!(recommend_tools().len(), 1);
     }
 
+    /// Each one-peer sync tool offers only the platforms its handler accepts.
+    #[test]
+    fn peer_sync_tools_offer_only_the_platforms_they_accept() {
+        for (name, key, accepted) in [
+            ("sync-from-copilot", "to", &["claude", "codex"][..]),
+            ("sync-to-copilot", "from", &["claude", "codex", "cursor"]),
+            ("sync-from-cursor", "to", &["claude", "codex", "copilot"]),
+            ("sync-to-cursor", "from", &["claude", "codex", "copilot"]),
+        ] {
+            let tools = sync_tools();
+            let tool = tools.iter().find(|t| t.name == name).unwrap();
+            let offered = &tool.input_schema["properties"][key]["enum"];
+            assert_eq!(*offered, json!(accepted), "{name}");
+        }
+    }
+
     #[test]
     fn test_sync_tools_count() {
         assert_eq!(sync_tools().len(), 11);
@@ -1163,7 +1185,7 @@ mod tests {
     const EXPECTED_LISTING: &[(&str, &str, bool)] = &[
         (
             "sync-from-claude",
-            "Copy ~/.claude skills into ~/.codex",
+            "Copy ~/.claude skills into ~/.agents/skills",
             true,
         ),
         ("sync-from-copilot", "Sync from GitHub Copilot CLI", false),

@@ -14,10 +14,8 @@ categories = ["development-tools"]
 [dependencies]
 serde = { workspace = true }
 serde_norway = { workspace = true }
-regex = "1"
 anyhow = { workspace = true }
 walkdir = { workspace = true }
-semver = { workspace = true }
 tracing = { workspace = true }
 notify = { version = "9", optional = true }
 libc = { workspace = true, optional = true }

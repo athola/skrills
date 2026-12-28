@@ -69,8 +69,7 @@ test-support = []
 [dev-dependencies]
 rmcp = { workspace = true, features = ["client", "transport-async-rw", "transport-child-process"] }
 wiremock = "0.6"
-tokio-util = "0.7"
-# Only the dependency-analysis tests install a subscriber.
+# The dependency-analysis and auth tests install a subscriber.
 tracing-subscriber.workspace = true
 reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 skrills-test-utils = { path = "../test-utils" }

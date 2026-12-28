@@ -70,7 +70,7 @@ pub fn read_commands(root: &Path, _include_marketplace: bool) -> Result<Vec<Comm
         let name = if rel_dir.as_os_str().is_empty() {
             name
         } else {
-            format!("{}/{name}", rel_dir.display())
+            format!("{}/{name}", skrills_discovery::slash_name(rel_dir))
         };
         if let Some(existing) = commands.iter().position(|c| c.name == name) {
             // Both suffixes exist for one prompt: the current one wins.

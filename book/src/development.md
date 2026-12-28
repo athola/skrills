@@ -4,7 +4,7 @@ This guide provides development information for contributors.
 
 ## Toolchain
 
-- **Rust**: Install Rust 1.91+, preferably with `rustup`. 1.91 builds the libraries and binaries (the workspace sets `rust-version = "1.91"`, which `notify` 9 requires). Running the tests needs Rust 1.93.1+, because the `serial_test` 4 dev-dependency requires it.
+- **Rust**: Install Rust 1.101+, preferably with `rustup` (`rustup update stable`). The workspace sets `rust-version = "1.101"`, so an older toolchain refuses to build it.
 - **Formatting and Linting**: Use `cargo fmt` for formatting and `clippy` for linting to maintain code quality.
 - **Documentation**: This project uses `mdbook` for documentation. Install it with `cargo install mdbook --locked`.
 
@@ -50,6 +50,8 @@ cargo test --workspace --all-features
 workflow (`.github/workflows/ci.yml`) gates on: `fmt-check`, `lint`,
 `lint-md`, `lint-hygiene`, `test`, `test-scripts` and `test-install`. CI
 itself calls cargo and the scripts directly, so keep the two in step.
+Two CI jobs have no `make` target: one builds on the `rust-version` in
+`Cargo.toml`, the other runs `scripts/test-install.ps1` on Windows.
 `make precommit` adds the dogfood contracts and `verify-publish`.
 
 ### Release-Consistency Checks

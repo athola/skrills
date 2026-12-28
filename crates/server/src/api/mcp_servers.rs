@@ -67,11 +67,56 @@ fn looks_secret(name: &str) -> bool {
     SECRET_MARKERS.iter().any(|m| lower.contains(m))
 }
 
+/// Whether the next argument is curl's `user:password`: `--user`,
+/// `--proxy-user`, `-u`, `-U`, or a short-flag cluster ending in one (`-su`).
+fn is_user_flag(arg: &str) -> bool {
+    match arg.strip_prefix('-') {
+        Some(long) if long.starts_with('-') => matches!(long, "-user" | "-proxy-user"),
+        Some(cluster) => {
+            // curl has digits and `#`, `:` among its short flags (`-4u`).
+            cluster.ends_with(['u', 'U'])
+                && cluster
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '#' | ':'))
+        }
+        None => false,
+    }
+}
+
+/// The flag part of a user flag with `user:password` attached:
+/// `--user=me:pw`, `-ume:pw`, `-sume:pw`.
+fn attached_user_flag(arg: &str) -> Option<&str> {
+    let flag = match arg.strip_prefix("--") {
+        Some(_) => ["--user=", "--proxy-user="]
+            .into_iter()
+            .find(|flag| arg.starts_with(flag))?,
+        None if arg.starts_with('-') => &arg[..=arg.find(['u', 'U'])?],
+        None => return None,
+    };
+    let cluster = flag.trim_start_matches('-');
+    if !flag.starts_with("--")
+        && !cluster
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '#' | ':'))
+    {
+        return None;
+    }
+    let value = &arg[flag.len()..];
+    (value.contains(':') && !is_web_url(value)).then_some(flag)
+}
+
+/// `-u` is also a common short form of `--url`; [`redact_url`] handles those.
+fn is_web_url(value: &str) -> bool {
+    value.starts_with("http://") || value.starts_with("https://")
+}
+
 /// Redact secret-looking values in a command line.
 ///
 /// Handles `--flag value`, `--flag=value`, `NAME=value`, header-style
 /// arguments such as `Authorization: Bearer ...`, and URLs (bare or as the
-/// value of `name=`), whose user info and query values are removed.
+/// value of `name=`), whose user info and query values are removed. A
+/// `user:password` after one of curl's user flags is withheld whole: with many
+/// services the user is the token (`sk_live_x:`, `ghp_x:x-oauth-basic`).
 fn redact_args(args: &[String]) -> Vec<String> {
     let mut out = Vec::with_capacity(args.len());
     let mut redact_next = false;
@@ -79,6 +124,18 @@ fn redact_args(args: &[String]) -> Vec<String> {
         if redact_next {
             out.push(REDACTED.to_string());
             redact_next = false;
+            continue;
+        }
+        // First, since a password may itself look like `name=value` or a URL.
+        if out.last().is_some_and(|flag: &String| is_user_flag(flag))
+            && arg.contains(':')
+            && !is_web_url(arg)
+        {
+            out.push(REDACTED.to_string());
+            continue;
+        }
+        if let Some(flag) = attached_user_flag(arg) {
+            out.push(format!("{flag}{REDACTED}"));
             continue;
         }
         // A `=` inside a URL (a query string) does not make it `name=value`.
@@ -119,12 +176,33 @@ fn redact_args(args: &[String]) -> Vec<String> {
 /// Redacts a shell command line the way [`redact_args`] redacts argv. The
 /// line is split on whitespace with quotes dropped, so the result is for
 /// display, not for running.
+///
+/// A secret header (`X-Api-Key: value`) spans words and the split loses where
+/// it ends, so everything after its name is withheld.
 pub(crate) fn redact_command_line(command: &str) -> String {
     let words: Vec<String> = command
         .split_whitespace()
         .map(|w| w.trim_matches(|c| c == '\'' || c == '"').to_string())
         .collect();
-    redact_args(&words).join(" ")
+    let header = words.iter().enumerate().find_map(|(at, word)| {
+        let (head, value) = word.split_once(':')?;
+        // `--header='Name:` carries the flag in front of the header.
+        let (flag, header) = head.rsplit_once('=').unwrap_or(("", head));
+        // In `--password=a:b` the flag names the secret and `a` is part of it.
+        if looks_secret(flag) {
+            return None;
+        }
+        // Not a URL (`scheme://`).
+        (!value.starts_with("//") && looks_secret(header)).then_some((at, head))
+    });
+    match header {
+        Some((at, name)) => {
+            let mut out = redact_args(&words[..at]);
+            out.push(format!("{name}: {REDACTED}"));
+            out.join(" ")
+        }
+        None => redact_args(&words).join(" "),
+    }
 }
 
 /// Strip credentials from a URL: user info, and the value of every query

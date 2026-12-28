@@ -238,16 +238,55 @@ mod tests {
             ("API_KEY=sk-live-1 ./notify.sh", "sk-live-1"),
             ("notify --token tok-2 --channel ops", "tok-2"),
             ("psql postgresql://user:hunter2@db/app", "hunter2"),
+            ("curl -u me:hunter2 https://h", "hunter2"),
+            ("curl -ume:hunter2 https://h", "hunter2"),
+            ("curl --user 'me:hunter2' https://h", "hunter2"),
+            ("curl --user=me:hunter2 https://h", "hunter2"),
+            ("curl -su me:hunter2 https://h", "hunter2"),
+            ("curl -sSfu 'me:hunter2' https://h", "hunter2"),
+            ("curl -sume:hunter2 https://h", "hunter2"),
+            ("curl -u me:token-hunter2=x https://h", "hunter2"),
+            ("curl -U me:hunter2 https://h", "hunter2"),
+            ("curl --proxy-user me:hunter2 https://h", "hunter2"),
+            ("curl --proxy-user=me:hunter2 https://h", "hunter2"),
+            ("curl -4u me:hunter2 https://h", "hunter2"),
+            ("curl -#u me:hunter2 https://h", "hunter2"),
+            ("curl -ume:token-hunter2=x https://h", "hunter2"),
+            ("curl --user=me:hunter2://x https://h", "hunter2"),
+            // The user can be the secret.
+            ("curl -u sk_live_9: https://h", "sk_live_9"),
+            ("curl -su ghp_9:x-oauth-basic https://h", "ghp_9"),
+            ("curl --user=ghp_9:x https://h", "ghp_9"),
+            ("curl -usk_live_9: https://h", "sk_live_9"),
+            ("run -eu API_KEY=hunter2:b", "hunter2"),
+            ("run --password=mykey9:Zr4 https://h", "mykey9"),
+            ("run --password=mykey9:Zr4 https://h", "Zr4"),
+            // The value is the word after the header name.
+            ("curl -H 'X-Api-Key: sk-live-2' https://h", "sk-live-2"),
+            ("curl -H 'Private-Token: glpat-3' https://h", "glpat-3"),
+            ("curl -H 'Authorization: token ghp-4' https://h", "ghp-4"),
+            ("curl -H 'Authorization:Bearer tok-5' https://h", "tok-5"),
+            ("curl -H 'X-Api-Key:sk6pad=' https://h", "sk6pad"),
+            (
+                "wget --header='X-Api-Key: sk-live-7' https://h",
+                "sk-live-7",
+            ),
+            (
+                r#"curl --header="Authorization: token ghp-8" https://h"#,
+                "ghp-8",
+            ),
         ] {
             rule.command = Some(command.to_string());
             let response = RuleResponse::from(rule.clone());
             let served = response.command.unwrap();
             assert!(!served.contains(secret), "{secret} leaked: {served}");
         }
-        rule.command = Some("cargo clippy --all-targets".to_string());
-        assert_eq!(
-            RuleResponse::from(rule).command.as_deref(),
-            Some("cargo clippy --all-targets")
-        );
+        for command in ["cargo clippy --all-targets", "ping -u https://h/mcp"] {
+            rule.command = Some(command.to_string());
+            assert_eq!(
+                RuleResponse::from(rule.clone()).command.as_deref(),
+                Some(command)
+            );
+        }
     }
 }

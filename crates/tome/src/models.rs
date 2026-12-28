@@ -62,6 +62,17 @@ pub struct DoiMetadata {
     pub journal: Option<String>,
 }
 
+/// A cached research session.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResearchSession {
+    pub id: String,
+    pub query: String,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+    pub paper_count: usize,
+    pub discussion_count: usize,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -169,15 +180,4 @@ mod tests {
             "Old 'timestamp' field should not deserialize into new struct"
         );
     }
-}
-
-/// A cached research session.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ResearchSession {
-    pub id: String,
-    pub query: String,
-    #[serde(with = "time::serde::rfc3339")]
-    pub created_at: OffsetDateTime,
-    pub paper_count: usize,
-    pub discussion_count: usize,
 }

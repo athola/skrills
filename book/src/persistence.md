@@ -62,14 +62,41 @@ Usage analytics are stored when you run analytics-building commands with persist
 Enable automatic persistence with:
 - `--auto-persist` flag on `recommend-skills-smart`
 - `SKRILLS_AUTO_PERSIST=1` environment variable. With it set, `skrills serve`
-  also saves analytics when the server exits, over stdio or HTTP, including
-  when it exits with an error.
+  also saves analytics when the server exits, over stdio or HTTP: on SIGINT
+  (Ctrl-C), SIGTERM or SIGHUP (the terminal closed), when the client closes stdin, and when it exits with an
+  error. A second signal during the save exits at once without it.
 
 Manual persistence:
 ```bash
 skrills export-analytics --output analytics.json
 skrills import-analytics analytics.json
 ```
+
+### Usage Metrics
+
+**Location:** `~/.skrills/metrics.db`, an SQLite database. `metrics.db-wal` and `metrics.db-shm` beside it are part of it while skrills runs.
+
+`skrills serve --http` reads your Claude Code and Codex transcripts and stores one row per skill load. This data has no time limit: it stays after the transcripts are deleted, until you delete it.
+
+| Data | Contents | Kept |
+|------|----------|------|
+| Skill loads | Skill name, CLI, session ID, time of the load, and an ID that stops one load from being stored twice | Until you delete it |
+| Scan records | Paths of the transcripts already read, the date of each CLI's first record, and the time and error of the last scan | Until you delete it |
+| Skill reads, validations and syncs done through the MCP server | Skill name, duration and result, or the number of files synced | 30 days |
+
+It holds no prompt text. Transcript paths and skill names can include the names of your projects. skrills sets no permissions on the file, so your umask decides who else can read it.
+
+To delete it, stop every running `skrills serve` and `skrills dashboard`, then:
+
+```bash
+rm -f ~/.skrills/metrics.db*
+```
+
+The next `skrills serve --http` reads the transcripts that are still on disk and stores their loads again.
+
+### Prompt Text
+
+Prompt text is saved in two places: subagent runs keep their prompt and output in `~/.codex/subagents/runs.json`, and the [analytics cache](#analytics-cache) keeps Claude and Codex command history and keywords from prompts. Both files are readable only by their owner on Unix.
 
 ### Subagent Configuration
 
@@ -93,9 +120,8 @@ default_backend = "codex"
 
 Skrills keeps these things temporary:
 
-- **Validation results**: Run `skrills validate` each time
+- **Validation results**: Run `skrills validate` each time. Only the MCP `validate-skills` tool records which targets passed, in the [usage metrics](#usage-metrics)
 - **Analysis results**: Run `skrills analyze` each time
-- **User prompts**: Never written to disk
 
 ## Checking What's Stored
 
@@ -147,6 +173,8 @@ rm ~/.codex/skills-manifest.json
 rm ~/.codex/subagents.toml
 rm ~/.claude/subagents.toml
 rm ~/.skrills/analytics_cache.json
+rm -f ~/.skrills/metrics.db*
+rm ~/.codex/subagents/runs.json
 ```
 
 After a full reset, run `skrills setup` to reconfigure.

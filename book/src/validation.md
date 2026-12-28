@@ -20,7 +20,7 @@ Skills without proper frontmatter will fail to load in Codex CLI.
 
 ### GitHub Copilot CLI (Strict)
 
-Copilot CLI follows the same validation rules as Codex CLI. Skills must be named `SKILL.md` and placed under `~/.copilot/skills/**/`. The same YAML frontmatter requirements apply:
+Copilot CLI follows the same validation rules as Codex CLI. Skills must be named `SKILL.md` and placed under `~/.copilot/skills/**/` (`$COPILOT_HOME/skills/**/` when `COPILOT_HOME` is set). The same YAML frontmatter requirements apply:
 - `name`: Required, max 100 characters
 - `description`: Required, max 500 characters
 
@@ -57,6 +57,10 @@ For safety, create backups before modifying files:
 ```bash
 skrills validate --target codex --autofix --backup
 ```
+
+Skills installed by a plugin, and sync's mirror copies, are checked but never
+rewritten: the next update or sync would undo the fix. `validate` names them on
+stderr. Fix them where they come from.
 
 ### Output Formats
 

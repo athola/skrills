@@ -219,6 +219,7 @@ async fn render_browser_text(snap: Arc<WindowSnapshot>) -> String {
         budget_ceiling: BUDGET,
         research_quota: Some(ResearchQuota::new(3, 10)),
         quota_source: None,
+        shutdown: None,
     };
     let app = cold_window_routes(dash_state);
 

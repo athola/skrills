@@ -44,14 +44,8 @@ pub enum WarningKind {
     MetadataAccessFailed,
     /// Failed to access directory entry during traversal.
     DirectoryEntryAccessFailed,
-    /// Failed to read file contents.
     /// A walk stopped at its depth or entry limit.
     WalkLimitReached,
-    #[deprecated(
-        since = "0.9.0",
-        note = "dependency analysis never produces this kind; unused, will be removed in a future release"
-    )]
-    FileReadFailed,
 }
 
 impl fmt::Display for WarningKind {
@@ -60,7 +54,6 @@ impl fmt::Display for WarningKind {
             Self::MetadataAccessFailed => write!(f, "metadata_access_failed"),
             Self::DirectoryEntryAccessFailed => write!(f, "directory_entry_access_failed"),
             Self::WalkLimitReached => write!(f, "walk_limit_reached"),
-            Self::FileReadFailed => write!(f, "file_read_failed"),
         }
     }
 }

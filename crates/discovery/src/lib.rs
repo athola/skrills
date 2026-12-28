@@ -29,6 +29,8 @@
 #![deny(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod cleanup;
+mod copilot;
 mod error;
 
 /// Structured error type for discovery operations (T2.7).
@@ -59,22 +61,20 @@ pub mod scanner;
 /// Types for skill metadata and sources.
 pub mod types;
 
+pub use copilot::{choose_copilot_root, copilot_config_root};
 pub use lookup::{
-    agent_roots, agents_manifest, collect_agents, collect_skills, cosine_similarity,
-    merge_extra_dirs, read_prefix, read_skill, relative_path, resolve_agent, resolve_skill,
-    skill_roots_from_env, tokenize_prompt, trigram_counts, trigram_similarity,
-    trigram_similarity_checked, DEFAULT_AGENT_RUN_TEMPLATE, DEFAULT_EMBED_PREVIEW_BYTES,
-    DEFAULT_EMBED_THRESHOLD,
+    agent_roots, collect_agents, collect_skills, merge_extra_dirs, read_skill, relative_path,
+    resolve_agent, resolve_skill, skill_diff_roots, skill_roots_from_env,
+    DEFAULT_AGENT_RUN_TEMPLATE,
 };
 pub use scanner::{
-    default_priority, default_roots, default_roots_auto, discover_agents, discover_rules,
-    discover_skills, discover_skills_with_depth, extra_skill_roots, extract_refs_from_agents,
-    hash_file, is_skill_file, load_priority_override, priority_labels,
-    priority_labels_and_rank_map, priority_with_override, skill_roots, skill_roots_or_default,
-    DiscoveryConfig, RootSettings, DEFAULT_MAX_DEPTH,
+    default_priority, discover_agents, discover_every_copy, discover_rules, discover_skills,
+    discover_skills_with_depth, extra_skill_roots, extract_refs_from_agents, hash_file,
+    is_skill_file, load_priority_override, priority_labels, priority_labels_and_rank_map,
+    priority_with_override, skill_roots, skill_roots_or_default, slash_name, RootSettings,
+    DEFAULT_MAX_DEPTH,
 };
 pub use types::{
-    parse_agent_config, parse_source_key, AgentConfig, AgentMeta, AgentModel, Diagnostics,
-    DuplicateInfo, IncludedSkill, RuleCategory, RuleMeta, SkillMeta, SkillRoot, SkillSource,
-    SkippedSkill,
+    parse_agent_config, parse_source_key, AgentConfig, AgentMeta, AgentModel, DuplicateInfo,
+    RuleCategory, RuleMeta, SkillMeta, SkillRoot, SkillSource,
 };

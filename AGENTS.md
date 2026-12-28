@@ -285,7 +285,7 @@ a manifest `priority` list reorders them):
 1. **Codex skills (pre-0.9.1 sync)**: `~/.codex/skills/`
 2. **Mirror skills**: `~/.codex/skills-mirror/`
 3. **Claude skills**: `~/.claude/skills/` (when `SKRILLS_INCLUDE_CLAUDE=1`)
-4. **Copilot skills**: `$XDG_CONFIG_HOME/copilot/skills/` (or `~/.config/copilot/skills/`), then `~/.copilot/skills/`
+4. **Copilot skills**: `$COPILOT_HOME/skills/` when set, `$XDG_CONFIG_HOME/copilot/skills/` (or `~/.config/copilot/skills/`), then `~/.copilot/skills/`
 5. **Cursor skills**: `~/.cursor/skills/`
 6. **Claude plugin marketplaces**: `~/.claude/plugins/marketplaces/` (when `SKRILLS_INCLUDE_CLAUDE=1` and `SKRILLS_INCLUDE_MARKETPLACE=1`)
 7. **Claude plugin cache**: `~/.claude/plugins/cache/` (when `SKRILLS_INCLUDE_CLAUDE=1`)

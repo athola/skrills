@@ -1,8 +1,8 @@
-//! An interactive sync keeps the target's copy of a rejected, changed item by
-//! handing the writer the target's own read-back item. That is only safe for
-//! a target and category that give the bytes back: this test holds every
-//! `DecisionScope::PerItem` declaration to it, so an adapter cannot opt a
-//! category in without proof.
+//! An interactive sync keeps the target's copy of a rejected item by leaving
+//! it out of what the writer is given. That is only safe for a writer that
+//! leaves absent items alone and gives the bytes back unchanged: this test
+//! holds every `DecisionScope::PerItem` declaration to it, so an adapter
+//! cannot opt a category in without proof.
 //!
 //! The targets are perturbed the way a person's edits would: a trailing
 //! comment, an extra frontmatter key, a name the writer would rewrite, and no

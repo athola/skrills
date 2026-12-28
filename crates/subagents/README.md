@@ -4,9 +4,9 @@ This crate provides subagent capabilities for Skrills, enabling task delegation 
 
 ## Quick Start
 
-1. **Build** with the `subagents` feature:
+1. **Run** the server. The `skrills` binary enables the `subagents` feature by default:
    ```bash
-   cargo run -p skrills-server --features subagents -- serve
+   cargo run -p skrills -- serve
    ```
 
 2. **Use** via MCP tools:

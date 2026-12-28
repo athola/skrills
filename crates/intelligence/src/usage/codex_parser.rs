@@ -266,13 +266,7 @@ fn extract_skill_from_args(args: &Value) -> Option<String> {
 }
 
 fn parse_codex_timestamp(s: &str) -> Option<u64> {
-    // Try ISO 8601 format first
-    // A pre-1970 time is unknown rather than wrapped to near u64::MAX.
-    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(s) {
-        return u64::try_from(dt.timestamp()).ok();
-    }
-    // Try parsing as Unix timestamp
-    s.parse::<u64>().ok()
+    super::rfc3339_to_unix(s).or_else(|| s.parse::<u64>().ok())
 }
 
 #[cfg(test)]

@@ -17,7 +17,8 @@ use crate::cli_detection::{
 use crate::registry::AgentRegistry;
 use crate::settings::{backend_from_str, load_file_config, ExecutionMode, SubagentsFileConfig};
 use crate::store::{
-    default_store_path, BackendKind, RunId, RunRequest, RunStatus, RunStore, StateRunStore,
+    default_store_path, BackendKind, RunId, RunOwner, RunRequest, RunState, RunStatus, RunStore,
+    StateRunStore, INTERRUPTED_MESSAGE,
 };
 use crate::tool_schemas;
 
@@ -157,11 +158,6 @@ impl SubagentService {
         Self::with_store_and_registry_with_config(store, default_backend, registry, file_config)
     }
 
-    pub fn with_store(store: Arc<dyn RunStore>, default_backend: BackendKind) -> Result<Self> {
-        let registry = Arc::new(AgentRegistry::discover()?);
-        Self::with_store_and_registry(store, default_backend, registry)
-    }
-
     pub fn with_store_and_registry(
         store: Arc<dyn RunStore>,
         default_backend: BackendKind,
@@ -211,6 +207,65 @@ impl SubagentService {
             cli_processes: Default::default(),
             cli_slots: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_CLI_RUNS)),
         })
+    }
+
+    /// Ends every run this server is driving, for a server about to exit.
+    ///
+    /// CLI children run in their own process groups, so nothing else kills
+    /// them and the tools they started. New CLI runs are refused from here
+    /// on. Waits up to `wait` for the kills, then up to `wait` again to
+    /// record the runs as interrupted; one not recorded in time is marked
+    /// when the store is next opened.
+    pub async fn shut_down(&self, wait: std::time::Duration) {
+        self.cli_slots.close();
+        let killed = async {
+            // A run holds its permit until its child is gone. One that has a
+            // permit but no cancel signal yet is caught on a later turn.
+            loop {
+                for (_, process) in self.cli_processes.lock().await.drain() {
+                    process.cancel();
+                }
+                if self.cli_slots.available_permits() == MAX_CONCURRENT_CLI_RUNS {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        };
+        if tokio::time::timeout(wait, killed).await.is_err() {
+            tracing::warn!("some subagent CLI processes did not end in time");
+        }
+        if tokio::time::timeout(wait, self.interrupt_runs())
+            .await
+            .is_err()
+        {
+            tracing::warn!("some interrupted subagent runs were not recorded in time");
+        }
+    }
+
+    /// Marks this server's unfinished runs failed and aborts their tasks.
+    async fn interrupt_runs(&self) {
+        let runs = match self.store.history(usize::MAX).await {
+            Ok(runs) => runs,
+            Err(e) => {
+                tracing::warn!(error = %e, "could not list the unfinished subagent runs");
+                return;
+            }
+        };
+        let me = Some(RunOwner::current());
+        for run in runs {
+            if run.status.state.is_terminal() || run.owner != me {
+                continue;
+            }
+            abort_run_task(run.id);
+            let status = RunStatus {
+                state: RunState::Failed,
+                message: Some(INTERRUPTED_MESSAGE.into()),
+                updated_at: time::OffsetDateTime::now_utc(),
+            };
+            if let Err(e) = self.store.update_status(run.id, status).await {
+                tracing::warn!(error = %e, run_id = %run.id, "failed to mark run as interrupted");
+            }
+        }
     }
 
     fn adapter_for(&self, backend: Option<BackendKind>) -> Result<Arc<dyn BackendAdapter>> {
@@ -679,16 +734,34 @@ impl SubagentService {
             args.get("run_id")
                 .ok_or_else(|| anyhow!("run_id is required"))?,
         )?;
-        if self.store.status(run_id).await?.is_none() {
+        let Some(record) = self.store.run(run_id).await? else {
             return Ok(run_not_found(run_id));
+        };
+        // Servers share the store but not their children: marking another
+        // server's run canceled here would leave its child running unseen.
+        if !record.status.state.is_terminal() {
+            if let Some(owner) = record.owner {
+                if owner.is_another_live_process().await {
+                    let message = format!(
+                        "run {run_id} belongs to another skrills server (pid {}); \
+                         stop it from the client that started it",
+                        owner.pid
+                    );
+                    return Ok(tool_err(
+                        vec![ContentBlock::text(message.clone())],
+                        Some(json!({"run_id": run_id, "stopped": false, "error": message})),
+                    ));
+                }
+            }
         }
-        let stopped = self.store.stop(run_id).await?;
-        // Kill the CLI child, if this run has one. API runs have no process;
-        // their late result is ignored because the run is already terminal.
-        // An HTTP run has no child: abort its request task instead.
+        let stopped = self.store.stop(run_id).await;
+        // Kill the CLI child, if this run has one. An API run has no process:
+        // abort its request task instead. Done even when the stop could not be
+        // saved.
         if !cancel_cli_process(&self.cli_processes, run_id).await {
             abort_run_task(run_id);
         }
+        let stopped = stopped?;
         Ok(tool_ok(
             vec![ContentBlock::text("stopped")],
             Some(json!({"run_id": run_id, "stopped": stopped})),
@@ -823,7 +896,7 @@ impl SubagentService {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::{MemRunStore, RunEvent, RunRequest, RunState};
+    use crate::store::{MemRunStore, RunEvent};
     use skrills_discovery::{SkillRoot, SkillSource};
     use std::fs;
     use tempfile::tempdir;
@@ -930,15 +1003,16 @@ mod tests {
         F: FnOnce(std::path::PathBuf) -> Fut,
         Fut: std::future::Future<Output = ()>,
     {
-        use std::os::unix::fs::PermissionsExt as _;
         let _lock = env_guard();
         let home = tempdir().unwrap();
         let bin = home.path().join("bin");
         fs::create_dir_all(&bin).unwrap();
         for name in ["claude", "codex", "cursor"] {
             let script = bin.join(name);
-            fs::write(&script, format!("#!/bin/sh\necho ran:{name}\n")).unwrap();
-            fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+            crate::test_support::write_executable(
+                &script,
+                &format!("#!/bin/sh\necho ran:{name}\n"),
+            );
         }
         let mut guards: Vec<EnvVarGuard> = vec![
             set_env_var("HOME", Some(home.path().to_str().unwrap())),
@@ -972,6 +1046,7 @@ mod tests {
     }
 
     /// The `text` of a run's `completion` event.
+    #[cfg(unix)]
     fn completion_text(content: &Value) -> String {
         content["events"]
             .as_array()
@@ -2270,6 +2345,7 @@ Content."#,
         Arc::new(AgentRegistry::discover_from_roots(&roots).unwrap())
     }
 
+    #[cfg(unix)]
     fn run_id_of(result: &CallToolResult) -> String {
         result.structured_content.as_ref().unwrap()["run_id"]
             .as_str()
@@ -2378,6 +2454,161 @@ Content."#,
                 tokio::time::sleep(std::time::Duration::from_millis(50)).await;
             }
             assert!(gone, "stop-run left child {pid} running");
+        });
+    }
+
+    /// Whether a process with this pid exists.
+    #[cfg(unix)]
+    fn process_alive(pid: &str) -> bool {
+        std::process::Command::new("kill")
+            .args(["-0", pid])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+
+    /// Polls `check` for up to ten seconds.
+    #[cfg(unix)]
+    async fn eventually(mut check: impl FnMut() -> bool) -> bool {
+        for _ in 0..200 {
+            if check() {
+                return true;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        false
+    }
+
+    /// Starts an async CLI run of a script that writes its pid to a file and
+    /// hangs; returns the run id and the pid.
+    #[cfg(unix)]
+    async fn start_hung_run(service: &SubagentService, dir: &std::path::Path) -> (String, String) {
+        let script = dir.join("hang.sh");
+        let pid_file = dir.join("pid");
+        fs::write(
+            &script,
+            format!("echo $$ > '{}'\nexec sleep 30\n", pid_file.display()),
+        )
+        .unwrap();
+        let args = json!({"prompt": script.to_str().unwrap()})
+            .as_object()
+            .cloned();
+        let result = service
+            .handle_call("run-subagent-async", args.as_ref())
+            .await
+            .unwrap();
+        let read = || fs::read_to_string(&pid_file).unwrap_or_default();
+        assert!(eventually(|| read().ends_with('\n')).await, "child pid");
+        (run_id_of(&result), read().trim().to_string())
+    }
+
+    /// A stop that cannot be written to disk still kills the child.
+    #[cfg(unix)]
+    #[test]
+    fn stop_run_kills_the_child_when_the_store_cannot_persist() {
+        with_harmless_env(|| async {
+            let _sh = set_env_var("SKRILLS_CLI_BINARY", Some("/bin/sh"));
+            let dir = tempdir().unwrap();
+            let store_dir = dir.path().join("store");
+            let store = Arc::new(StateRunStore::new(store_dir.join("runs.json")).unwrap());
+            let service = hermetic_service(store, BackendKind::Codex).unwrap();
+            let (run_id, pid) = start_hung_run(&service, dir.path()).await;
+            assert!(process_alive(&pid));
+            // A file where the store directory was: every write now fails.
+            fs::remove_dir_all(&store_dir).unwrap();
+            fs::write(&store_dir, "").unwrap();
+
+            let args = json!({"run_id": run_id}).as_object().cloned();
+            let stopped = service.handle_call("stop-run", args.as_ref()).await;
+
+            assert!(stopped.is_err(), "{stopped:?}");
+            assert!(
+                eventually(|| !process_alive(&pid)).await,
+                "child {pid} outlived a stop that could not be saved"
+            );
+        });
+    }
+
+    /// A server about to exit kills its children, refuses new CLI runs and
+    /// leaves final records behind.
+    #[cfg(unix)]
+    #[test]
+    fn shut_down_kills_live_children_and_records_the_interruption() {
+        with_harmless_env(|| async {
+            let _sh = set_env_var("SKRILLS_CLI_BINARY", Some("/bin/sh"));
+            let dir = tempdir().unwrap();
+            let store = Arc::new(MemRunStore::new());
+            let service = hermetic_service(store.clone(), BackendKind::Codex).unwrap();
+            let (run_id, pid) = start_hung_run(&service, dir.path()).await;
+            assert!(process_alive(&pid));
+
+            service.shut_down(std::time::Duration::from_secs(10)).await;
+
+            assert!(!process_alive(&pid), "child {pid} outlived the server");
+            let id = RunId(uuid::Uuid::parse_str(&run_id).unwrap());
+            let status = store.status(id).await.unwrap().unwrap();
+            assert_eq!(status.state, RunState::Failed);
+            assert_eq!(status.message.as_deref(), Some(INTERRUPTED_MESSAGE));
+            let args = json!({"prompt": "late"}).as_object().cloned();
+            let refused = service
+                .handle_call("run-subagent-async", args.as_ref())
+                .await
+                .unwrap_err();
+            assert!(refused.to_string().contains("shutting down"), "{refused}");
+        });
+    }
+
+    /// Only the server that started a run can kill its child, so a stop sent
+    /// to another server must not claim success or mark the run canceled.
+    #[cfg(unix)]
+    #[test]
+    fn stop_run_does_not_claim_to_stop_another_live_servers_run() {
+        with_harmless_env(|| async {
+            let dir = tempdir().unwrap();
+            let path = dir.path().join("runs.json");
+            let mut owner = std::process::Command::new("sleep")
+                .arg("30")
+                .spawn()
+                .unwrap();
+            let run_id = StateRunStore::new(path.clone())
+                .unwrap()
+                .create_run(RunRequest {
+                    backend: BackendKind::Codex,
+                    prompt: "elsewhere".into(),
+                    template_id: None,
+                    output_schema: None,
+                    async_mode: true,
+                    tracing: false,
+                    model: None,
+                })
+                .await
+                .unwrap();
+            let mut runs: Value =
+                serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+            runs[0]["owner"] = json!({"pid": owner.id(), "process": uuid::Uuid::new_v4()});
+            fs::write(&path, runs.to_string()).unwrap();
+            let store = Arc::new(StateRunStore::new(path).unwrap());
+            let service = hermetic_service(store.clone(), BackendKind::Codex).unwrap();
+            let args = json!({"run_id": run_id.to_string()}).as_object().cloned();
+
+            let live = service.handle_call("stop-run", args.as_ref()).await;
+            let state_while_live = store.status(run_id).await.unwrap().unwrap().state;
+            owner.kill().unwrap();
+            owner.wait().unwrap();
+            let orphaned = service.handle_call("stop-run", args.as_ref()).await;
+
+            let live = live.unwrap();
+            assert_eq!(live.is_error, Some(true));
+            let content = live.structured_content.unwrap();
+            assert_eq!(content["stopped"], false, "{content}");
+            let message = content["error"].as_str().unwrap();
+            assert!(message.contains(&owner.id().to_string()), "{message}");
+            assert_eq!(state_while_live, RunState::Pending);
+            // With its server gone nothing else can finish the run.
+            assert_eq!(
+                orphaned.unwrap().structured_content.unwrap()["stopped"],
+                true
+            );
         });
     }
 

@@ -306,8 +306,12 @@ pub(super) fn plugin_hooks_for_cursor(
 
     // The root is pasted into a shell command unquoted (it often sits inside
     // the command's own quotes), so only a path with no shell syntax in it is
-    // substituted; any other leaves the variable for the user to set.
-    let root = plugin_root.to_str().filter(|root| {
+    // substituted; any other leaves the variable for the user to set. A
+    // Windows path goes in with `/`: a shell would take `\` as an escape.
+    let root = plugin_root
+        .to_str()
+        .map(|_| skrills_discovery::slash_name(plugin_root));
+    let root = root.as_deref().filter(|root| {
         root.chars()
             .all(|c| c.is_ascii_alphanumeric() || "/._-+@%:,~".contains(c))
     });

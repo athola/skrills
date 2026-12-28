@@ -86,11 +86,13 @@ fn inspect_mcp_json(mcp_path: &Path, expected_cmd: &Path, lines: &mut Vec<String
                 ));
             }
         }
-        Err(e) => lines.push(format!(
-            "mcp_servers.json: failed to parse ({:?}): {}",
-            mcp_path.display(),
-            e
-        )),
+        Err(e) => {
+            lines.push(format!(
+                "mcp_servers.json: not usable ({})",
+                mcp_path.display()
+            ));
+            lines.push(format!("  ! failed to parse: {e}"));
+        }
     }
     Ok(())
 }
@@ -123,11 +125,13 @@ fn inspect_config_toml(
                 ));
             }
         }
-        Err(e) => lines.push(format!(
-            "config.toml:    failed to parse ({:?}): {}",
-            cfg_path.display(),
-            e
-        )),
+        Err(e) => {
+            lines.push(format!(
+                "config.toml:    not usable ({})",
+                cfg_path.display()
+            ));
+            lines.push(format!("  ! failed to parse: {e}"));
+        }
     }
     Ok(())
 }
@@ -282,7 +286,7 @@ args = ["--flag"]
         let joined = lines.join("\n");
 
         assert!(
-            joined.contains("mcp_servers.json: failed to parse"),
+            joined.contains("mcp_servers.json: not usable"),
             "invalid json should be reported"
         );
         assert!(
@@ -369,6 +373,20 @@ args = ["--flag"]
         ];
         assert_eq!(problem_count(&lines), 1);
         assert_eq!(problem_count(&lines[..2]), 0);
+    }
+
+    /// Codex cannot start with such a file, and `doctor` exited 0 for it.
+    #[test]
+    fn a_config_file_that_does_not_parse_is_a_problem() {
+        let temp = tempdir().expect("tempdir");
+        let toml = temp.path().join("config.toml");
+        let json = temp.path().join("mcp_servers.json");
+        fs::write(&toml, "this is = = not toml [").unwrap();
+        fs::write(&json, "{bad").unwrap();
+
+        let lines = doctor_report_with_paths(&json, &toml, temp.path()).unwrap();
+
+        assert_eq!(problem_count(&lines), 2, "{lines:?}");
     }
 
     #[test]

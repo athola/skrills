@@ -17,6 +17,9 @@ fn skrills(home: &Path, args: &[&str]) -> Output {
         .env_remove("SKRILLS_INCLUDE_CLAUDE")
         .env_remove("SKRILLS_INCLUDE_MARKETPLACE")
         .env_remove("SKRILLS_SNAPSHOT_RETENTION_DAYS")
+        .env_remove("CLAUDE_CONFIG_DIR")
+        .env_remove("CODEX_HOME")
+        .env_remove("COPILOT_HOME")
         .args(args)
         .output()
         .expect("run skrills")
@@ -81,7 +84,7 @@ fn seed_sessions(home: &Path, uses: &[(&str, u64)]) {
         .iter()
         .map(|(skill, age_days)| {
             format!(
-                r#"{{"timestamp":"{}","message":{{"role":"assistant","content":[{{"type":"tool_use","name":"Skill","input":{{"skill":"{skill}"}}}}]}}}}"#,
+                r#"{{"type":"assistant","timestamp":"{}","message":{{"role":"assistant","content":[{{"type":"tool_use","name":"Skill","input":{{"skill":"{skill}"}}}}]}}}}"#,
                 rfc3339(now() - age_days * DAY)
             )
         })
@@ -354,6 +357,34 @@ fn apply_refuses_when_session_history_is_shorter_than_the_cutoff() {
     assert!(snapshot_names(home.path()).is_empty());
 }
 
+/// Old Codex logs say nothing about what Claude Code used before its own
+/// history starts, so they must not vouch for it.
+#[test]
+fn apply_refuses_when_one_clis_history_is_short_and_anothers_is_long() {
+    let home = tempfile::tempdir().unwrap();
+    let unused = seed_skill(home.path(), "unused");
+    seed_sessions(home.path(), &[("recent", 5)]);
+    let codex = home.path().join(".codex/sessions/2020/01/01");
+    fs::create_dir_all(&codex).unwrap();
+    fs::write(
+        codex.join("old.jsonl"),
+        format!(
+            r#"{{"type":"response_item","timestamp":"{}","payload":{{"type":"function_call","name":"exec_command","call_id":"c","arguments":"{{\"cmd\":\"cat ~/.codex/skills/other/SKILL.md\"}}"}}}}"#,
+            rfc3339(now() - 400 * DAY)
+        ),
+    )
+    .unwrap();
+
+    let output = prune(home.path(), &["--apply", "--yes"]);
+
+    assert!(!output.status.success(), "{}", stdout(&output));
+    let err = stderr(&output);
+    assert!(err.contains("Claude Code"), "{err}");
+    assert!(err.contains(&date(now() - 5 * DAY)), "{err}");
+    assert!(!err.contains("Codex"), "{err}");
+    assert!(unused.exists());
+}
+
 #[test]
 fn ignore_short_history_deletes_and_still_prints_the_caveat() {
     let home = tempfile::tempdir().unwrap();
@@ -556,4 +587,199 @@ fn a_symlinked_skill_directory_is_never_followed_or_deleted() {
         target.join("SKILL.md").exists(),
         "the link target was deleted"
     );
+}
+
+/// A Codex log that opens `age_days` ago and, if `load` is given, reads that
+/// skill that many days ago.
+fn seed_codex(home: &Path, age_days: u64, load: Option<(&str, u64)>) {
+    let dir = home.join(".codex/sessions/2026/01/01");
+    fs::create_dir_all(&dir).unwrap();
+    let mut lines = vec![format!(
+        r#"{{"type":"session_meta","timestamp":"{}","payload":{{}}}}"#,
+        rfc3339(now() - age_days * DAY)
+    )];
+    if let Some((skill, load_age)) = load {
+        let args = format!(r#"{{\"cmd\":\"cat ~/.codex/skills/{skill}/SKILL.md\"}}"#);
+        lines.push(format!(
+            r#"{{"type":"response_item","timestamp":"{}","payload":{{"type":"function_call","name":"exec_command","call_id":"c","arguments":"{args}"}}}}"#,
+            rfc3339(now() - load_age * DAY)
+        ));
+    }
+    fs::write(dir.join("rollout.jsonl"), lines.join("\n")).unwrap();
+}
+
+/// The CLI's history starts with its first record, not its first load.
+#[test]
+fn apply_refuses_when_a_cli_with_no_loads_has_a_short_history() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = seed_skill(home.path(), "codex-skill");
+    seed_sessions(home.path(), &[("other", 400)]);
+    seed_codex(home.path(), 10, None);
+
+    let output = prune(home.path(), &["--apply", "--yes"]);
+
+    assert!(!output.status.success(), "{}", stdout(&output));
+    assert!(stderr(&output).contains("Codex history only starts"));
+    assert!(dir.exists());
+}
+
+#[test]
+fn apply_runs_when_a_clis_logs_are_long_and_its_first_load_recent() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = seed_skill(home.path(), "unused-skill");
+    seed_sessions(home.path(), &[("other", 400)]);
+    seed_codex(home.path(), 400, Some(("other", 10)));
+
+    let output = prune(home.path(), &["--apply", "--yes"]);
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(!dir.exists());
+}
+
+/// A subagent's call that never got its result, which only the load scanner
+/// reads, still keeps the skill.
+#[test]
+fn a_skill_call_without_a_result_keeps_the_skill() {
+    let home = tempfile::tempdir().unwrap();
+    seed_skill(home.path(), "running-skill");
+    seed_sessions(home.path(), &[("other", 5)]);
+    let dir = home
+        .path()
+        .join(".claude/projects/fixture-project/session/subagents");
+    fs::create_dir_all(&dir).unwrap();
+    let call = format!(
+        r#"{{"type":"assistant","timestamp":"{}","message":{{"role":"assistant","content":[{{"type":"tool_use","id":"t1","name":"Skill","input":{{"skill":"running-skill"}}}}]}}}}"#,
+        rfc3339(now() - DAY)
+    );
+    fs::write(dir.join("agent-1.jsonl"), call).unwrap();
+
+    let output = prune(home.path(), &["--suggest"]);
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(
+        !stdout(&output).contains("running-skill"),
+        "{}",
+        stdout(&output)
+    );
+}
+
+#[test]
+fn cursor_and_copilot_skills_are_protected_not_called_unused() {
+    let home = tempfile::tempdir().unwrap();
+    seed_sessions(home.path(), &[("other", 400)]);
+    for tool in [".cursor", ".copilot"] {
+        let root = home.path().join(tool).join("skills");
+        let dir = seed_skill_in(&root, "their-skill");
+
+        let output = skrills(
+            home.path(),
+            &[
+                "prune",
+                "--apply",
+                "--yes",
+                "--skill-dir",
+                root.to_str().unwrap(),
+            ],
+        );
+        assert!(output.status.success(), "{}", stderr(&output));
+        assert!(dir.exists(), "{tool}: {}", stdout(&output));
+
+        let output = skrills(
+            home.path(),
+            &["prune", "--suggest", "--skill-dir", root.to_str().unwrap()],
+        );
+        let report = stdout(&output);
+        let (_, protected) = report.split_once("Stale but protected").unwrap();
+        assert!(protected.contains("no use is recorded"), "{report}");
+    }
+}
+
+/// The report lists one copy of a skill. The other copy, nested in a skill
+/// nobody uses, went with it although it was used two days ago.
+#[test]
+fn a_nested_copy_of_a_used_skill_protects_its_parent() {
+    let home = tempfile::tempdir().unwrap();
+    let codex = home.path().join(".codex/skills");
+    let shared = home.path().join(".agents/skills");
+    seed_skill_in(&codex, "deploy");
+    let pack = seed_skill_in(&shared, "pack");
+    let nested = seed_skill_in(&pack, "deploy");
+    seed_sessions(home.path(), &[("deploy", 2), ("other", 200)]);
+
+    let output = skrills(
+        home.path(),
+        &[
+            "prune",
+            "--apply",
+            "--yes",
+            "--ignore-short-history",
+            "--skill-dir",
+            codex.to_str().unwrap(),
+            "--skill-dir",
+            shared.to_str().unwrap(),
+        ],
+    );
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(nested.join("SKILL.md").exists(), "{}", stdout(&output));
+    assert!(pack.join("SKILL.md").exists(), "{}", stdout(&output));
+}
+
+/// Codex is installed and has no logs, so nothing says whether it uses the
+/// skill. Long Claude Code logs must not vouch for it.
+#[test]
+fn apply_refuses_when_an_installed_cli_has_no_history() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = seed_skill(home.path(), "unused-skill");
+    seed_sessions(home.path(), &[("other", 400)]);
+    fs::create_dir_all(home.path().join(".codex")).unwrap();
+
+    let refused = prune(home.path(), &["--apply", "--yes"]);
+    assert!(!refused.status.success(), "{}", stdout(&refused));
+    let err = stderr(&refused);
+    assert!(
+        err.contains("Codex is installed but has no session history"),
+        "{err}"
+    );
+    assert!(dir.exists());
+
+    let json = prune(home.path(), &["--suggest", "--format", "json"]);
+    let report: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    assert_eq!(report["no_history"], serde_json::json!(["codex"]));
+    let starts = report["history_starts"].as_object().unwrap();
+    assert_eq!(starts.keys().collect::<Vec<_>>(), ["claude"]);
+
+    let forced = prune(home.path(), &["--apply", "--yes", "--ignore-short-history"]);
+    assert!(forced.status.success(), "{}", stderr(&forced));
+    assert!(!dir.exists());
+}
+
+/// A log that cannot be read may hold the only use of a skill.
+#[cfg(unix)]
+#[test]
+fn apply_refuses_when_part_of_the_history_cannot_be_read() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = seed_skill(home.path(), "unused-skill");
+    seed_sessions(home.path(), &[("other", 400)]);
+    let broken = home
+        .path()
+        .join(".claude/projects/fixture-project/broken.jsonl");
+    // Not UTF-8 text a transcript could hold, and unreadable whoever runs this.
+    std::os::unix::fs::symlink(home.path().join("gone.jsonl"), &broken).unwrap();
+
+    let refused = prune(home.path(), &["--apply", "--yes"]);
+    assert!(!refused.status.success(), "{}", stdout(&refused));
+    let err = stderr(&refused);
+    assert!(err.contains("could not be read"), "{err}");
+    assert!(err.contains("broken.jsonl"), "{err}");
+    assert!(dir.exists());
+
+    let json = prune(home.path(), &["--suggest", "--format", "json"]);
+    let report: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    let unread = report["unread"].as_array().unwrap();
+    assert_eq!(unread.len(), 1, "{report}");
+    assert!(unread[0]["path"]
+        .as_str()
+        .unwrap()
+        .ends_with("broken.jsonl"));
 }

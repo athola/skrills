@@ -25,7 +25,7 @@ use crate::app::offline::{
 };
 use crate::app::SkillService;
 use crate::handler::{invalid_params, run_blocking};
-use crate::mcp_result::{tool_err, tool_ok};
+use crate::mcp_result::{tool_ok, tool_result};
 
 /// Largest PDF `fetch-pdf` will download.
 const MAX_PDF_BYTES: u64 = 100 * 1024 * 1024;
@@ -446,11 +446,7 @@ impl SkillService {
             );
         }
         let structured = Some(structured);
-        Ok(if all_failed {
-            tool_err(content, structured)
-        } else {
-            tool_ok(content, structured)
-        })
+        Ok(tool_result(!all_failed, content, structured))
     }
 
     pub(crate) async fn search_discussions_tool(
@@ -654,6 +650,11 @@ impl SkillService {
                 .get("direction")
                 .and_then(|v| v.as_str())
                 .unwrap_or("both");
+            if !["from", "to", "both"].contains(&direction) {
+                return Err(invalid_params(format!(
+                    "Unknown direction: {direction}. Use 'from', 'to', or 'both'"
+                )));
+            }
 
             let node = kg.get_node(node_id)?;
             let mut edges_from = Vec::new();

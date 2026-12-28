@@ -1349,3 +1349,23 @@ fn search_papers_with_zero_limit_returns_no_papers_and_no_errors() {
     assert_eq!(structured["errors"], json!([]));
     assert_eq!(structured["papers"], json!([]));
 }
+
+/// An unknown `direction` matched neither side and answered "0 edges".
+#[test]
+fn query_knowledge_graph_refuses_an_unknown_direction() {
+    let _guard = crate::test_support::env_guard();
+    let temp = tempfile::tempdir().unwrap();
+    let cache_base = temp.path().join("cache");
+    let _home = crate::test_support::set_env_var("HOME", temp.path().to_str());
+    let _xdg = crate::test_support::set_env_var("XDG_CACHE_HOME", cache_base.to_str());
+    let _local = crate::test_support::set_env_var("LOCALAPPDATA", cache_base.to_str());
+    let service =
+        crate::app::SkillService::new_with_ttl(Vec::new(), std::time::Duration::from_secs(1))
+            .unwrap();
+
+    let args = serde_json::json!({"node_id": "n", "direction": "forward"});
+    let error = service
+        .query_knowledge_graph_tool(args.as_object().cloned().unwrap())
+        .unwrap_err();
+    assert!(error.to_string().contains("direction"), "{error}");
+}

@@ -96,7 +96,7 @@ pub fn validate_skill_for_sync(
             // Nothing is written here, so there is nothing to back up.
             create_backup: false,
             write_changes: false,
-            suggested_name: Some(skill.name.clone()),
+            suggested_name: suggested_name(&skill.name),
             suggested_description: None,
         };
 
@@ -127,6 +127,14 @@ pub fn validate_skill_for_sync(
         autofix: autofix_result,
         can_sync,
     }
+}
+
+/// The skill's own name for autofix. Discovery keys a skill by its path, such
+/// as `tools/review/SKILL.md`; `None` leaves autofix to use the folder.
+fn suggested_name(name: &str) -> Option<String> {
+    let dir = name.trim_end_matches("SKILL.md").trim_end_matches('/');
+    let leaf = dir.rsplit('/').next().unwrap_or(dir);
+    (!leaf.is_empty()).then(|| leaf.to_string())
 }
 
 fn valid_for(validation: &ValidationResult, target: ValidationTarget) -> bool {
@@ -192,7 +200,7 @@ pub fn apply_autofix_to_skill(skill: &Command) -> Result<Vec<u8>, String> {
     let options = AutofixOptions {
         create_backup: false,
         write_changes: false,
-        suggested_name: Some(skill.name.clone()),
+        suggested_name: suggested_name(&skill.name),
         suggested_description: None,
     };
 

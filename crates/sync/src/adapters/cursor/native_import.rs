@@ -19,6 +19,17 @@ pub(super) fn imported_plugin_ids(claude_dir: &Path) -> HashSet<String> {
         .collect()
 }
 
+/// The skill directories of the plugins Cursor imports from `claude_dir`.
+pub(super) fn imported_skill_dirs(claude_dir: &Path) -> Vec<std::path::PathBuf> {
+    imported_installs(claude_dir)
+        .into_iter()
+        .flat_map(|(_, install)| walkdir::WalkDir::new(install))
+        .filter_map(|entry| entry.ok())
+        .filter(|entry| entry.file_name() == "SKILL.md")
+        .filter_map(|entry| entry.path().parent().map(Path::to_path_buf))
+        .collect()
+}
+
 /// Each imported plugin's id with the `installPath` Cursor loads it from.
 fn imported_installs(claude_dir: &Path) -> Vec<(String, std::path::PathBuf)> {
     let read = |path: &Path| -> Option<serde_json::Value> {

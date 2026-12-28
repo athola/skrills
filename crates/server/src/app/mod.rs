@@ -195,6 +195,13 @@ impl SkillService {
         }
     }
 
+    /// The subagent service, shared by every session, so whoever runs the
+    /// server can end its runs before exiting.
+    #[cfg(feature = "subagents")]
+    pub fn subagents(&self) -> Option<Arc<SubagentService>> {
+        self.subagents.clone()
+    }
+
     /// Records skill reads, validations and syncs to `collector`, which the
     /// dashboard's metrics API reads.
     pub fn with_metrics(mut self, collector: Arc<skrills_metrics::MetricsCollector>) -> Self {

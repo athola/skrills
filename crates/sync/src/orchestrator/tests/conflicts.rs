@@ -158,6 +158,91 @@ fn a_failed_phase_does_not_claim_it_overwrote_the_targets_edits() {
     );
 }
 
+/// Codex cannot hold a `${VAR}`, so sync skips the server and the target
+/// keeps its own version of it.
+#[test]
+fn a_server_the_target_skipped_is_not_reported_as_overwritten() {
+    let (rig, sync) = mcp_in_conflict();
+    let key = crate::conflict::target_key("codex", rig.target.path());
+    let baseline = rig.state.path().join(format!("{key}.json"));
+    let before = fs::read_to_string(&baseline).unwrap();
+    Ledgered::put(
+        rig.source.path(),
+        ".claude.json",
+        r#"{"mcpServers": {"srv": {"command": "/bin/srv", "args": ["${KEY}"]}}}"#,
+    );
+
+    let report = sync(&rig);
+
+    assert_eq!(report.mcp_servers.written, 0, "{report:?}");
+    let warnings = all_warnings(&report);
+    assert!(
+        !warnings.iter().any(|w| w.contains("changed on both")),
+        "{warnings:?}"
+    );
+    assert_eq!(fs::read_to_string(&baseline).unwrap(), before);
+}
+
+#[test]
+fn a_dry_run_does_not_say_it_would_overwrite_a_server_the_target_skips() {
+    let (rig, _sync) = mcp_in_conflict();
+    Ledgered::put(
+        rig.source.path(),
+        ".claude.json",
+        r#"{"mcpServers": {"srv": {"command": "/bin/srv", "args": ["${KEY}"]}}}"#,
+    );
+
+    let report = SyncOrchestrator::new(
+        ClaudeAdapter::with_root(rig.source.path().to_path_buf()),
+        CodexAdapter::with_root(rig.target.path().to_path_buf()),
+    )
+    .with_kill_switch_marker(None)
+    .with_state_root(Some(rig.state.path().to_path_buf()))
+    .sync(&SyncParams {
+        dry_run: true,
+        sync_mcp_servers: true,
+        ..SyncParams::none()
+    })
+    .unwrap();
+
+    let warnings = all_warnings(&report);
+    assert!(
+        !warnings.iter().any(|w| w.contains("changed on both")),
+        "{warnings:?}"
+    );
+}
+
+/// The same skip in an interactive sync that accepts every change.
+#[test]
+fn an_accepted_server_the_target_skipped_keeps_its_baseline() {
+    let (rig, _sync) = mcp_in_conflict();
+    let key = crate::conflict::target_key("codex", rig.target.path());
+    let baseline = rig.state.path().join(format!("{key}.json"));
+    let before = fs::read_to_string(&baseline).unwrap();
+    Ledgered::put(
+        rig.source.path(),
+        ".claude.json",
+        r#"{"mcpServers": {"srv": {"command": "/bin/srv", "args": ["${KEY}"]}}}"#,
+    );
+
+    let report = SyncOrchestrator::new(
+        ClaudeAdapter::with_root(rig.source.path().to_path_buf()),
+        CodexAdapter::with_root(rig.target.path().to_path_buf()),
+    )
+    .with_kill_switch_marker(None)
+    .with_state_root(Some(rig.state.path().to_path_buf()))
+    .with_decider(deciding(|_| crate::decision::Decision::Accept))
+    .sync(&SyncParams {
+        interactive: true,
+        sync_mcp_servers: true,
+        ..SyncParams::none()
+    })
+    .unwrap();
+    assert!(report.success);
+
+    assert_eq!(fs::read_to_string(&baseline).unwrap(), before);
+}
+
 #[test]
 fn a_target_read_failure_neither_warns_nor_erases_the_items_baseline() {
     let (rig, sync) = mcp_in_conflict();

@@ -223,8 +223,7 @@ TUI panes        SSE handler     Tome worker
 Resource bounds (R11 mitigation): the broadcast channel caps at 16
 queued snapshots. Lagging subscribers drop and the SSE handler emits
 a `status` banner ("subscriber lagged by N ticks") rather than
-blocking the producer. The activity ring caps at 100 entries with
-oldest-evict.
+blocking the producer.
 
 ## Token thresholds
 
@@ -252,8 +251,8 @@ A learned baseline of recent token totals no longer raises the 20K
 and 50K tiers, since that hid steadily growing totals. When
 `--alert-budget` is at or below 50K, `Advisory` moves to 20% and
 `Caution` to 50% of the ceiling, so all four tiers can still fire in
-order. `--alert-budget` below 2 is refused, because 0 or 1 cannot hold
-ordered tiers.
+order. `--alert-budget` below 3 is refused, because a smaller ceiling
+cannot hold ordered tiers.
 
 All thresholds are configurable via builder methods on
 `LayeredAlertPolicy` if you embed the engine directly.
@@ -435,4 +434,3 @@ the matching signal in the snapshot:
 
 - [ADR 0007: Cold-Window Architecture](https://github.com/athola/skrills/blob/master/docs/adr/0007-cold-window-architecture.md)
 - [architecture.md](https://github.com/athola/skrills/blob/master/docs/architecture.md)
-- War-room decision: [`docs/archive/2026-04-26-cold-window-war-room.md`](https://github.com/athola/skrills/blob/master/docs/archive/2026-04-26-cold-window-war-room.md)

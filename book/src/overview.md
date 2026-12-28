@@ -28,9 +28,9 @@ skrills analyze --min-tokens 1000 --suggestions
 Skrills mirrors your configuration between environments, verifying your tools are available everywhere:
 
 ```bash
-skrills sync-from-claude    # Claude as source of truth
-skrills sync-from-cursor    # Cursor as source of truth
-skrills sync                # Bidirectional sync
+skrills sync-all                  # Claude to every other CLI
+skrills sync-all --from cursor    # Cursor as source of truth
+skrills sync                      # Skills only, Claude to Codex
 ```
 
 ### Run as MCP Server
@@ -64,17 +64,17 @@ Skrills can generate a self-contained HTML portal on demand via the `html-portal
 ## Key Concepts
 
 ### Skills
-Skills are `SKILL.md` files containing instructions and metadata. By default Skrills scans `~/.codex/skills`, `~/.claude/skills`, `~/.copilot/skills`, `~/.cursor/skills`, the Claude Code plugin directories, and the shared `~/.agents/skills` directory that Codex, Cursor and Copilot CLI load. Cursor rules under `~/.cursor/rules/` are not scanned by default.
+Skills are `SKILL.md` files containing instructions and metadata. By default Skrills scans `~/.codex/skills`, `~/.copilot/skills` (and `$COPILOT_HOME/skills` when set), `~/.cursor/skills` and the shared `~/.agents/skills` directory that Codex, Cursor and Copilot CLI load. `SKRILLS_INCLUDE_CLAUDE=1` adds `~/.claude/skills` and the Claude Code plugin cache. Cursor rules under `~/.cursor/rules/` are not scanned by default.
 
 ### MCP (Model Context Protocol)
 Skrills implements the Model Context Protocol, allowing assistants to invoke its tools (validation, analysis, sync) directly during a session.
 
 ### Validation Targets
-Validation rules depend on the target. Claude Code is permissive and accepts any markdown with optional frontmatter. Codex CLI and Copilot CLI are strict, requiring `name` and `description` fields in the YAML frontmatter. Cursor uses `.mdc` rule files where the `description` field is required and mode is derived from `globs` or `alwaysApply` fields.
+Validation rules depend on the target. Claude Code is permissive and accepts any markdown with optional frontmatter. Codex CLI and Copilot CLI are strict, requiring `name` and `description` fields in the YAML frontmatter. There is no Cursor target: Cursor loads `SKILL.md` files, and `.mdc` rules are not validated.
 
 ## Architecture
 
-Skrills is a Rust workspace of 14 crates. The `cli` crate builds the
+Skrills is a Rust workspace of 15 crates. The `cli` crate builds the
 `skrills` binary; `server` holds the MCP server and the engine the
 subcommands call. The
 [architecture overview](https://github.com/athola/skrills/blob/master/docs/architecture.md)

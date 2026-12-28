@@ -19,8 +19,15 @@ all-features = true
 [advisories]
 # Fail on yanked crates
 yanked = "deny"
+# Fail on unmaintained crates anywhere in the tree. Newer cargo-deny releases
+# look at direct dependencies only unless told otherwise.
+unmaintained = "all"
 # Ignore specific advisories (add with justification if needed)
-ignore = []
+ignore = [
+    # Remove an entry when `cargo tree -i <crate>` prints nothing.
+    { id = "RUSTSEC-2024-0436", reason = "paste is unmaintained; only leptos pulls it in" },
+    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained; only rmcp and schemars pull it in" },
+]
 
 # ============================================================================
 # Licenses - ensure all dependencies use acceptable licenses
@@ -43,17 +50,9 @@ allow = [
     "MPL-2.0",
     "Unicode-3.0",
     "BSL-1.0",
-    # Used by webpki-roots (root certificate data)
+    # Used by webpki-root-certs (root certificate data)
     "CDLA-Permissive-2.0",
-    # Used by crypto libraries (ring, aws-lc-sys)
-    "OpenSSL",
 ]
-
-# Crate-specific license exceptions
-[[licenses.clarify]]
-name = "ring"
-expression = "MIT AND ISC AND OpenSSL"
-license-files = [{ path = "LICENSE", hash = 0xbd0eed23 }]
 
 # ============================================================================
 # Bans - prevent specific crates or duplicates

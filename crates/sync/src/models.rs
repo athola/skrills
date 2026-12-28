@@ -12,16 +12,6 @@ pub enum ClaudeModel {
     Haiku,
 }
 
-/// OpenAI/Codex model shorthand names.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum OpenAiModel {
-    Gpt4o,
-    Gpt4oMini,
-    O1,
-    O1Mini,
-    O3Mini,
-}
-
 impl ClaudeModel {
     /// Parse a Claude model string into the enum variant.
     pub fn parse(s: &str) -> Option<Self> {
@@ -44,38 +34,6 @@ impl ClaudeModel {
             Self::Opus => "opus",
             Self::Sonnet => "sonnet",
             Self::Haiku => "haiku",
-        }
-    }
-}
-
-impl OpenAiModel {
-    /// Parse an OpenAI model string into the enum variant.
-    pub fn parse(s: &str) -> Option<Self> {
-        let lower = s.to_lowercase();
-        // Match model patterns - order matters for specificity
-        if lower.contains("o3-mini") || lower.contains("o3_mini") {
-            Some(Self::O3Mini)
-        } else if lower.contains("o1-mini") || lower.contains("o1_mini") {
-            Some(Self::O1Mini)
-        } else if lower.contains("o1") && !lower.contains("mini") {
-            Some(Self::O1)
-        } else if lower.contains("gpt-4o-mini") || lower.contains("gpt4o-mini") {
-            Some(Self::Gpt4oMini)
-        } else if lower.contains("gpt-4o") || lower.contains("gpt4o") {
-            Some(Self::Gpt4o)
-        } else {
-            None
-        }
-    }
-
-    /// Get the canonical model name.
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            Self::Gpt4o => "gpt-4o",
-            Self::Gpt4oMini => "gpt-4o-mini",
-            Self::O1 => "o1",
-            Self::O1Mini => "o1-mini",
-            Self::O3Mini => "o3-mini",
         }
     }
 }
@@ -250,11 +208,6 @@ mod tests {
             fn claude_parse_never_panics(s in "\\PC*") {
                 // Should return Some or None, never panic
                 let _ = ClaudeModel::parse(&s);
-            }
-
-            #[test]
-            fn openai_parse_never_panics(s in "\\PC*") {
-                let _ = OpenAiModel::parse(&s);
             }
 
             #[test]

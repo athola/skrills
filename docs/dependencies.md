@@ -6,11 +6,11 @@ This document tracks important dependency considerations and monitoring tasks fo
 
 **Status**: Monitoring for v0.4.0
 **Impact**: Reduce binary size by ~50KB
-**Current State** (as of 2026-09-21):
+**Current State** (as of 2026-12-26):
 
-- rustls version: `0.23.45`
+- rustls version: `0.23.49`
 - getrandom versions in tree:
-  - `getrandom@0.4.3`: Used by `rand` 0.10, `uuid` and `tempfile`
+  - `getrandom@0.4.4`: Used by `rand` 0.10, `uuid` and `tempfile`
   - `getrandom@0.3.4`: Used by `rand_core` 0.9
   - `getrandom@0.2.17`: Used by `ring`
 - rustls does NOT directly depend on getrandom. It reaches 0.2 through `ring`.
@@ -23,8 +23,8 @@ now depends on `ring` and `rand_core` moving, not on rustls alone.
 Track the following for `getrandom` consolidation:
 
 1. **Monitor rustls releases**: Check if newer versions consolidate to single getrandom version
-2. **Check hyper-rustls updates**: Version 0.27.9 currently in use
-3. **Review tokio-rustls**: Version 0.26.5 currently in use
+2. **Check hyper-rustls updates**: Version 0.27.11 currently in use
+3. **Review tokio-rustls**: Version 0.26.6 currently in use
 4. **Binary size impact**: Measure actual size reduction when consolidation occurs
 
 ### Action Items

@@ -58,7 +58,7 @@ Key red-team challenges resolved before implementation:
 | HTTP/1.1 6-connection browser limit | HTTP/2 via axum-server and rustls ALPN |
 | Token-bucket bypass via restart | Persist quota to JSON, refill pro-rata on load |
 | No graceful SIGINT handling | 2 s cleanup budget; SSE merges shutdown notify |
-| Memory growth in daemon mode | Broadcast channel cap 16; activity ring cap 100 |
+| Memory growth in daemon mode | Broadcast channel cap 16 |
 | Alert fatigue | Hysteresis clear ratio 0.95, min-dwell 2 ticks, 4-tier model |
 
 ## Reversal paths

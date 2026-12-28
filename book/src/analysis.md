@@ -61,7 +61,7 @@ When running as an MCP server (`skrills serve`), the `analyze-skills` tool provi
   "name": "analyze-skills",
   "arguments": {
     "min_tokens": 1000,
-    "suggestions": true
+    "include_suggestions": true
   }
 }
 ```

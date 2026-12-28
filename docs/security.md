@@ -22,12 +22,11 @@ This document outlines key security considerations, features, and best practices
 - Recommendations for secure secrets storage.
 - Integration strategies with systems like Vault and AWS Secrets Manager.
 
-3. **TLS Hardening**
-- TLS 1.3-only policy using Rustls defaults.
-- Option for an explicit TLS 1.3 allowlist for compliance.
-- Best practices for secure MCP server deployments.
+3. **TLS** (see [Network Security](#network-security))
+- HTTPS for `skrills serve --http` with your certificate or a generated one.
+- rustls defaults: TLS 1.3 and TLS 1.2 are both accepted.
 
-4. **MCP Dependency Hygiene** (see [MCP Dependency Strategy in `process-guidelines.md`](process-guidelines.md#mcp-dependency-strategy-rmcp--pastey))
+4. **MCP Dependency Hygiene** (see [MCP Dependency Strategy in `process-guidelines.md`](process-guidelines.md#mcp-dependency-strategy))
 - Management of `rmcp` within the workspace using scoped feature sets.
 - `pastey` is a transitive replacement for `paste` (via `rmcp` v0.10.0+), replacing the unmaintained `paste` crate.
 - Prompt updates to `rmcp` upon security advisories; direct `pastey` pins or `rmcp` forks should be avoided unless absolutely necessary due to lack of maintenance.
@@ -38,9 +37,8 @@ This document outlines key security considerations, features, and best practices
 - Describes strategies for Denial-of-Service (DoS) protection.
 
 6. **[Audit Logging](audit-logging.md)**
-- Requirements for security event logging.
-- Guidelines for mTLS authentication audit trails.
-- Guidance for SIEM integration and compliance considerations.
+- What the server logs about authentication and refused hosts today.
+- What is missing before those logs count as an audit trail.
 
 ---
 
@@ -49,7 +47,7 @@ This document outlines key security considerations, features, and best practices
 ### Development Environment
 - [ ] Do not commit secrets to version control systems.
 - [ ] Use environment variables for all API keys.
-- [ ] Activate pre-commit hooks to detect accidental secret inclusion.
+- [ ] Review staged changes for secrets. The repository's pre-commit hook runs `make precommit`, which does not scan for them.
 - [ ] Use TLS even in development environments; self-signed certificates are acceptable for this purpose.
 - [ ] Verify `.gitignore` configuration to ensure sensitive files are excluded.
 
@@ -57,9 +55,8 @@ This document outlines key security considerations, features, and best practices
 # Check for leaked secrets
 git log -p | grep -E "sk_live_|BEGIN PRIVATE KEY"
 
-# Install pre-commit hook
-cp scripts/pre-commit-secret-check.sh .git/hooks/pre-commit
-chmod +x .git/hooks/pre-commit
+# Install the pre-commit hook (format, lint and test checks)
+make hooks
 ```
 
 ---
@@ -67,14 +64,13 @@ chmod +x .git/hooks/pre-commit
 ### Production Deployment
 
 #### Mandatory Requirements
-- [ ] **Strictly enforce TLS 1.3** for any network-exposed deployments.
-- [ ] **Use API keys with 256+ bits of entropy** if authentication is required.
+- [ ] **Serve HTTPS** (`--tls-cert` and `--tls-key`) for any network-exposed deployment. To refuse TLS 1.2, terminate TLS in a proxy that does; `skrills` has no setting for it.
+- [ ] **Set a bearer token** (`SKRILLS_AUTH_TOKEN`) with 256 or more bits of entropy, for example from `openssl rand -hex 32`. Without one, HTTP requests are not authenticated.
 - [ ] **Secure file permissions** appropriately.
 - [ ] **Operate with a dedicated service account** (avoiding root privileges).
 
 #### Recommended
-- [ ] Activate audit logging.
-- [ ] Establish log rotation policies.
+- [ ] Collect the server's stderr log and rotate it; see [Audit Logging](audit-logging.md).
 - [ ] Implement monitoring and alerting systems.
 - [ ] Establish a regular secrets rotation schedule.
 - [ ] Apply network segmentation through firewall rules.
@@ -84,11 +80,11 @@ chmod +x .git/hooks/pre-commit
 # Example systemd service
 cat > /etc/systemd/system/skrills.service <<EOF
 [Service]
-Type=notify
+Type=exec
 User=skrills
 Group=skrills
 EnvironmentFile=/etc/skrills/secrets.env
-ExecStart=/usr/local/bin/skrills serve
+ExecStart=/usr/local/bin/skrills serve --http 127.0.0.1:3000
 Restart=on-failure
 
 # Security hardening
@@ -110,20 +106,34 @@ EOF
 ### Current Implementation
 
 #### Authentication & Authorization
-In local deployments using standard I/O (stdio) mode, security relies on process isolation and filesystem permissions, since the MCP server runs with the invoking user's privileges. For network-exposed deployments, we plan to implement mTLS client authentication with X.509 certificate verification.
+In local deployments using standard I/O (stdio) mode, security relies on process isolation and filesystem permissions, since the MCP server runs with the invoking user's privileges.
+Over HTTP, authentication is off until you set a bearer token with `SKRILLS_AUTH_TOKEN`, `auth_token` under `[serve]` in `~/.skrills/config.toml`, or `--auth-token`. Prefer the first two: a token on the command line is visible to other users through `ps`. With a token set:
+
+- Requests to the MCP endpoint and the REST API need `Authorization: Bearer <token>`; others get 401. The comparison is constant-time.
+- The dashboard page (`/`) and its files under `/static/` load without the token. They hold no data, and the page sends the token on each API call.
+- An empty token is a startup error.
+
+Without a token, `/api/mcp-servers` answers 403 and every other route is open to whoever can reach the port.
+
+There is one shared token: no users, scopes, expiry or lockout after failed attempts. The server does not support mTLS and does not ask for client certificates.
 
 #### Network Security
-The system supports TLS 1.3, prioritizing modern cipher suites like AES-256-GCM and ChaCha20-Poly1305 to enforce forward secrecy. It validates CA certificates, hostnames, and expiration dates for all connections.
+`--tls-cert` with `--tls-key`, or `--tls-auto` for a self-signed development certificate, serves HTTPS through rustls with its default settings: TLS 1.3 and TLS 1.2, with AES-GCM and ChaCha20-Poly1305 cipher suites that provide forward secrecy. Without those flags the server speaks plain HTTP. Outbound HTTPS requests verify the peer's certificate.
 
 Every route, the MCP endpoint as well as the dashboard and the REST API, checks the inbound `Host` header and answers 403 unless it names `localhost`, `127.0.0.1`, `::1`, or a host the operator added. This closes DNS rebinding (RUSTSEC-2026-0189): a page on an attacker's domain that resolves to the loopback address still sends its own name in `Host`, and CORS does not stop it. Hosts added with `--allowed-hosts`, `SKRILLS_ALLOWED_HOSTS`, or `allowed_hosts` under `[serve]` extend the loopback set and never replace it. Clients addressing the server by any other name, which is the usual case once it is bound to a non-loopback address, are refused until that name is listed. Each entry is a bare authority such as `skrills.internal` or `skrills.internal:8080`; an entry carrying a scheme fails startup rather than silently matching nothing. An entry without a port accepts any port.
 
 Naming CORS origins also switches on `Origin` validation for the MCP endpoint, so a browser request carrying an origin outside the list is refused. `--cors-origins '*'` leaves that check off and is warned about at startup, with or without a bearer token.
 
 #### Input Validation
-We prevent directory traversal attacks by validating skill file paths and restricting access to designated skill directories. All MCP messages undergo JSON schema validation, type checking, and size limit enforcement. Configurable file size limits further prevent memory exhaustion and handle large files gracefully.
+- **Skill reads**: a client names a skill by its `skill://` URI, which is looked up in the list of discovered skills. A URI that is not in the list is refused, so a client cannot pass a file path to read.
+- **Skill writes**: the MCP `create-skill` tool refuses names containing `..` and a `target_dir` outside the writable skill roots.
+- **Tool arguments**: each tool reads the arguments it knows. The server does not validate a call against the published JSON schema.
+- **Sizes**: MCP request bodies over HTTP are limited to 4 MiB and live HTTP sessions to 64. Discovery reads only the first 64 KiB of a skill file larger than 1 MiB. These limits are fixed, and reading or validating a skill loads the whole file.
 
 #### Data Protection
-User prompts are processed ephemerally and never written to disk. The cache is memory-bounded and expires automatically to prevent the use of stale data.
+Subagent runs are saved with their prompt and output in `~/.codex/subagents/runs.json`. When analytics are persisted, `~/.skrills/analytics_cache.json` holds text from the Claude and Codex command history and keywords from prompts. Both files are readable only by their owner on Unix.
+
+`~/.skrills/metrics.db` holds skill names, session IDs and load times, and no prompt text. Skill loads stay in it until you delete it. `skrills` sets no permissions on this file, so your umask decides who can read it. [Persistence](../book/src/persistence.md#usage-metrics) lists its contents and the other files `skrills` keeps.
 
 ---
 
@@ -142,11 +152,10 @@ User prompts are processed ephemerally and never written to disk. The cache is m
 ---
 
 #### Enhanced Audit Logging
-- mTLS authentication and API key validation failures.
-- Authorization decisions and configuration changes.
+- Structured records of authentication failures and configuration changes.
 - Tamper-evident logging.
 
-**Status**: Partially implemented; basic logging through `tracing` is currently operational.
+**Status**: Not implemented. The server writes ordinary `tracing` logs to stderr.
 
 **See**: [Audit Logging](audit-logging.md)
 
@@ -167,47 +176,31 @@ User prompts are processed ephemerally and never written to disk. The cache is m
 The primary trust boundaries lie between the user account (trusted), the Skrills process running as that user, and the skill files they control. Communication channels like standard I/O or the network, as well as the MCP clients themselves (especially remote ones), are treated as untrusted boundaries.
 
 ### Security Assumptions
-We assume the user account, the `skrills` process, and local skill files are trusted entities. Conversely, we treat all network traffic and external skill content as untrusted, requiring strict validation.
+We assume the user account, the `skrills` process, and local skill files are trusted entities. Conversely, we treat all network traffic and external skill content as untrusted.
 
 ### Defense Strategy
-We apply rigorous input validation at all trust boundaries and strict path sanitization for filesystem access. Network traffic is secured via authentication and encryption, and skill content is never executed on the server-side to mitigate execution-based vulnerabilities.
+The checks on untrusted input are the ones listed under [Input Validation](#input-validation); there is no general validation layer. HTTP traffic is authenticated and encrypted only when you set a token and TLS. The server never executes skill content.
 
 ---
 
 ## Vulnerability Reporting
 
-### Reporting Security Issues
-**IMPORTANT**: Do not create public GitHub issues for reporting security vulnerabilities.
-**Instead**:
-1. Contact the security team directly via email at `security@example.com`.
-2. Your report should include a clear description of the vulnerability, precise reproduction steps, the potential impact, and an optional suggestion for a fix.
+[Report a vulnerability privately](https://github.com/athola/skrills/security/advisories/new) on GitHub. Only the people who manage the repository's security can read the report. Do not open a public issue for it.
 
-**Response Service Level Agreement (SLA)**:
-- Initial response within 48 hours.
-- Triage completed within 1 week.
-- Fix timeline determined by the severity of the vulnerability.
+Describe the flaw, the steps to reproduce it, the impact and the version, and a fix if you have one.
 
-### Security Advisory Process
-1. Private disclosure of the vulnerability to project maintainers.
-2. Coordinated patch development.
-3. Publishing a security advisory (typically via GitHub Security Advisory).
-4. Assigning a Common Vulnerabilities and Exposures (CVE) identifier, if applicable.
-5. Public disclosure, after a patch is made available.
+There is no guaranteed response time.
 
 ---
 
 ## Compliance
 
 ### Industry Standards
-- **OWASP Top 10**: Mitigations for Top 10 vulnerabilities are documented.
-- **CWE Top 25**: The Threat Model addresses the 25 most dangerous software errors.
-- **NIST Cybersecurity Framework**: Security posture aligns with NIST CSF.
-- **CIS Controls**: Implements key controls such as audit logging and access control.
+`skrills` has not been assessed against the OWASP Top 10, the CWE Top 25 or the NIST Cybersecurity Framework. The [threat model](threat-model.md) lists the threats that were considered and what is done about each.
 
 ### Data Privacy
-- **GDPR**: Skrills does not store user data persistently, aligning with GDPR principles.
-- **CCPA**: Follows privacy-by-design principles.
-- **SOC 2**: Supports SOC 2 evidence collection via tracing-based audit logging (see [`audit-logging.md`](audit-logging.md)) and skill-directory-level access controls.
+- `skrills` keeps its data on the machine it runs on. That includes personal data: subagent prompts and outputs, command history in the analytics cache, and which skills each session loaded.
+- `skrills` holds no compliance certification and has no audit trail that would serve as SOC 2 evidence; see [Audit Logging](audit-logging.md).
 
 **See**: [Compliance section in Audit Logging](audit-logging.md#compliance)
 
@@ -218,20 +211,20 @@ We apply rigorous input validation at all trust boundaries and strict path sanit
 ### Continuous Security
 **Automated Checks (CI/CD)**: Security checks run in the CI/CD pipeline.
 ```yaml
-# .github/workflows/security.yml
-- name: Dependency Audit
-  run: cargo audit
+# .github/workflows/audit.yml (pushes, pull requests and weekly)
+- run: cargo audit
+- run: cargo deny check advisories
+- run: cargo deny check licenses
+- run: cargo deny check bans
+- run: cargo deny check sources
 
-- name: Security Linting
-  run: cargo clippy -- -W clippy::all
-
-- name: SAST Scan
-  uses: github/codeql-action/analyze
+# .github/workflows/ci.yml
+- run: cargo clippy --workspace --all-targets --all-features -- -D warnings
 ```
 
 ### Recommended Manual Testing
-- **Penetration Testing**: Conduct manual penetration testing covering mTLS authentication bypass, path traversal vulnerabilities, TLS configuration validation, and API key brute-force resistance.
-- **Fuzzing**: Use fuzzing techniques (e.g., `cargo fuzz run mcp_parser`) to uncover unexpected behaviors.
+- **Penetration Testing**: Conduct manual penetration testing covering bearer-token bypass and brute force, `Host` and `Origin` checks, path traversal, and TLS configuration.
+- **Fuzzing**: The repository has no fuzz targets yet; MCP messages and skill frontmatter are the inputs to start with.
 - **Security Audits**: Perform annual third-party security audits, conduct code reviews for sensitive changes, and implement continuous dependency scanning.
 
 ---
@@ -252,13 +245,6 @@ When deploying in containers (e.g., Docker/Podman), use a `distroless` base imag
 ### Network Hardening
 - **Firewall Rules (iptables)**: Implement stringent firewall rules to allow only necessary ports and rate-limit incoming connections.
 - **Network Segmentation**: Restrict access to skill directories and require VPN for administrative access when exposing the MCP server.
-
----
-
-## Security Contacts
-
-- **Security Team**: `security@example.com`
-- **Vulnerability Disclosure**: `security@example.com`
 
 ---
 

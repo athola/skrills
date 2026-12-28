@@ -149,6 +149,17 @@ pub trait AgentAdapter: Send + Sync {
         Ok(WriteReport::default())
     }
 
+    /// Folder names of the plugin skills this target can load from a mirrored
+    /// or imported plugin, counting what writing `pending` would add. A flat
+    /// copy outside this set may be the only one, so it is kept: a target
+    /// that cannot tell keeps the default, no names.
+    fn mirrored_skill_folders(
+        &self,
+        _pending: &[PluginAsset],
+    ) -> std::collections::HashSet<String> {
+        std::collections::HashSet::new()
+    }
+
     /// Removes the folders an older skrills release wrote for `skills`, given
     /// as `(skill name, folder it is written to now)`, under the names that
     /// release used. With `dry_run` only names them in warnings. Only a target
@@ -228,15 +239,27 @@ pub trait AgentAdapter: Send + Sync {
         }))
     }
 
+    /// Previews [`write_mcp_servers`](Self::write_mcp_servers) for a dry run.
+    /// `current` is what [`read_mcp_servers`](Self::read_mcp_servers) returned.
+    ///
+    /// An adapter whose writer skips servers its tool cannot express (Codex)
+    /// overrides this, or a dry run counts servers a sync would not write.
+    fn preview_mcp_servers(
+        &self,
+        servers: &HashMap<String, McpServer>,
+        current: &HashMap<String, McpServer>,
+    ) -> Result<WriteReport> {
+        Ok(crate::orchestrator::preview_servers(servers, current))
+    }
+
     /// Whether an interactive sync may ask about `kind` one item at a time.
     ///
-    /// Rejecting a changed item hands the writer the target's own read-back
-    /// copy, which is only safe when writing it back leaves the file as it
-    /// was. A target that rewrites on write (names, frontmatter, merged
-    /// blocks) keeps the default: one question for the whole category, and a
-    /// rejection skips the category's writer entirely. An adapter opts a
-    /// category in only after `tests/interactive_round_trip.rs` shows
-    /// byte-identical round trips for it.
+    /// A rejected item is left out of the batch, which is only safe when the
+    /// writer leaves absent items as they are. A target that sweeps or
+    /// rewrites them (merged blocks, stale copies) keeps the default: one
+    /// question for the whole category, and a rejection skips the category's
+    /// writer entirely. An adapter opts a category in only after
+    /// `tests/interactive_round_trip.rs` covers it.
     fn decision_scope(&self, _kind: crate::decision::ItemKind) -> crate::decision::DecisionScope {
         crate::decision::DecisionScope::WholeCategory
     }
@@ -315,6 +338,9 @@ impl AgentAdapter for Box<dyn AgentAdapter> {
     fn remove_flat_skill_copies(&self, folders: &[String], dry_run: bool) -> Result<WriteReport> {
         (**self).remove_flat_skill_copies(folders, dry_run)
     }
+    fn mirrored_skill_folders(&self, pending: &[PluginAsset]) -> std::collections::HashSet<String> {
+        (**self).mirrored_skill_folders(pending)
+    }
     fn remove_legacy_skill_folders(
         &self,
         skills: &[(String, String)],
@@ -341,6 +367,13 @@ impl AgentAdapter for Box<dyn AgentAdapter> {
     }
     fn preview_skills(&self, skills: &[Command]) -> Result<WriteReport> {
         (**self).preview_skills(skills)
+    }
+    fn preview_mcp_servers(
+        &self,
+        servers: &HashMap<String, McpServer>,
+        current: &HashMap<String, McpServer>,
+    ) -> Result<WriteReport> {
+        (**self).preview_mcp_servers(servers, current)
     }
     fn decision_scope(&self, kind: crate::decision::ItemKind) -> crate::decision::DecisionScope {
         (**self).decision_scope(kind)

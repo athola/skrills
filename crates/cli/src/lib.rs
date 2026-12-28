@@ -12,6 +12,7 @@ mod commands;
 pub mod config;
 pub mod dispatcher;
 pub mod doctor;
+mod shutdown_signal;
 pub mod tui;
 
 pub use dispatcher::run;

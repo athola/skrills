@@ -8,7 +8,7 @@ Never set `SIGCHLD` to `SIG_IGN` or use `SA_NOCLDWAIT`. The kernel then reaps ch
 
 ## Workflow Best Practices
 
-`crates/cli` owns the command-line surface (clap definitions, subcommand handlers, dispatcher, TUI, doctor), while `crates/server` owns the MCP server and the engine those handlers call. Code that both the MCP path and a subcommand need stays in `crates/server`, which is why `setup.rs` is there. Record user-visible changes such as new flags or output formats in `docs/CHANGELOG.md`. Always run `cargo fmt` and `cargo test` before publishing to maintain code quality.
+`crates/cli` owns the command-line surface (clap definitions, subcommand handlers, dispatcher, TUI, doctor), while `crates/server` owns the MCP server and the engine those handlers call. Code that both the MCP path and a subcommand need goes in the crate that owns its domain, as setup moved to `crates/setup`, and not in `crates/server`; see [ADR 0009](adr/0009-one-sync-engine-and-crate-boundaries.md). Record user-visible changes such as new flags or output formats in `docs/CHANGELOG.md`. Always run `cargo fmt` and `cargo test` before publishing to maintain code quality.
 
 ## MCP Dependency Strategy
 

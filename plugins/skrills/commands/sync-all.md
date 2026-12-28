@@ -12,13 +12,11 @@ Use the `mcp__plugin_skrills_skrills__sync-all` tool with these parameters:
 - `from`: Source agent (claude, codex, copilot, or cursor). Default: claude
 - `to`: Target agent. Default: codex (for claude source) or claude (for others)
 - `dry_run`: Set to true to preview changes without writing
-- `force`: Set to true to skip confirmation prompts
 
 Parse `$ARGUMENTS` for:
 - `--from <agent>` or `-f <agent>`: Source agent
 - `--to <agent>` or `-t <agent>`: Target agent
 - `--dry-run` or `-n`: Preview mode
-- `--force`: Skip confirmations
 
 If no arguments provided, sync from Claude to Codex with a preview first.
 

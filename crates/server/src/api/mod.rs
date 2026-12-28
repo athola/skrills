@@ -1,6 +1,8 @@
 //! REST API endpoints for the skrills visualization dashboard.
 
 #[cfg(feature = "http-transport")]
+pub mod cleanup;
+#[cfg(feature = "http-transport")]
 pub mod cold_window;
 #[cfg(feature = "http-transport")]
 pub mod mcp_servers;
@@ -12,6 +14,8 @@ pub mod rules;
 pub mod skills;
 
 #[cfg(feature = "http-transport")]
+pub use cleanup::cleanup_routes;
+#[cfg(feature = "http-transport")]
 pub use cold_window::{cold_window_routes, ColdWindowDashboardState};
 #[cfg(feature = "http-transport")]
 pub use mcp_servers::mcp_servers_routes;
@@ -21,6 +25,45 @@ pub use metrics::metrics_routes;
 pub use rules::rules_routes;
 #[cfg(feature = "http-transport")]
 pub use skills::skills_routes;
+
+/// How the import of skill loads is going.
+#[cfg(feature = "http-transport")]
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct ScanStatus {
+    /// Whether every transcript has been read once. Until then, a skill
+    /// without a load may only be waiting for its transcript.
+    pub complete: bool,
+    /// RFC 3339 time of the latest scan, or null before the first.
+    pub last_scan_at: Option<String>,
+    /// Why the latest scan failed, or null if it did not.
+    pub last_error: Option<String>,
+}
+
+#[cfg(feature = "http-transport")]
+impl From<skrills_metrics::LoadScanStatus> for ScanStatus {
+    fn from(status: skrills_metrics::LoadScanStatus) -> Self {
+        Self {
+            complete: status.first_completed_at.is_some(),
+            last_scan_at: status.last_scan_at.and_then(rfc3339),
+            last_error: status.last_error,
+        }
+    }
+}
+
+/// A Unix time as RFC 3339 in UTC, or `None` when it is out of range.
+#[cfg(feature = "http-transport")]
+pub(crate) fn rfc3339(secs: u64) -> Option<String> {
+    time::OffsetDateTime::from_unix_timestamp(i64::try_from(secs).ok()?)
+        .ok()?
+        .format(&time::format_description::well_known::Rfc3339)
+        .ok()
+}
+
+/// The CLI directories this process's environment selects.
+#[cfg(feature = "http-transport")]
+pub(crate) fn cli_dirs() -> skrills_intelligence::CliDirs {
+    skrills_intelligence::CliDirs::from_env(&dirs::home_dir().unwrap_or_default())
+}
 
 /// Replace the user's home directory prefix with `~` to avoid leaking absolute paths.
 #[cfg(feature = "http-transport")]
@@ -46,20 +89,6 @@ fn replace_home(path: &std::path::Path, home: &std::path::Path) -> String {
 mod tests {
     use super::replace_home;
     use std::path::Path;
-
-    /// The page said "Auto-refreshes every 30s" but only the count changed:
-    /// the refresh must reload the skill list it shows.
-    #[test]
-    fn dashboard_refresh_reloads_the_shown_skills() {
-        let script = crate::ui::DASHBOARD_JS;
-        let refresh = &script[script.find("async function refresh()").unwrap()..];
-        let refresh = &refresh[..refresh.find("async function loadMoreSkills").unwrap()];
-        assert!(
-            refresh.contains("Math.max(PAGE_SIZE, skills.length)"),
-            "{refresh}"
-        );
-        assert!(!refresh.contains("if (!initialized)"), "{refresh}");
-    }
 
     #[test]
     fn home_prefix_matches_whole_components() {

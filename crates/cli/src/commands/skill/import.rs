@@ -7,13 +7,16 @@ use super::ImportResult;
 
 /// The directory a CLI loads skills from, where an import lands.
 ///
-/// Claude and Codex use `~/.claude/skills` and `~/.codex/skills`. Copilot and
+/// Claude and Codex use `~/.claude/skills` and `~/.agents/skills`, where
+/// `create-skill` writes too. Copilot and
 /// Cursor resolve through their sync adapters, as `sync-status` does, so a
 /// Copilot import lands in the XDG directory when that is where Copilot
 /// lives rather than in a hard-coded `~/.copilot/skills`.
 fn import_target_dir(target: Platform, home: &Path) -> PathBuf {
     match target {
-        Platform::Claude => home.join(".claude/skills"),
+        Platform::Claude | Platform::Codex => {
+            crate::commands::skill_templates::default_target_dir(home, target)
+        }
         other => crate::commands::sync::source_skill_root(other, home),
     }
 }
@@ -42,13 +45,33 @@ fn resolve_source(source: &str) -> Result<(PathBuf, String)> {
         }
     }
     let name = if path.file_name().is_some_and(|f| f == "SKILL.md") {
-        path.parent().and_then(|p| p.file_name())
+        // `.` and `..` have no name of their own; the directory they are has.
+        match path.parent().and_then(|p| p.file_name()) {
+            Some(name) => Some(name.to_os_string()),
+            None => real_parent(&path).and_then(|p| p.file_name().map(Into::into)),
+        }
     } else {
-        path.file_stem()
+        path.file_stem().map(Into::into)
     }
     .map(|s| s.to_string_lossy().into_owned())
     .unwrap_or_else(|| "imported-skill".to_string());
     Ok((path, name))
+}
+
+/// The canonical directory that holds `file`.
+fn real_parent(file: &Path) -> Option<PathBuf> {
+    let parent = file.parent()?;
+    let parent = if parent.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        parent
+    };
+    parent.canonicalize().ok()
+}
+
+/// Whether both paths lead to one existing file or directory.
+fn is_same_path(a: &Path, b: &Path) -> bool {
+    matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
 }
 
 /// Copies every file under `source_dir` except `SKILL.md` (written
@@ -73,7 +96,12 @@ fn copy_skill_tree(source_dir: &Path, target_dir: &Path) -> Result<()> {
         if file_type.is_dir() {
             std::fs::create_dir_all(&dest)
                 .with_context(|| format!("Failed to create {}", dest.display()))?;
-        } else if file_type.is_file() && rel != Path::new("SKILL.md") {
+        // A linked subdirectory can make `dest` the source file itself, and
+        // copying a file onto itself empties it.
+        } else if file_type.is_file()
+            && rel != Path::new("SKILL.md")
+            && !is_same_path(entry.path(), &dest)
+        {
             std::fs::copy(entry.path(), &dest)
                 .with_context(|| format!("Failed to copy {}", entry.path().display()))?;
         }
@@ -137,6 +165,20 @@ pub(crate) fn handle_skill_import_command(
 
     let target_path = target_dir.join(&skill_name).join("SKILL.md");
 
+    // Refused before `--force` can apply: there is nothing to import, and the
+    // tree copy would empty every file it "copied" onto itself.
+    if source_path.file_name().is_some_and(|f| f == "SKILL.md")
+        && real_parent(&source_path)
+            .zip(real_parent(&target_path))
+            .is_some_and(|(from, to)| from == to)
+    {
+        bail!(
+            "'{}' is already installed at {}: the source and target are the same directory",
+            skill_name,
+            target_path.display()
+        );
+    }
+
     if target_path.exists() && !force {
         bail!(
             "Skill '{}' already exists at {}. Use --force to overwrite.",
@@ -178,7 +220,7 @@ pub(crate) fn handle_skill_import_command(
     if let Some(source_dir) = source_path.parent().filter(|_| Path::new(&source).is_dir()) {
         copy_skill_tree(source_dir, skill_dir)?;
     }
-    super::write_skill_file(&target_path, &skill_content)
+    skrills_validate::autofix::write_atomically(&target_path, &skill_content)
         .with_context(|| format!("Failed to write skill to {}", target_path.display()))?;
 
     let result = ImportResult {
@@ -483,5 +525,90 @@ mod tests {
             import_target_dir(Platform::Claude, home.path()),
             home.path().join(".claude/skills")
         );
+    }
+
+    /// A skill at `dir` with one script, and a helper to read the script back.
+    fn skill_with_script(dir: &Path) -> PathBuf {
+        std::fs::create_dir_all(dir.join("scripts")).unwrap();
+        std::fs::write(dir.join("SKILL.md"), "---\nname: foo\n---\nBody\n").unwrap();
+        let script = dir.join("scripts/run.sh");
+        std::fs::write(&script, "echo important\n").unwrap();
+        script
+    }
+
+    fn import(source: &Path, target: Platform, dry_run: bool) -> Result<()> {
+        handle_skill_import_command(
+            source.to_string_lossy().into_owned(),
+            target,
+            true,
+            dry_run,
+            OutputFormat::Json,
+        )
+    }
+
+    /// `fs::copy` onto the same file empties it.
+    #[test]
+    fn importing_a_skill_onto_itself_is_refused_and_keeps_its_files() {
+        let _g = env_guard();
+        let fixture = TestFixture::new().expect("fixture");
+        let _home = fixture.home_guard();
+        let skill = fixture.claude_skills.join("foo");
+        let script = skill_with_script(&skill);
+
+        for dry_run in [true, false] {
+            let err = import(&skill, Platform::Claude, dry_run).unwrap_err();
+            assert!(err.to_string().contains("same directory"), "{err}");
+        }
+        let err = import(&skill.join("SKILL.md"), Platform::Claude, false).unwrap_err();
+        assert!(err.to_string().contains("same directory"), "{err}");
+
+        assert_eq!(std::fs::read_to_string(script).unwrap(), "echo important\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn importing_onto_a_link_back_to_the_source_keeps_its_files() {
+        let _g = env_guard();
+        let fixture = TestFixture::new().expect("fixture");
+        let _home = fixture.home_guard();
+        let skill = fixture.claude_skills.join("foo");
+        let script = skill_with_script(&skill);
+        let shared = fixture.home_path().join(".agents/skills");
+        std::fs::create_dir_all(&shared).unwrap();
+        std::os::unix::fs::symlink(&skill, shared.join("foo")).unwrap();
+
+        let err = import(&skill, Platform::Codex, false).unwrap_err();
+        assert!(err.to_string().contains("same directory"), "{err}");
+
+        // A linked subdirectory shares files though the skill directories differ.
+        std::fs::remove_file(shared.join("foo")).unwrap();
+        std::fs::create_dir_all(shared.join("foo")).unwrap();
+        std::os::unix::fs::symlink(skill.join("scripts"), shared.join("foo/scripts")).unwrap();
+        import(&skill, Platform::Codex, false).expect("the other files import");
+
+        assert_eq!(std::fs::read_to_string(script).unwrap(), "echo important\n");
+    }
+
+    /// Codex loads user skills from `~/.agents/skills`, not `~/.codex/skills`.
+    #[test]
+    fn codex_imports_land_where_codex_loads_skills() {
+        let home = Path::new("/h");
+        assert_eq!(
+            import_target_dir(Platform::Codex, home),
+            home.join(".agents/skills")
+        );
+    }
+
+    /// `skill-import .` installed the skill as `imported-skill`.
+    #[test]
+    fn a_source_path_ending_in_dots_takes_the_real_directory_name() {
+        let dir = tempdir().unwrap();
+        let skill = dir.path().join("my-skill");
+        std::fs::create_dir_all(skill.join("sub")).unwrap();
+        std::fs::write(skill.join("SKILL.md"), "x").unwrap();
+
+        let (_, name) = resolve_source(skill.join("sub/..").to_str().unwrap()).unwrap();
+
+        assert_eq!(name, "my-skill");
     }
 }

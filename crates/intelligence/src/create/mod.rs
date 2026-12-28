@@ -1,16 +1,11 @@
 //! Skill creation via GitHub search or LLM generation.
 
 mod cli_detector;
-pub mod empirical;
 mod github_search;
 mod llm_generator;
 
 pub use cli_detector::{
     detect_cli_environment, get_available_cli, get_cli_binary, is_cli_available, CliEnvironment,
-};
-pub use empirical::{
-    cluster_sessions, format_as_skill_md, generate_skill_from_cluster, ClusteredBehavior,
-    ClusteringResult, EmpiricalSkillContent, FailurePattern, SuccessPattern,
 };
 pub use github_search::{
     fetch_skill_content, search_github_skills, search_skills_advanced, GitHubSkillResult,

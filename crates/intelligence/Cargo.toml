@@ -29,7 +29,7 @@ skrills-snapshot = { path = "../snapshot", version = "0.10.0" }
 skrills-subagents = { path = "../subagents", version = "0.10.0" }
 
 # Additional dependencies for intelligence features
-chrono = { version = "0.4", features = ["serde"] }
+time.workspace = true
 trigram = "0.4"
 
 [dev-dependencies]
@@ -39,10 +39,3 @@ wiremock = "0.6"
 serial_test = "4"
 proptest = "1.4"
 skrills-test-utils = { path = "../test-utils" }
-
-# The crate deprecates some of its own public items for downstream users
-# (IN-16); its own definitions, re-exports and tests still use them. Inline
-# per-site suppressions are blocked by the project's lint-suppression hook, so
-# the lint is turned off here. Downstream crates still see the deprecations.
-[lints.rust]
-deprecated = "allow"

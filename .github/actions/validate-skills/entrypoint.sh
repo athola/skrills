@@ -70,10 +70,11 @@ if ! command -v jq >/dev/null 2>&1; then
   exit 1
 fi
 
-# Defensive: if the stripped output still is not valid JSON, surface the
-# raw output so the failure is debuggable instead of a bare jq error.
-if ! jq empty "$json_out" >/dev/null 2>&1; then
-  echo "::error::skrills validate did not produce valid JSON after log stripping."
+# Defensive: if the stripped output is not the JSON array validate prints,
+# surface the raw output so the failure is debuggable instead of a bare jq
+# error. `jq empty` would accept an empty file and pass with nothing validated.
+if ! jq -e 'type == "array"' "$json_out" >/dev/null 2>&1; then
+  echo "::error::skrills validate did not produce a JSON array after log stripping."
   echo "----- raw validate output (first 20 lines) -----" >&2
   head -n 20 "$raw_out" >&2 || true
   exit 1
@@ -83,14 +84,15 @@ total=$(jq 'length' "$json_out")
 error_count=0
 warning_count=0
 
-# Iterate over each validation result.
-for idx in $(seq 0 $(( total - 1 ))); do
+# Iterate over each validation result. Not `seq`: `seq 0 -1` counts down on
+# macOS, so an empty list ran the loop twice.
+for (( idx = 0; idx < total; idx++ )); do
   result=$(jq ".[$idx]" "$json_out")
   file=$(echo "$result" | jq -r '.path')
   name=$(echo "$result" | jq -r '.name')
   num_issues=$(echo "$result" | jq '.issues | length')
 
-  for iidx in $(seq 0 $(( num_issues - 1 ))); do
+  for (( iidx = 0; iidx < num_issues; iidx++ )); do
     issue=$(echo "$result" | jq ".issues[$iidx]")
     severity=$(echo "$issue" | jq -r '.severity')
     message=$(echo "$issue" | jq -r '.message')

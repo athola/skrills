@@ -14,6 +14,8 @@ mod agents_doc;
 pub mod app;
 pub(crate) mod cache;
 mod handler;
+#[cfg(feature = "http-transport")]
+mod load_import;
 pub mod mcp_gateway;
 mod mcp_result;
 pub(crate) mod metrics_types;

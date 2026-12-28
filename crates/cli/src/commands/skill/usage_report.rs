@@ -1,15 +1,19 @@
 use anyhow::Result;
-use std::path::{Path, PathBuf};
+use skrills_discovery::discover_skills;
+use std::collections::HashSet;
+use std::path::PathBuf;
 
 use crate::cli::OutputFormat;
 
-use super::profiling::{load_usage_analytics, now_secs, period_label, rfc3339, usage_counts};
-use super::{UsageReportResult, UsageStats};
+use super::profiling::{
+    load_usage_analytics, now_secs, period_label, rfc3339, usage_counts, UNCOUNTED_NOTE,
+};
+use super::{skill_dir_name, UsageReportResult, UsageStats};
 
 /// Handle the skill-usage-report command.
 ///
-/// `--skill-dir` (and `SKRILLS_SKILL_DIR`) narrow the report to skills whose
-/// recorded path lies under one of those directories.
+/// `--skill-dir` (and `SKRILLS_SKILL_DIR`) narrow the report to the skills
+/// found under those directories.
 pub(crate) fn handle_skill_usage_report_command(
     period: u32,
     format: OutputFormat,
@@ -19,7 +23,7 @@ pub(crate) fn handle_skill_usage_report_command(
     // RFC 3339 rather than raw epoch seconds, which "Generated:" printed.
     let now = now_secs();
     let generated_at = rfc3339(now).unwrap_or_else(|| now.to_string());
-    let dirs = skrills_discovery::merge_extra_dirs(&skill_dirs);
+    let wanted = names_under(&skill_dirs)?;
 
     let report_text = match load_usage_analytics()? {
         None => {
@@ -48,7 +52,11 @@ pub(crate) fn handle_skill_usage_report_command(
         Some(analytics) => {
             let counts: Vec<(String, u64)> = usage_counts(&analytics, period, now_secs())
                 .into_iter()
-                .filter(|(key, _)| under_any(key, &dirs))
+                .filter(|(key, _)| {
+                    wanted
+                        .as_ref()
+                        .is_none_or(|names| names.contains(&key.to_ascii_lowercase()))
+                })
                 .collect();
             let result = usage_report(&counts, period, generated_at);
             if format.is_json() {
@@ -70,9 +78,25 @@ pub(crate) fn handle_skill_usage_report_command(
     Ok(())
 }
 
-/// Whether `key` is a path under one of `dirs`; true when `dirs` is empty.
-fn under_any(key: &str, dirs: &[PathBuf]) -> bool {
-    dirs.is_empty() || dirs.iter().any(|d| Path::new(key).starts_with(d))
+/// The lowercased names of the skills under `--skill-dir`, or `None` when no
+/// directory narrows the report. The analytics record skills by name, not by
+/// path.
+fn names_under(skill_dirs: &[PathBuf]) -> Result<Option<HashSet<String>>> {
+    if skrills_discovery::merge_extra_dirs(skill_dirs).is_empty() {
+        return Ok(None);
+    }
+    // A mistyped directory would otherwise report no use at all.
+    if let Some(missing) = skill_dirs.iter().find(|dir| !dir.is_dir()) {
+        anyhow::bail!("--skill-dir {} is not a directory", missing.display());
+    }
+    let roots = crate::commands::skill_roots_for(skill_dirs)?;
+    let names = discover_skills(&roots, None)?
+        .iter()
+        .flat_map(|skill| [Some(skill_dir_name(skill)), skill.frontmatter_name.clone()])
+        .flatten()
+        .map(|name| name.to_ascii_lowercase())
+        .collect();
+    Ok(Some(names))
 }
 
 fn usage_report(counts: &[(String, u64)], period: u32, generated_at: String) -> UsageReportResult {
@@ -117,6 +141,7 @@ fn render_text(result: &UsageReportResult) -> String {
             stats.skill_name, stats.invocations, stats.percentage
         ));
     }
+    text.push_str(&format!("\n{UNCOUNTED_NOTE}\n"));
     text
 }
 
@@ -162,12 +187,49 @@ mod tests {
         );
     }
 
-    /// SB-42: `--skill-dir` was accepted and ignored.
+    /// The analytics are keyed by skill name, so filtering them as paths
+    /// under `--skill-dir` emptied every report.
     #[test]
-    fn skill_dirs_narrow_the_report() {
-        let dirs = vec![PathBuf::from("/home/u/.claude/skills")];
-        assert!(under_any("/home/u/.claude/skills/review/SKILL.md", &dirs));
-        assert!(!under_any("/home/u/.codex/skills/review/SKILL.md", &dirs));
-        assert!(under_any("anything", &[]));
+    fn skill_dirs_narrow_the_report_to_the_skills_in_them() {
+        let _g = skrills_test_utils::env_guard();
+        let fixture = skrills_test_utils::TestFixture::new().expect("fixture");
+        let _home = fixture.home_guard();
+        let _dirs = skrills_test_utils::set_env_var("SKRILLS_SKILL_DIR", None);
+        fixture
+            .create_skill("Review", "# Review")
+            .expect("create skill");
+        let mut analytics = skrills_intelligence::UsageAnalytics::default();
+        for name in ["review", "elsewhere"] {
+            analytics.frequency.insert(name.to_string(), 1);
+        }
+        let cache = fixture.home_path().join(".skrills/analytics_cache.json");
+        skrills_intelligence::save_analytics(&analytics, &cache).expect("save");
+        let out = fixture.home_path().join("report.json");
+
+        handle_skill_usage_report_command(
+            0,
+            OutputFormat::Json,
+            Some(out.clone()),
+            vec![fixture.claude_skills.clone()],
+        )
+        .expect("report");
+
+        let report: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(out).unwrap()).unwrap();
+        assert_eq!(report["unique_skills"], 1, "{report}");
+        assert_eq!(report["skills"][0]["skill_name"], "review", "{report}");
+    }
+
+    #[test]
+    fn a_skill_dir_that_does_not_exist_is_refused() {
+        let temp = tempfile::tempdir().unwrap();
+        let missing = temp.path().join("skils");
+
+        let error = names_under(std::slice::from_ref(&missing)).unwrap_err();
+
+        assert!(
+            error.to_string().contains(missing.to_str().unwrap()),
+            "{error}"
+        );
     }
 }

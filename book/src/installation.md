@@ -14,6 +14,8 @@ curl -LsSf https://raw.githubusercontent.com/athola/skrills/HEAD/scripts/install
 powershell -ExecutionPolicy Bypass -NoLogo -NoProfile -Command "iwr https://raw.githubusercontent.com/athola/skrills/HEAD/scripts/install.ps1 -UseBasicParsing | iex"
 ```
 
+To upgrade, run the same command again. On Windows this works while skrills is running: the old `skrills.exe` is renamed aside, and running clients keep using it until they restart.
+
 The installer:
 1. Downloads the correct binary for your system
 2. Installs it to `~/.skrills/bin` (override with `SKRILLS_BIN_DIR`)
@@ -52,14 +54,14 @@ The installer accepts environment variables to customize behavior:
 | Variable | Purpose | Default |
 |----------|---------|---------|
 | `SKRILLS_CLIENT` | Client for `skrills setup`: `claude`, `codex`, `copilot`, `cursor`, `both` or `all` | Each client whose `~/.<client>` directory exists; `claude` if none does |
-| `SKRILLS_BIN_DIR` | Where to install the binary | `~/.skrills/bin` |
+| `SKRILLS_BIN_DIR` | Where to install the binary. A relative path starts at the current directory | `~/.skrills/bin` |
 | `SKRILLS_VERSION` | Install a specific version (tag without the leading `v`) | Latest |
 | `SKRILLS_NO_HOOK` | Set to `1` to skip `skrills setup` | Unset |
 | `SKRILLS_UNIVERSAL` | Set to `1` to also sync Claude skills into `~/.agents/skills` | Unset |
-| `SKRILLS_TARGET` | Target triple of the release asset | Detected from `uname` |
+| `SKRILLS_TARGET` | Target triple of the release asset | Detected from the host |
 | `SKRILLS_SKIP_CHECKSUM` | Set to `1` to install without verifying the release checksum | Unset |
 
-Set the variables on the `sh` side of the pipe; a variable placed before `curl` reaches only `curl`.
+Set the variables on the `sh` side of the pipe; a variable placed before `curl` reaches only `curl`. In PowerShell, set them first, for example `$env:SKRILLS_CLIENT = "claude"`, then run the install command.
 
 ### Examples
 
@@ -88,7 +90,7 @@ The installer runs `skrills setup`, which registers Skrills as an MCP server so 
 
 - **Codex**: a `[mcp_servers.skrills]` table in `~/.codex/config.toml`. Setup does not write `~/.codex/mcp_servers.json`; `skrills doctor` checks `config.toml` and inspects a legacy `mcp_servers.json` only if one exists.
 - **Claude Code**: `claude mcp add --scope user`, which records the server in `~/.claude.json`. If the `claude` command is missing or fails, setup writes `~/.claude/.mcp.json` instead.
-- **Copilot**: `mcp_servers.json` in `COPILOT_HOME` when set, else in an existing `$XDG_CONFIG_HOME/copilot` (or `~/.config/copilot` on Linux), else in `~/.copilot`.
+- **Copilot**: `mcp-config.json` in `COPILOT_HOME` when set, else in an existing `$XDG_CONFIG_HOME/copilot` (or `~/.config/copilot` on Linux), else in `~/.copilot`.
 - **Cursor**: `~/.cursor/mcp.json`.
 
 Set `SKRILLS_NO_HOOK=1` to skip this step.

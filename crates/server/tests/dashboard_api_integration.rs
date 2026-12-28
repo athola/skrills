@@ -96,8 +96,8 @@ async fn dashboard_returns_html() {
         "Should contain activity list element"
     );
     assert!(
-        body.contains("metrics-content"),
-        "Should contain metrics content element"
+        body.contains("loads-content"),
+        "Should contain skill loads element"
     );
 }
 
@@ -154,7 +154,7 @@ async fn dashboard_html_has_panel_structure() {
         body.contains("activity-panel"),
         "Should have activity panel"
     );
-    assert!(body.contains("metrics-panel"), "Should have metrics panel");
+    assert!(body.contains("loads-panel"), "Should have loads panel");
     assert!(body.contains("<header>"), "Should have header");
     assert!(body.contains("<footer>"), "Should have footer");
 }
@@ -410,6 +410,76 @@ async fn get_skill_stats_returns_json() {
     assert_eq!(json["failed_invocations"], 0);
 }
 
+/// The browser tests answer these requests with hand-written JSON, so only this
+/// one notices when the server's field names and `dashboard.js` part ways.
+#[tokio::test]
+async fn skill_loads_have_the_fields_the_dashboard_reads() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    create_test_skills(tmp.path());
+    let collector = Arc::new(skrills_metrics::MetricsCollector::new().unwrap());
+    let load = |event_key, harness, session_id, loaded_at| skrills_metrics::NewSkillLoad {
+        event_key,
+        harness,
+        session_id,
+        skill_name: "commit",
+        loaded_at,
+    };
+    collector
+        .record_skill_loads(&[
+            load("e1", "claude", "s1", Some(1_800_000_000)),
+            load("e2", "claude", "s1", Some(1_800_000_060)),
+            load("e3", "codex", "s2", None),
+        ])
+        .unwrap();
+    let get = |app: Router, uri: &'static str| async move {
+        let request = Request::builder().uri(uri).body(Body::empty()).unwrap();
+        let response = app.oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{uri}");
+        let body = body_string(response.into_body()).await;
+        serde_json::from_str::<serde_json::Value>(&body).unwrap()
+    };
+
+    let loads = get(
+        metrics_routes(Arc::new(MetricsState { collector })),
+        "/api/metrics/loads",
+    )
+    .await;
+    let count =
+        |loads: u64, sessions: u64| serde_json::json!({"loads": loads, "sessions": sessions});
+    assert_eq!(
+        (&loads["loads"], &loads["sessions"]),
+        (&3.into(), &2.into())
+    );
+    assert_eq!(loads["by_harness"]["claude"], count(2, 1));
+    let skill = &loads["skills"][0];
+    assert_eq!(
+        (&skill["loads"], &skill["sessions"]),
+        (&3.into(), &2.into())
+    );
+    assert_eq!(skill["by_harness"]["codex"], count(1, 1));
+    let recent = &loads["recent"][0];
+    assert_eq!(recent["skill_name"], "commit");
+    assert!(
+        recent["harness"].is_string() && recent["created_at"].is_string(),
+        "{recent}"
+    );
+    assert_eq!(loads["scan"]["complete"], false);
+    assert!(loads["scan"]["last_error"].is_null());
+
+    let skills = get(skills_app(vec![tmp.path().to_path_buf()]), "/api/skills").await;
+    let commit = skills["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["name"].as_str().unwrap().starts_with("commit"))
+        .unwrap();
+    let names = commit["usage_names"].as_array().unwrap();
+    assert!(names.contains(&skill["skill_name"]), "{names:?}");
+    for field in ["path", "source", "description"] {
+        assert!(commit[field].is_string(), "{field}: {commit}");
+    }
+}
+
 // ── Static File Serving Tests ──
 
 #[tokio::test]
@@ -441,10 +511,7 @@ async fn static_css_is_served() {
     assert_eq!(content_type, "text/css", "Content-Type should be text/css");
 
     let body = body_string(response.into_body()).await;
-    assert!(
-        body.contains("--bg-deep"),
-        "CSS should contain CSS variables"
-    );
+    assert!(body.contains("--ink"), "CSS should contain CSS variables");
     assert!(body.contains(".skill-item"), "CSS should style skill items");
     assert!(body.contains(".panel"), "CSS should style panels");
 }
@@ -1026,8 +1093,8 @@ async fn dashboard_html_includes_mcp_panel() {
         "Dashboard HTML should contain MCP servers list element"
     );
     assert!(
-        body.contains("MCP Servers"),
-        "Dashboard HTML should contain MCP Servers heading"
+        body.contains("MCP servers"),
+        "Dashboard HTML should contain MCP servers heading"
     );
     assert!(
         body.contains("mcp-count"),

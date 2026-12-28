@@ -427,3 +427,33 @@ fn test_skill_loading_status_tool_handles_missing_home() {
         }
     }
 }
+
+/// Trace edits replace the skill file instead of truncating and rewriting it,
+/// so a second name for the old file keeps the old content.
+#[test]
+fn trace_edits_replace_skill_files_atomically() {
+    use crate::skill_trace::{disable_trace, enable_trace, ClientTarget, TraceInstallOptions};
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join(".claude/skills/mine");
+    std::fs::create_dir_all(&dir).unwrap();
+    let skill = dir.join("SKILL.md");
+    std::fs::write(&skill, "body\n").unwrap();
+
+    let before = temp.path().join("before");
+    std::fs::hard_link(&skill, &before).unwrap();
+    enable_trace(
+        temp.path(),
+        ClientTarget::Claude,
+        TraceInstallOptions::default(),
+    )
+    .unwrap();
+    let marked = std::fs::read_to_string(&skill).unwrap();
+    assert_ne!(marked, "body\n");
+    assert_eq!(std::fs::read_to_string(&before).unwrap(), "body\n");
+
+    let held = temp.path().join("marked");
+    std::fs::hard_link(&skill, &held).unwrap();
+    disable_trace(temp.path(), ClientTarget::Claude, false).unwrap();
+    assert_eq!(std::fs::read_to_string(&skill).unwrap(), "body\n");
+    assert_eq!(std::fs::read_to_string(&held).unwrap(), marked);
+}

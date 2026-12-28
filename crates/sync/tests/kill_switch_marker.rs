@@ -129,3 +129,17 @@ fn engaging_writes_the_pid_and_releasing_removes_the_marker() {
     drop(held);
     assert!(!marker.exists());
 }
+
+/// Two cold-window processes share one marker path. The one that releases
+/// first must not remove a marker the other has written since.
+#[test]
+fn releasing_leaves_a_marker_another_process_wrote() {
+    let tmp = TempDir::new().unwrap();
+    let marker = tmp.path().join("kill-switch.pid");
+    let held = EngagedMarker::create(&marker).unwrap();
+    fs::write(&marker, "4242").unwrap();
+
+    drop(held);
+
+    assert_eq!(fs::read_to_string(&marker).unwrap(), "4242");
+}

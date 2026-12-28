@@ -494,24 +494,15 @@ pub fn write_skills(root: &Path, skills: &[Command]) -> Result<WriteReport> {
                 ensure_cursor_plugin_manifest(root, origin, &skill.source_path);
             }
             debug!(name = %name, plugin = %safe_plugin, "Writing Cursor plugin skill");
-            plugin_writer.write(
-                &skill.name,
+            plugin_writer.write_skill(
+                skill,
                 &format!("{safe_plugin}/skills/{name}"),
-                "SKILL.md",
                 body.as_bytes(),
-                &skill.modules,
                 &mut report,
             )?;
         } else {
             debug!(name = %name, "Writing Cursor skill");
-            flat_writer.write(
-                &skill.name,
-                &name,
-                "SKILL.md",
-                body.as_bytes(),
-                &skill.modules,
-                &mut report,
-            )?;
+            flat_writer.write_skill(skill, &name, body.as_bytes(), &mut report)?;
         }
     }
 

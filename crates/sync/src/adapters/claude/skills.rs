@@ -129,10 +129,9 @@ pub(super) fn read_skills_impl(adapter: &ClaudeAdapter) -> Result<Vec<Command>> 
                 let name = path
                     .parent()
                     .and_then(|p| p.strip_prefix(&skills_dir).ok())
-                    .and_then(|p| p.to_str())
+                    .map(skrills_discovery::slash_name)
                     .filter(|s| !s.is_empty())
-                    .unwrap_or("unknown")
-                    .to_string();
+                    .unwrap_or_else(|| "unknown".to_string());
                 // Collect companion files from the skill directory
                 let skill_dir = path.parent().unwrap_or(path);
                 let modules = collect_module_files(skill_dir);
@@ -270,14 +269,7 @@ pub(super) fn write_skills_impl(
     for skill in skills {
         // Claude is permissive, but writing Codex-style SKILL.md keeps skills portable.
         let safe_rel_dir = crate::adapters::utils::skill_folder_name(skill);
-        writer.write(
-            &skill.name,
-            &safe_rel_dir,
-            "SKILL.md",
-            &skill.content,
-            &skill.modules,
-            &mut report,
-        )?;
+        writer.write_skill(skill, &safe_rel_dir, &skill.content, &mut report)?;
     }
 
     Ok(report)

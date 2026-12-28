@@ -242,3 +242,52 @@ class TestSkillsAndAgents:
         auditor.audit_plugin("skrills")
         missing = auditor.discrepancies["skrills"]["missing"].get("agents", [])
         assert "./agents/helper.md" in missing
+
+
+class TestUnauditablePlugin:
+    """
+    Feature: a plugin the audit could not read is an issue, not a clean plugin
+
+    As a maintainer
+    I want a broken manifest or a misspelled name to fail the audit
+    So that "all plugins consistent" means every plugin was checked.
+    """
+
+    @staticmethod
+    def _run(plugins_root: Path, monkeypatch: pytest.MonkeyPatch, *args: str) -> int:
+        monkeypatch.setattr(
+            "sys.argv", ["upr", "--plugins-root", str(plugins_root), *args]
+        )
+        with pytest.raises(SystemExit) as exit_info:
+            upr.main()
+        return exit_info.value.code  # type: ignore[return-value]
+
+    @pytest.mark.unit
+    @pytest.mark.parametrize("mode", ["--dry-run", "--fix"])
+    def test_corrupt_manifest_fails(
+        self, plugins_root: Path, monkeypatch, capsys, mode: str
+    ):
+        """
+        Scenario: plugin.json is not JSON
+        Given a plugin whose manifest does not parse
+        When I run the audit
+        Then it exits 1, counts no plugin clean, and leaves the file alone
+        """
+        manifest = _make_plugin(plugins_root, "broken", manifest={}) / ".claude-plugin/plugin.json"
+        manifest.write_text("{bad")
+        assert self._run(plugins_root, monkeypatch, mode) == 1
+        out = capsys.readouterr().out
+        assert "Plugins with registration issues: 1" in out
+        assert "Plugins clean: 0" in out
+        assert manifest.read_text() == "{bad"
+
+    @pytest.mark.unit
+    def test_unknown_plugin_name_fails(self, plugins_root: Path, monkeypatch):
+        """
+        Scenario: the named plugin does not exist
+        Given a healthy plugins root
+        When I audit a misspelled name
+        Then it exits 1
+        """
+        _make_plugin(plugins_root, "skrills", manifest={"name": "skrills"})
+        assert self._run(plugins_root, monkeypatch, "skrils") == 1

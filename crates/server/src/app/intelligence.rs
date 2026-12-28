@@ -4,8 +4,8 @@
 //! per ADR-0001. These methods provide smart recommendations, project context analysis,
 //! skill gap detection, and skill creation capabilities.
 
-use crate::handler::{invalid_params, run_blocking};
-use crate::mcp_result::{tool_err, tool_ok};
+use crate::handler::{bool_arg, invalid_params, run_blocking};
+use crate::mcp_result::{tool_err, tool_ok, tool_result};
 use anyhow::{anyhow, Result};
 use rmcp::model::{CallToolResult, ContentBlock};
 use serde_json::{json, Map as JsonMap, Value};
@@ -527,10 +527,7 @@ impl SkillService {
             .and_then(|v| v.as_str())
             .unwrap_or("both");
         let target_dir = args.get("target_dir").and_then(|v| v.as_str());
-        let dry_run = args
-            .get("dry_run")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
+        let dry_run = bool_arg(Some(&args), "dry_run")?;
         // Path resolution, the project walk and session parsing below are
         // blocking file I/O; only the GitHub and LLM calls are awaited.
         let project_dir = match args.get("project_dir").and_then(|v| v.as_str()) {
@@ -640,9 +637,8 @@ impl SkillService {
             if claude_projects.exists() {
                 match run_blocking(|| parse_claude_sessions(&claude_projects)) {
                     Ok(events) if events.len() >= 10 => {
-                        // Empirical generation requires BehavioralEvent data with tool
-                        // sequences and file accesses. Currently we only have basic
-                        // SkillUsageEvent data. This feature is in preview.
+                        // Empirical generation needs tool sequences and file
+                        // accesses; the session parsers only yield skill uses.
                         // Nothing is generated on this path, so report it as
                         // not done rather than as a success.
                         let preview_msg = format!(
@@ -750,11 +746,7 @@ impl SkillService {
             "written_path": written_path,
             "errors": errors,
         }));
-        Ok(if success {
-            tool_ok(content, structured)
-        } else {
-            tool_err(content, structured)
-        })
+        Ok(tool_result(success, content, structured))
     }
 
     /// Search GitHub for existing SKILL.md files.
@@ -1054,9 +1046,10 @@ fn load_usage_events(home: &Path) -> Vec<skrills_intelligence::usage::SkillUsage
     use skrills_intelligence::usage::{
         parse_claude_sessions, parse_codex_sessions, parse_codex_skills_history,
     };
+    let dirs = skrills_intelligence::CliDirs::from_env(home);
     let mut events = Vec::new();
     let mut load_errors: Vec<String> = Vec::new();
-    let claude_projects = home.join(".claude/projects");
+    let claude_projects = dirs.claude_transcripts();
     if claude_projects.exists() {
         match parse_claude_sessions(&claude_projects) {
             Ok(claude_events) => events.extend(claude_events),
@@ -1071,7 +1064,7 @@ fn load_usage_events(home: &Path) -> Vec<skrills_intelligence::usage::SkillUsage
         }
     }
 
-    let codex_skills_history = home.join(".codex/skills-history.json");
+    let codex_skills_history = dirs.codex.join("skills-history.json");
     let mut codex_events = Vec::new();
 
     match parse_codex_skills_history(&codex_skills_history) {
@@ -1086,7 +1079,7 @@ fn load_usage_events(home: &Path) -> Vec<skrills_intelligence::usage::SkillUsage
     }
 
     if codex_events.is_empty() {
-        let codex_sessions = home.join(".codex/sessions");
+        let codex_sessions = dirs.codex_transcripts();
         match parse_codex_sessions(&codex_sessions) {
             Ok(session_events) => codex_events = session_events,
             Err(e) => {
@@ -1237,28 +1230,37 @@ pub(crate) fn write_generated_skill(target: &Path, name: &str, content: &str) ->
     fs::create_dir_all(&skill_dir)
         .with_context(|| format!("Failed to create directory {}", skill_dir.display()))?;
     let skill_path = skill_dir.join("SKILL.md");
-    let mut file = match fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&skill_path)
-    {
-        Ok(file) => file,
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            return Err(anyhow!(
-                "{} already exists; remove it first to regenerate the skill",
-                skill_path.display()
-            ));
-        }
-        Err(e) => {
-            return Err(anyhow::Error::new(e).context(format!(
-                "Failed to write skill file {}",
-                skill_path.display()
-            )));
-        }
-    };
-    file.write_all(content.as_bytes())
-        .with_context(|| format!("Failed to write skill file {}", skill_path.display()))?;
-    Ok(skill_path)
+    match write_new_file(&skill_path, |file| file.write_all(content.as_bytes())) {
+        Ok(()) => Ok(skill_path),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(anyhow!(
+            "{} already exists; remove it first to regenerate the skill",
+            skill_path.display()
+        )),
+        Err(e) => Err(anyhow::Error::new(e).context(format!(
+            "Failed to write skill file {}",
+            skill_path.display()
+        ))),
+    }
+}
+
+/// Creates `path` with what `write` puts in it, never replacing a file. The
+/// content is staged in a sibling and linked into place, so a failed write
+/// leaves no truncated file that every retry would refuse.
+pub(crate) fn write_new_file(
+    path: &Path,
+    write: impl FnOnce(&mut fs::File) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let dir = path.parent().unwrap_or_else(|| Path::new("."));
+    let mut staged = tempfile::Builder::new();
+    staged.prefix(".SKILL.md.").suffix(".tmp");
+    // The mode an ordinary new file gets (subject to the umask), not the
+    // 0600 of a temporary one.
+    #[cfg(unix)]
+    staged.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666));
+    let mut staged = staged.tempfile_in(dir)?;
+    write(staged.as_file_mut())?;
+    staged.persist_noclobber(path).map_err(|e| e.error)?;
+    Ok(())
 }
 
 pub(crate) fn select_default_skill_root(

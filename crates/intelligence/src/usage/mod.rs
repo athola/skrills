@@ -1,25 +1,34 @@
 //! Usage analytics from Claude Code and Codex CLI session data.
 
 mod analytics;
-pub mod behavioral;
 mod claude_parser;
+mod cli_dirs;
 mod codex_parser;
+mod loads;
+mod shell_reads;
 
 pub use analytics::{build_analytics, get_cooccurring_skills, recency_score};
 pub(crate) use analytics::{recency_decay, skill_key};
-pub use behavioral::{
-    build_behavioral_patterns, detect_session_outcome, extract_common_ngrams,
-    extract_file_accesses, extract_tool_calls, BehavioralEvent, BehavioralPatterns, FileAccess,
-    FileOperation, OutcomeStatus, SessionOutcome, SkillUsageEventData, ToolCall, ToolStatus,
-};
 pub use claude_parser::{parse_claude_command_history, parse_claude_sessions};
+pub use cli_dirs::CliDirs;
 pub use codex_parser::{
     parse_codex_command_history, parse_codex_sessions, parse_codex_skills_history,
+};
+pub use loads::{
+    installed_skill_identity, skill_identity, skill_load_names, Harness, LoadScanner, SkillLoad,
 };
 
 use crate::types::Confidence;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use time::{format_description::well_known::Rfc3339, OffsetDateTime};
+
+/// Seconds since 1970 for an RFC 3339 time. A pre-1970 time would wrap to
+/// near `u64::MAX` ("used just now", forever), so it reads as unknown.
+fn rfc3339_to_unix(text: &str) -> Option<u64> {
+    let at = OffsetDateTime::parse(text, &Rfc3339).ok()?;
+    u64::try_from(at.unix_timestamp()).ok()
+}
 
 /// Aggregated skill usage statistics from session history.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -204,16 +213,16 @@ pub fn load_analytics(path: &std::path::Path) -> anyhow::Result<Option<UsageAnal
 
 /// Claude and Codex command history; a file that cannot be read is logged
 /// and contributes nothing.
-fn load_command_history(home: &std::path::Path) -> Vec<CommandEntry> {
+fn load_command_history(dirs: &CliDirs) -> Vec<CommandEntry> {
     let mut history = Vec::new();
-    let claude = home.join(".claude").join("history.jsonl");
+    let claude = dirs.claude.join("history.jsonl");
     match parse_claude_command_history(&claude) {
         Ok(entries) => history.extend(entries),
         Err(e) => {
             tracing::warn!(path = %claude.display(), error = %e, "Could not read command history")
         }
     }
-    let codex = home.join(".codex").join("history.jsonl");
+    let codex = dirs.codex.join("history.jsonl");
     match parse_codex_command_history(&codex) {
         Ok(entries) => history.extend(entries),
         Err(e) => {
@@ -237,8 +246,10 @@ pub fn load_or_build_analytics(
     let cache_path = default_analytics_cache_path();
     let home = dirs::home_dir().ok_or(crate::IntelligenceError::HomeDirectoryNotFound)?;
 
-    let claude_projects = home.join(".claude").join("projects");
-    let codex_sessions = home.join(".codex").join("sessions");
+    let dirs = CliDirs::from_env(&home);
+
+    let claude_projects = dirs.claude_transcripts();
+    let codex_sessions = dirs.codex_transcripts();
 
     // Reuse the cache (unless force_rebuild) only while it is fresh: younger
     // than the TTL and newer than every session file it was built from.
@@ -266,7 +277,7 @@ pub fn load_or_build_analytics(
     all_events.extend(codex_events);
 
     let mut analytics = build_analytics(all_events);
-    analytics.command_history = load_command_history(&home);
+    analytics.command_history = load_command_history(&dirs);
 
     // Auto-save if requested
     if auto_save {
@@ -284,6 +295,22 @@ pub fn load_or_build_analytics(
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn rfc3339_to_unix_reads_the_forms_transcripts_use() {
+        for (text, expected) in [
+            ("2024-01-15T10:30:00Z", Some(1_705_314_600)),
+            ("2024-01-15T10:30:00.123Z", Some(1_705_314_600)),
+            ("2024-01-15T10:30:00.123456789Z", Some(1_705_314_600)),
+            ("2024-01-15T15:30:00+05:00", Some(1_705_314_600)),
+            ("2024-01-15T05:00:00-05:30", Some(1_705_314_600)),
+            ("1960-01-01T00:00:00Z", None),
+            ("2024-01-15", None),
+            ("", None),
+        ] {
+            assert_eq!(rfc3339_to_unix(text), expected, "{text}");
+        }
+    }
 
     #[test]
     fn test_save_and_load_analytics_roundtrip() {
@@ -394,6 +421,8 @@ mod tests {
         let _g = crate::test_support::env_guard();
         let home = tempdir().unwrap();
         let _home = crate::test_support::set_env_var("HOME", home.path().to_str());
+        let _claude = crate::test_support::set_env_var("CLAUDE_CONFIG_DIR", None);
+        let _codex = crate::test_support::set_env_var("CODEX_HOME", None);
 
         let stale = UsageAnalytics {
             sessions_analyzed: 999,
@@ -514,6 +543,8 @@ mod tests {
         let _g = crate::test_support::env_guard();
         let home = tempdir().unwrap();
         let _home = crate::test_support::set_env_var("HOME", home.path().to_str());
+        let _claude = crate::test_support::set_env_var("CLAUDE_CONFIG_DIR", None);
+        let _codex = crate::test_support::set_env_var("CODEX_HOME", None);
         let claude = home.path().join(".claude");
         std::fs::create_dir_all(&claude).unwrap();
         std::fs::write(
@@ -530,5 +561,31 @@ mod tests {
             "{:?}",
             analytics.command_history
         );
+    }
+
+    #[test]
+    fn analytics_read_the_directories_the_environment_selects() {
+        let _g = crate::test_support::env_guard();
+        let home = tempdir().unwrap();
+        let claude = home.path().join("claude-cfg");
+        let codex = home.path().join("codex-cfg");
+        let _home = crate::test_support::set_env_var("HOME", home.path().to_str());
+        let _claude = crate::test_support::set_env_var("CLAUDE_CONFIG_DIR", claude.to_str());
+        let _codex = crate::test_support::set_env_var("CODEX_HOME", codex.to_str());
+        std::fs::create_dir_all(claude.join("projects/p")).unwrap();
+        std::fs::create_dir_all(&codex).unwrap();
+        std::fs::write(
+            claude.join("projects/p/s.jsonl"),
+            r#"{"timestamp":"2024-01-01T12:00:00Z","message":{"role":"assistant","content":[{"type":"tool_use","name":"Skill","input":{"skill":"fresh"}}]}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            codex.join("history.jsonl"),
+            r#"{"session_id":"s","ts":1700000000,"text":"fix the build"}"#,
+        )
+        .unwrap();
+        let analytics = load_or_build_analytics(true, false).unwrap();
+        assert!(analytics.frequency.contains_key("fresh"));
+        assert_eq!(analytics.command_history.len(), 1);
     }
 }

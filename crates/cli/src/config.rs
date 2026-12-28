@@ -195,42 +195,15 @@ pub fn load_config() -> Result<Option<Config>> {
 /// the file exists but cannot be read or parsed.
 ///
 /// Only sets environment variables that are not already set, preserving
-/// the precedence: CLI > ENV > config file. Callers that start a server
-/// should use this rather than [`apply_config_to_env`]: a typo in the file
-/// would otherwise drop a configured `auth_token` and start unauthenticated.
+/// the precedence: CLI > ENV > config file. `auth_token` is not among them.
+/// `serve` reads it from the same file, so it must not start when this fails:
+/// a typo could hide a configured token and leave the server open.
 pub fn try_apply_config_to_env() -> Result<()> {
     if let Some(config) = load_config()? {
         warn_unknown_keys(&config);
         apply_serve_config_to_env(&config.serve);
     }
     Ok(())
-}
-
-/// Applies configuration file settings to environment variables.
-///
-/// Only sets environment variables that are not already set, preserving
-/// the precedence: CLI > ENV > config file.
-///
-/// This should be called early in the application startup, before
-/// parsing CLI arguments.
-///
-/// # Warnings
-/// Logs a warning if the config file exists but fails to parse. That is a
-/// security concern for `serve`, where users may expect `auth_token` to be
-/// set from config; use [`try_apply_config_to_env`] there.
-pub fn apply_config_to_env() {
-    if let Err(e) = try_apply_config_to_env() {
-        tracing::warn!(
-            target: "skrills::config",
-            error = %format!("{e:#}"),
-            "Failed to parse config file (~/.skrills/config.toml). \
-             Server may start without expected settings (e.g., auth_token). \
-             Fix the config file syntax or remove it."
-        );
-        eprintln!(
-            "WARNING: Config file parse error: {e:#}. Server starting without config settings."
-        );
-    }
 }
 
 fn warn_unknown_keys(config: &Config) {

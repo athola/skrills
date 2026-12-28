@@ -8,9 +8,10 @@ Validate skills for cross-CLI compatibility:
 
 ```bash
 # 1. Install skrills
-./scripts/install.sh --client both
+SKRILLS_CLIENT=both ./scripts/install.sh
 
-# 2. Validate all skills
+# 2. Validate all skills, including those under ~/.claude
+export SKRILLS_INCLUDE_CLAUDE=1
 skrills validate --target both
 
 # 3. Fix Codex compatibility issues
@@ -53,8 +54,8 @@ skrills analyze --format json > skills-analysis.json
 ## Claude Code Integration
 
 ```bash
-# Install with Claude hook support
-./scripts/install.sh --client claude
+# Install and register the MCP server with Claude Code
+SKRILLS_CLIENT=claude ./scripts/install.sh
 
 # Verify installation
 skrills doctor
@@ -67,7 +68,7 @@ skrills sync-all --from claude
 
 ```bash
 # Install with Codex MCP support
-./scripts/install.sh --client codex
+SKRILLS_CLIENT=codex ./scripts/install.sh
 
 # Verify MCP configuration
 skrills doctor
@@ -78,15 +79,13 @@ skrills validate --target codex
 
 ## TUI Workflow
 
-Interactive sync and management:
+Interactive Claude to Codex sync:
 
 ```bash
 # Launch TUI
 skrills tui
 
-# Navigate with arrow keys
-# Select items with Space
-# Confirm with Enter
+# Answer yes or no to each question, then press Enter
 ```
 
 ## CI/CD Integration

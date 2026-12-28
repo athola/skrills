@@ -280,8 +280,15 @@ fn write_with_optional_backup(
         fs::create_dir_all(parent)
             .with_context(|| format!("failed to create dir {}", parent.display()))?;
     }
-    fs::write(path, content).with_context(|| format!("failed to write {}", path.display()))?;
-    Ok(())
+    replace_file(path, content)
+}
+
+/// Writes `content` so an interrupted run never leaves a truncated skill. A
+/// symlinked file is written through, not replaced.
+fn replace_file(path: &Path, content: &str) -> Result<()> {
+    let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    skrills_validate::autofix::write_atomically(&target, content)
+        .with_context(|| format!("failed to write {}", path.display()))
 }
 
 fn instrument_root(
@@ -333,9 +340,9 @@ fn instrument_root(
             continue;
         }
 
-        let rel = diff_paths(path, root)
-            .and_then(|p| p.to_str().map(|s| s.to_owned()))
-            .unwrap_or_else(|| path.to_string_lossy().into_owned());
+        let rel = skrills_discovery::slash_name(
+            &diff_paths(path, root).unwrap_or_else(|| path.to_path_buf()),
+        );
         let marker_line = format!("<!-- skrills-skill-id: {}:{} -->", root_label, rel);
 
         let original = match fs::read_to_string(path) {
@@ -628,8 +635,7 @@ fn strip_markers_in_root(root: &Path, dry_run: bool, report: &mut Vec<String>) -
             }
             continue;
         }
-        fs::write(path, &restored)
-            .with_context(|| format!("failed to write {}", path.display()))?;
+        replace_file(path, &restored)?;
         report.push(format!("unmarked {}", path.display()));
         if backup_redundant {
             fs::remove_file(&backup)

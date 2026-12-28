@@ -216,6 +216,37 @@ impl AgentAdapter for CursorAdapter {
         Ok(skills::remove_flat_copies(&self.root, folders, dry_run))
     }
 
+    fn mirrored_skill_folders(&self, pending: &[PluginAsset]) -> std::collections::HashSet<String> {
+        use crate::adapters::utils::{sanitize_name_kebab, SYNCED_MARKER};
+
+        let imported = self
+            .claude_dir
+            .as_deref()
+            .map(native_import::imported_skill_dirs)
+            .unwrap_or_default();
+        // The marker tells a skill the mirror wrote from the user's own.
+        let local_dir = self.root.join("plugins/local");
+        let mirrored = walkdir::WalkDir::new(&local_dir)
+            .into_iter()
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| entry.file_name() == SYNCED_MARKER)
+            .filter_map(|entry| entry.path().parent().map(PathBuf::from))
+            .filter(|dir| dir.join("SKILL.md").is_file());
+        let plan = plan_mirror(&local_dir, pending, &self.imported_plugin_ids());
+        let to_mirror = plan
+            .accepted
+            .iter()
+            .flat_map(|(dir_name, batch)| batch.iter().map(move |asset| (dir_name, asset)))
+            .map(|(dir_name, asset)| local_dir.join(dir_name).join(&asset.relative_path))
+            .filter(|path| path.file_name().is_some_and(|name| name == "SKILL.md"))
+            .filter_map(|path| path.parent().map(PathBuf::from));
+        mirrored
+            .chain(imported)
+            .chain(to_mirror)
+            .filter_map(|dir| Some(sanitize_name_kebab(dir.file_name()?.to_str()?)))
+            .collect()
+    }
+
     /// The default byte compare, plus the skills Cursor will not load, so a
     /// dry run names them before anything is written.
     fn preview_skills(&self, skills: &[Command]) -> Result<WriteReport> {
@@ -323,6 +354,9 @@ impl AgentAdapter for CursorAdapter {
         crate::adapters::utils::create_dir_all(&local_dir)?;
 
         let plan = plan_mirror(&local_dir, assets, &self.imported_plugin_ids());
+        for reason in &plan.refusals {
+            tracing::warn!(%reason, "Refusing plugin mirror");
+        }
         report.warnings.extend(plan.refusals);
         report
             .action_needed
@@ -331,9 +365,12 @@ impl AgentAdapter for CursorAdapter {
 
         for (dir_name, batch) in &plan.accepted {
             let plugin_dir = local_dir.join(dir_name);
-            if let Err(msg) = prepare_plugin_dir(&plugin_dir) {
-                tracing::warn!(plugin = %dir_name, reason = %msg, "Refusing plugin mirror");
-                report.warnings.push(msg);
+            if let Err(e) = crate::adapters::utils::create_dir_all(&plugin_dir) {
+                tracing::warn!(plugin = %dir_name, error = %e, "Could not create plugin mirror");
+                report.warnings.push(format!(
+                    "Could not create plugin mirror {}: {e}",
+                    plugin_dir.display()
+                ));
                 continue;
             }
             // Read before this run writes anything: only a directory skrills
@@ -344,24 +381,6 @@ impl AgentAdapter for CursorAdapter {
                 Some(read) => read,
             };
 
-            // Ownership is settled before the first write. An unmarked
-            // directory that holds files this plugin does not ship belongs to
-            // the user, and a complete plugin is not written into it, unless
-            // its manifest names this plugin: that is a mirror from a build
-            // that predates the marker, holding an older version's files.
-            if !already_marked
-                && plan.authoritative.contains(dir_name)
-                && !manifest_names_plugin(&plugin_dir, batch)
-            {
-                let planned: HashSet<PathBuf> = batch
-                    .iter()
-                    .map(|asset| plugin_dir.join(mirror_relative_path(asset)))
-                    .collect();
-                if !adoptable(&plugin_dir, dir_name, &planned, &mut report) {
-                    continue;
-                }
-            }
-
             let mut kept: HashSet<PathBuf> = HashSet::new();
             for asset in batch {
                 if let Some(dest) =
@@ -370,7 +389,8 @@ impl AgentAdapter for CursorAdapter {
                     kept.insert(dest);
                 }
             }
-            mark_skill_dirs(&plugin_dir, dir_name, &mut kept, &mut report);
+            let plugin = batch.first().map(|asset| asset.plugin_name.as_str());
+            mark_skill_dirs(&plugin_dir, dir_name, plugin, &mut kept, &mut report);
 
             // Only a batch carrying the plugin's own manifest describes the whole
             // plugin, so only then can an absent file be read as "upstream
@@ -829,6 +849,24 @@ fn plan_mirror<'a>(
     }
     // Another plugin mirrored into the same directory owns it now.
     imported.retain(|dir_name| !accepted.contains_key(dir_name));
+    accepted.retain(|dir_name, batch| {
+        let plugin_dir = local_dir.join(dir_name);
+        let refusal = blocked_by(&plugin_dir).or_else(|| {
+            // A complete plugin is written into an unmarked directory only
+            // when the directory is not the user's. One whose manifest names
+            // this plugin is a mirror from a build that predates the marker,
+            // holding an older version's files.
+            let unproven = authoritative.contains(dir_name)
+                && !has_mirror_marker(&plugin_dir)
+                && !manifest_names_plugin(&plugin_dir, batch);
+            unproven
+                .then(|| foreign_files(&plugin_dir, dir_name, batch))
+                .flatten()
+        });
+        let accepted = refusal.is_none();
+        refusals.extend(refusal);
+        accepted
+    });
 
     MirrorPlan {
         accepted,
@@ -839,35 +877,26 @@ fn plan_mirror<'a>(
     }
 }
 
-/// Creates a plugin's mirror directory, refusing a symlink or a plain file in
-/// its place.
-///
-/// Called only once the batch is accepted, so a fully refused batch leaves no
-/// empty directory behind for the prune loop to protect. A symlink is refused
-/// rather than followed: containment is checked against the canonicalized
-/// directory, so a pre-planted link would redirect the mirror outside
-/// `~/.cursor`.
-fn prepare_plugin_dir(plugin_dir: &std::path::Path) -> std::result::Result<(), String> {
-    use std::fs;
-
-    match fs::symlink_metadata(plugin_dir) {
-        Ok(meta) if meta.file_type().is_symlink() => Err(format!(
+/// Why `plugin_dir` cannot become a mirror: a symlink or a plain file is in
+/// its place. A symlink is refused rather than followed: containment is
+/// checked against the canonicalized directory, so a pre-planted link would
+/// redirect the mirror outside `~/.cursor`.
+fn blocked_by(plugin_dir: &std::path::Path) -> Option<String> {
+    let meta = std::fs::symlink_metadata(plugin_dir).ok()?;
+    if meta.file_type().is_symlink() {
+        Some(format!(
             "Skipped plugin mirror {}: the path is a symlink, which would redirect the write \
              outside ~/.cursor",
             plugin_dir.display()
-        )),
-        Ok(meta) if !meta.is_dir() => Err(format!(
+        ))
+    } else if !meta.is_dir() {
+        Some(format!(
             "Skipped plugin mirror {}: a file occupies the directory name; remove it to let sync \
              mirror this plugin",
             plugin_dir.display()
-        )),
-        Ok(_) => Ok(()),
-        Err(_) => crate::adapters::utils::create_dir_all(plugin_dir).map_err(|e| {
-            format!(
-                "Could not create plugin mirror {}: {e}",
-                plugin_dir.display()
-            )
-        }),
+        ))
+    } else {
+        None
     }
 }
 
@@ -1029,10 +1058,11 @@ fn write_one_asset(
 fn mark_skill_dirs(
     plugin_dir: &std::path::Path,
     dir_name: &str,
+    plugin: Option<&str>,
     kept: &mut std::collections::HashSet<std::path::PathBuf>,
     report: &mut WriteReport,
 ) {
-    use crate::adapters::utils::{symlink_below, write_file, SYNCED_MARKER};
+    use crate::adapters::utils::{symlink_below, write_synced_marker, SYNCED_MARKER};
 
     let markers: Vec<std::path::PathBuf> = kept
         .iter()
@@ -1048,12 +1078,13 @@ fn mark_skill_dirs(
             ));
             continue;
         }
-        if !marker.exists() {
-            if let Err(e) = write_file(&marker, b"written by skrills sync\n") {
-                report.warnings.push(format!(
-                    "Could not mark {} as a skrills copy: {e}",
-                    marker.parent().unwrap_or(plugin_dir).display()
-                ));
+        if let Err(e) = write_synced_marker(&marker, plugin) {
+            report.warnings.push(format!(
+                "Could not mark {} as a skrills copy: {e}",
+                marker.parent().unwrap_or(plugin_dir).display()
+            ));
+            // Left out of `kept`, one that is there would be swept.
+            if !marker.exists() {
                 continue;
             }
         }
@@ -1286,7 +1317,7 @@ fn sweep_ledger(
     carried
 }
 
-/// Decides whether an unmarked directory can become a managed mirror.
+/// Why an unmarked directory cannot become a managed mirror of `batch`.
 ///
 /// An unmarked directory is either a mirror from a build that predates the
 /// marker or a hand-made Cursor plugin that shares its name with a Claude
@@ -1294,34 +1325,36 @@ fn sweep_ledger(
 /// Anything else is left unmarked and nothing is written into it: stamping it
 /// would let the next run sweep the user's own files out of it. An entry the
 /// walk cannot read counts as foreign, since it may hold the user's files.
-fn adoptable(
+fn foreign_files(
     plugin_dir: &std::path::Path,
     dir_name: &str,
-    kept: &std::collections::HashSet<std::path::PathBuf>,
-    report: &mut WriteReport,
-) -> bool {
-    use walkdir::WalkDir;
-
-    let foreign = WalkDir::new(plugin_dir)
+    batch: &[&PluginAsset],
+) -> Option<String> {
+    // The walk reports a directory that is not there as one it cannot read.
+    if !plugin_dir.exists() {
+        return None;
+    }
+    let shipped: std::collections::HashSet<PathBuf> = batch
+        .iter()
+        .map(|asset| plugin_dir.join(mirror_relative_path(asset)))
+        .collect();
+    let foreign = walkdir::WalkDir::new(plugin_dir)
         .min_depth(1)
         .follow_links(false)
         .into_iter()
         .filter(|entry| match entry {
-            Ok(entry) => !entry.file_type().is_dir() && !kept.contains(entry.path()),
+            Ok(entry) => !entry.file_type().is_dir() && !shipped.contains(entry.path()),
             Err(_) => true,
         })
         .count();
-
-    if foreign == 0 {
-        return true;
-    }
-    tracing::warn!(plugin = %dir_name, foreign, "Leaving an unmarked plugin directory unmanaged");
-    report.warnings.push(format!(
-        "plugins/local/{dir_name} has no {MIRROR_MARKER} marker and holds {foreign} file(s) the \
-         plugin does not ship (or that could not be read), so sync left it untouched. If the \
-         directory is yours, rename it; if it is an old mirror, delete it so sync can manage it."
-    ));
-    false
+    (foreign > 0).then(|| {
+        format!(
+            "plugins/local/{dir_name} has no {MIRROR_MARKER} marker and holds {foreign} file(s) \
+             the plugin does not ship (or that could not be read), so sync left it untouched. If \
+             the directory is yours, rename it; if it is an old mirror, delete it so sync can \
+             manage it."
+        )
+    })
 }
 
 /// Lists the `plugins/local` directories carrying [`MIRROR_MARKER`], with one

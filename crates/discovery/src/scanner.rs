@@ -9,7 +9,6 @@ use pathdiff::diff_paths;
 use rayon::prelude::*;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 use walkdir::WalkDir;
 
 /// Default maximum depth for skill discovery.
@@ -38,50 +37,6 @@ const IGNORE_DIRS: &[&str] = &[
     ".cache",
     ".tox",
 ];
-
-/// Configuration for skill discovery.
-#[derive(Debug, Clone)]
-pub struct DiscoveryConfig {
-    /// Root directories to scan for skills.
-    pub roots: Vec<SkillRoot>,
-    /// Cache time-to-live duration.
-    pub cache_ttl_ms: Duration,
-    /// Ordered list of skill sources to override default priority.
-    pub priority_override: Option<Vec<SkillSource>>,
-    /// Maximum directory depth for scanning.
-    pub max_depth: usize,
-}
-
-impl DiscoveryConfig {
-    /// Creates a new `DiscoveryConfig`.
-    pub fn new(
-        roots: Vec<SkillRoot>,
-        cache_ttl_ms: Duration,
-        priority_override: Option<Vec<SkillSource>>,
-    ) -> Self {
-        Self {
-            roots,
-            cache_ttl_ms,
-            priority_override,
-            max_depth: DEFAULT_MAX_DEPTH,
-        }
-    }
-
-    /// Creates a new `DiscoveryConfig` with a custom max depth.
-    pub fn with_max_depth(
-        roots: Vec<SkillRoot>,
-        cache_ttl_ms: Duration,
-        priority_override: Option<Vec<SkillSource>>,
-        max_depth: usize,
-    ) -> Self {
-        Self {
-            roots,
-            cache_ttl_ms,
-            priority_override,
-            max_depth,
-        }
-    }
-}
 
 /// Returns the default skill source priority.
 pub fn default_priority() -> Vec<SkillSource> {
@@ -180,6 +135,13 @@ fn is_agent_file(entry: &walkdir::DirEntry, root: &Path) -> bool {
     relative
         .ancestors()
         .any(|p| p.file_name().is_some_and(|n| n == "agents"))
+}
+
+/// A path as a skill or agent name: names are matched, split and put in
+/// `skill://` URIs by `/`, which Windows paths do not use.
+pub fn slash_name(path: &Path) -> String {
+    path.to_string_lossy()
+        .replace(std::path::MAIN_SEPARATOR, "/")
 }
 
 /// True for a Cursor rules root (`.cursor/rules`). Other Cursor roots, such
@@ -377,13 +339,33 @@ fn collect_skills_from(
     collect_skills_with_hasher(roots, dup_log, max_depth, file_hash)
 }
 
+/// Which skills that stand for the same one are dropped.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Dedup {
+    /// Same relative path, or same frontmatter name and similar description.
+    ByIdentity,
+    /// Only a file already listed.
+    ByPath,
+}
+
 fn collect_skills_with_hasher(
+    roots: &[SkillRoot],
+    dup_log: Option<&mut Vec<DuplicateInfo>>,
+    max_depth: usize,
+    hash_fn: HashFn,
+) -> Result<Vec<SkillMeta>> {
+    collect_deduped(roots, dup_log, max_depth, hash_fn, Dedup::ByIdentity)
+}
+
+fn collect_deduped(
     roots: &[SkillRoot],
     mut dup_log: Option<&mut Vec<DuplicateInfo>>,
     max_depth: usize,
     hash_fn: HashFn,
+    dedup: Dedup,
 ) -> Result<Vec<SkillMeta>> {
     let mut skills = Vec::new();
+    let mut listed = std::collections::HashSet::new();
     let mut seen: std::collections::HashMap<String, (String, String)> =
         std::collections::HashMap::new(); // name -> (source, root)
                                           // Frontmatter-name-based dedup: catches duplicates across roots with different paths
@@ -454,15 +436,12 @@ fn collect_skills_with_hasher(
                 let path = entry.path().to_path_buf();
                 // A rule is named by its root-relative path without the
                 // extension, so `a/x.mdc` and `b/x.mdc` stay distinct.
-                let relative = diff_paths(&path, root);
-                let relative = if rules_root {
-                    relative.map(|p| p.with_extension(""))
+                let relative = diff_paths(&path, root).unwrap_or_else(|| path.clone());
+                let name = if rules_root {
+                    slash_name(&relative.with_extension(""))
                 } else {
-                    relative
+                    slash_name(&relative)
                 };
-                let name = relative
-                    .and_then(|p| p.to_str().map(|s| s.to_owned()))
-                    .unwrap_or_else(|| path.to_string_lossy().into_owned());
                 let Some(hash) = hash_unless_vanished(&path, hash_fn)? else {
                     return Ok(None);
                 };
@@ -486,6 +465,20 @@ fn collect_skills_with_hasher(
             .collect::<Result<Vec<_>>>()?;
 
         for (name, path, hash, frontmatter_name, description) in metas.into_iter().flatten() {
+            if dedup == Dedup::ByPath {
+                if listed.insert(path.clone()) {
+                    skills.push(SkillMeta {
+                        name,
+                        path,
+                        source: root_cfg.source.clone(),
+                        root: root.clone(),
+                        hash,
+                        description,
+                        frontmatter_name,
+                    });
+                }
+                continue;
+            }
             if let Some((seen_src, seen_root)) = seen.get(&name) {
                 if let Some(dup_log) = dup_log.as_mut() {
                     dup_log.push(DuplicateInfo {
@@ -588,6 +581,15 @@ pub fn discover_skills_with_depth(
     collect_skills_from(roots, dup_log, max_depth)
 }
 
+/// Every skill file under `roots`, each path once.
+///
+/// [`discover_skills`] keeps one of the skills that stand for the same one,
+/// which hides a plugin's newer version behind its older one. Cleanup compares
+/// them, so it needs them all.
+pub fn discover_every_copy(roots: &[SkillRoot]) -> Result<Vec<SkillMeta>> {
+    collect_deduped(roots, None, DEFAULT_MAX_DEPTH, file_hash, Dedup::ByPath)
+}
+
 /// Collects agent metadata from the provided roots.
 ///
 /// Uses [`DEFAULT_MAX_DEPTH`] for directory traversal depth, as
@@ -648,9 +650,7 @@ fn collect_agents_with_hasher(
                 continue;
             }
             let path = entry.into_path();
-            let name = diff_paths(&path, root)
-                .and_then(|p| p.to_str().map(|s| s.to_owned()))
-                .unwrap_or_else(|| path.to_string_lossy().into_owned());
+            let name = slash_name(&diff_paths(&path, root).unwrap_or_else(|| path.clone()));
             let Some(hash) = hash_unless_vanished(&path, hash_fn)? else {
                 continue;
             };
@@ -747,15 +747,19 @@ pub fn skill_roots(home: &Path, settings: &RootSettings, extra: &[PathBuf]) -> V
             SkillSource::Codex => home.join(".codex/skills"),
             SkillSource::Mirror => home.join(".codex/skills-mirror"),
             SkillSource::Claude if settings.include_claude => home.join(".claude/skills"),
-            // Copilot reads the XDG path and the legacy one.
+            // The one Copilot reads and sync writes, then the places earlier
+            // syncs used.
             SkillSource::Copilot => {
-                if let Some(config_dir) = dirs::config_dir() {
-                    roots.push(SkillRoot {
-                        root: config_dir.join("copilot/skills"),
-                        source: SkillSource::Copilot,
-                    });
-                }
-                home.join(".copilot/skills")
+                let mut dirs = vec![crate::copilot_config_root(home)];
+                dirs.extend(dirs::config_dir().map(|dir| dir.join("copilot")));
+                dirs.push(home.join(".copilot"));
+                let mut listed = std::collections::HashSet::new();
+                dirs.retain(|dir| listed.insert(dir.clone()));
+                roots.extend(dirs.into_iter().map(|dir| SkillRoot {
+                    root: dir.join("skills"),
+                    source: SkillSource::Copilot,
+                }));
+                continue;
             }
             // Where Cursor loads skills and sync writes them.
             SkillSource::Cursor => home.join(".cursor/skills"),
@@ -775,11 +779,6 @@ pub fn skill_roots(home: &Path, settings: &RootSettings, extra: &[PathBuf]) -> V
     roots
 }
 
-/// Every skill root under `home`, whatever the user's settings say.
-pub fn default_roots(home: &Path) -> Vec<SkillRoot> {
-    skill_roots(home, &RootSettings::all(), &[])
-}
-
 /// Builds skill roots from extra directories.
 pub fn extra_skill_roots(extra: &[PathBuf]) -> Vec<SkillRoot> {
     extra
@@ -790,15 +789,6 @@ pub fn extra_skill_roots(extra: &[PathBuf]) -> Vec<SkillRoot> {
             source: SkillSource::Extra(u32::try_from(i).unwrap_or(u32::MAX)),
         })
         .collect()
-}
-
-/// Returns default skill roots using the user's home directory.
-///
-/// Returns an empty vector if the home directory cannot be determined.
-pub fn default_roots_auto() -> Vec<SkillRoot> {
-    dirs::home_dir()
-        .map(|home| default_roots(&home))
-        .unwrap_or_default()
 }
 
 /// Returns skill roots from custom directories, or the roots `settings`
@@ -812,7 +802,8 @@ pub fn default_roots_auto() -> Vec<SkillRoot> {
 /// - `.agents` component → `SkillSource::Agent`
 /// - `.claude` component → `SkillSource::Claude`
 /// - `.codex` component → `SkillSource::Codex`
-/// - `.copilot` or `copilot` component → `SkillSource::Copilot`
+/// - `.copilot` or `copilot` component, or under `COPILOT_HOME` →
+///   `SkillSource::Copilot`
 /// - `.cursor` component → `SkillSource::Cursor`
 /// - Otherwise → `SkillSource::Extra(index)`
 pub fn skill_roots_or_default(custom: &[PathBuf], settings: &RootSettings) -> Vec<SkillRoot> {
@@ -821,6 +812,7 @@ pub fn skill_roots_or_default(custom: &[PathBuf], settings: &RootSettings) -> Ve
             .map(|home| skill_roots(&home, settings, &[]))
             .unwrap_or_default()
     } else {
+        let copilot = dirs::home_dir().map(|home| crate::copilot_config_root(&home));
         custom
             .iter()
             .enumerate()
@@ -855,7 +847,10 @@ pub fn skill_roots_or_default(custom: &[PathBuf], settings: &RootSettings) -> Ve
                     SkillSource::Claude
                 } else if has_component(".codex") {
                     SkillSource::Codex
-                } else if has_component(".copilot") || has_component("copilot") {
+                } else if has_component(".copilot")
+                    || has_component("copilot")
+                    || copilot.as_ref().is_some_and(|dir| p.starts_with(dir))
+                {
                     SkillSource::Copilot
                 } else if has_component(".cursor") {
                     SkillSource::Cursor
@@ -900,6 +895,9 @@ pub fn priority_with_override(override_order: Option<Vec<SkillSource>>) -> Vec<S
 /// - `~/.claude/hooks/` (user-level rules)
 /// - `<project>/.claude/hooks/` (project-level rules)
 /// - `<project>/.hookify/` (hookify-specific rules)
+///
+/// When the project is the home directory, its rules are listed once, as
+/// user-level ones.
 pub fn discover_rules(home: &Path, project_dir: Option<&Path>) -> Vec<RuleMeta> {
     let mut rules = Vec::new();
 
@@ -912,7 +910,7 @@ pub fn discover_rules(home: &Path, project_dir: Option<&Path>) -> Vec<RuleMeta> 
     // Check project-level hooks
     if let Some(proj) = project_dir {
         let proj_hooks = proj.join(".claude").join("hooks");
-        if proj_hooks.is_dir() {
+        if proj_hooks.is_dir() && !same_dir(&proj_hooks, &user_hooks) {
             scan_hooks_dir(&proj_hooks, "project", &mut rules);
         }
         let hookify_dir = proj.join(".hookify");
@@ -922,6 +920,11 @@ pub fn discover_rules(home: &Path, project_dir: Option<&Path>) -> Vec<RuleMeta> 
     }
 
     rules
+}
+
+/// Whether both paths lead to one existing directory, also through symlinks.
+fn same_dir(a: &Path, b: &Path) -> bool {
+    matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
 }
 
 /// Scan a directory for hook/rule configuration files.
@@ -1060,6 +1063,10 @@ mod tests {
     use super::*;
     use tempfile::tempdir;
 
+    fn every_root(home: &Path) -> Vec<SkillRoot> {
+        skill_roots(home, &RootSettings::all(), &[])
+    }
+
     #[test]
     fn test_extract_refs() {
         let md = "foo SKILL.md bar rules baz";
@@ -1069,9 +1076,9 @@ mod tests {
     }
 
     #[test]
-    fn default_roots_use_priority_order() {
+    fn roots_use_priority_order() {
         let tmp = tempdir().unwrap();
-        let roots = default_roots(tmp.path());
+        let roots = every_root(tmp.path());
         let labels: Vec<_> = roots.iter().map(|r| r.source.label()).collect();
         // Note: "copilot" appears twice - once for XDG path (~/.config/copilot/skills)
         // and once for legacy path (~/.copilot/skills) for multi-faceted discovery
@@ -1095,9 +1102,9 @@ mod tests {
     /// Cursor, Copilot CLI and others load them); `~/.agent/skills` is read by
     /// no tool.
     #[test]
-    fn default_roots_scan_the_shared_agents_skills_dir() {
+    fn roots_scan_the_shared_agents_skills_dir() {
         let home = Path::new("/home/user");
-        let roots: Vec<_> = default_roots(home).into_iter().map(|r| r.root).collect();
+        let roots: Vec<_> = every_root(home).into_iter().map(|r| r.root).collect();
         assert!(roots.contains(&home.join(".agents/skills")), "{roots:?}");
         assert!(!roots.contains(&home.join(".agent/skills")), "{roots:?}");
     }
@@ -1218,11 +1225,13 @@ mod tests {
     }
 
     /// Records the `message` field of every event at `level` or above.
+    #[cfg(unix)]
     struct MessageCapture {
         level: tracing::Level,
         messages: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     }
 
+    #[cfg(unix)]
     impl tracing::Subscriber for MessageCapture {
         fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
             *metadata.level() <= self.level
@@ -1286,6 +1295,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn discover_skills_propagates_a_hash_error_that_is_not_a_vanished_file() {
         use std::os::unix::fs::PermissionsExt;
@@ -1721,18 +1731,6 @@ mod tests {
             1,
             "Skill at depth 3 should be found with max_depth=4"
         );
-    }
-
-    #[test]
-    fn test_discovery_config_default_max_depth() {
-        let config = DiscoveryConfig::new(vec![], Duration::from_millis(1000), None);
-        assert_eq!(config.max_depth, DEFAULT_MAX_DEPTH);
-    }
-
-    #[test]
-    fn test_discovery_config_with_custom_max_depth() {
-        let config = DiscoveryConfig::with_max_depth(vec![], Duration::from_millis(1000), None, 5);
-        assert_eq!(config.max_depth, 5);
     }
 
     // ============================================================
@@ -2316,6 +2314,40 @@ Content
         assert!(sources.contains(&"hookify"));
     }
 
+    /// A server started in the home directory has it as its project too, and
+    /// listed every user rule a second time.
+    #[test]
+    fn discover_rules_lists_each_rule_once_when_the_project_is_the_home() {
+        let tmp = tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let hooks = home.join(".claude/hooks");
+        fs::create_dir_all(&hooks).unwrap();
+        fs::write(hooks.join("pre-push-check.json"), "{}").unwrap();
+        fs::create_dir_all(home.join(".hookify")).unwrap();
+        fs::write(home.join(".hookify/prompt-validate.yml"), "{}").unwrap();
+
+        #[cfg(unix)]
+        let link = {
+            let link = tmp.path().join("link");
+            std::os::unix::fs::symlink(&home, &link).unwrap();
+            link
+        };
+        for project in [
+            home.clone(),
+            home.join("."),
+            #[cfg(unix)]
+            link,
+        ] {
+            let found: Vec<_> = discover_rules(&home, Some(&project))
+                .into_iter()
+                .map(|rule| (rule.name, rule.source))
+                .collect();
+            let expected = [("pre-push-check", "user"), ("prompt-validate", "hookify")]
+                .map(|(name, source)| (name.to_string(), source.to_string()));
+            assert_eq!(found, expected, "{}", project.display());
+        }
+    }
+
     #[test]
     fn discover_rules_skips_non_config_files() {
         let tmp = tempdir().unwrap();
@@ -2490,9 +2522,9 @@ Content
     }
 
     #[test]
-    fn default_roots_follow_default_priority_and_include_cursor_skills() {
+    fn roots_follow_default_priority_and_include_cursor_skills() {
         let home = Path::new("/home/user");
-        let roots = default_roots(home);
+        let roots = every_root(home);
         assert!(
             roots
                 .iter()
@@ -2659,17 +2691,33 @@ Content
         assert!(claude_only.contains(&"claude".to_string()));
         assert!(claude_only.contains(&"cache".to_string()));
         assert!(!claude_only.contains(&"marketplace".to_string()));
+    }
 
-        let pairs = |roots: Vec<SkillRoot>| -> Vec<(PathBuf, String)> {
-            roots
+    /// Sync and `create-skill` write to `$COPILOT_HOME/skills`.
+    #[test]
+    fn copilot_home_is_a_copilot_root_listed_once() {
+        let _guard = skrills_test_utils::env_guard();
+        let copilot_roots = |home: &Path| -> Vec<PathBuf> {
+            skill_roots(home, &RootSettings::default(), &[])
                 .into_iter()
-                .map(|r| (r.root, r.source.label()))
+                .filter(|r| r.source == SkillSource::Copilot)
+                .map(|r| r.root)
                 .collect()
         };
-        assert_eq!(
-            pairs(skill_roots(home, &RootSettings::all(), &[])),
-            pairs(default_roots(home))
-        );
+        let home = Path::new("/home/u");
+
+        let _custom = skrills_test_utils::set_env_var("COPILOT_HOME", Some("/data/copilot-cli"));
+        let roots = copilot_roots(home);
+        assert_eq!(roots[0], Path::new("/data/copilot-cli/skills"));
+        assert!(roots.contains(&home.join(".copilot/skills")), "{roots:?}");
+        let labelled =
+            skill_roots_or_default(&["/data/copilot-cli/skills".into()], &RootSettings::all());
+        assert_eq!(labelled[0].source, SkillSource::Copilot);
+
+        let _default = skrills_test_utils::set_env_var("COPILOT_HOME", Some("/home/u/.copilot"));
+        let roots = copilot_roots(home);
+        let legacy = home.join(".copilot/skills");
+        assert_eq!(roots.iter().filter(|root| **root == legacy).count(), 1);
     }
 
     #[test]
@@ -2730,5 +2778,29 @@ Content
                 SkillSource::Cursor,
             ]
         );
+    }
+
+    /// Cleanup has to see the newer version to call the older one old.
+    #[test]
+    fn every_copy_keeps_the_skills_discovery_deduplicates() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path().join("cache");
+        for version in ["1.0.0", "2.0.0"] {
+            let dir = root.join("m/p").join(version).join("skills/a");
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(
+                dir.join("SKILL.md"),
+                "---\nname: a\ndescription: Does it\n---\n",
+            )
+            .unwrap();
+        }
+        let root = SkillRoot {
+            root,
+            source: SkillSource::Cache,
+        };
+        // Listed twice, as a `--skill-dir` that repeats a root would.
+        let roots = [root.clone(), root];
+        assert_eq!(discover_skills(&roots, None).unwrap().len(), 1);
+        assert_eq!(discover_every_copy(&roots).unwrap().len(), 2);
     }
 }

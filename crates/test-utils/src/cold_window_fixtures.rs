@@ -8,9 +8,8 @@
 //! shapes the engine needs right now.
 
 use skrills_snapshot::{
-    Alert, AlertBand, HealthCheck, HealthStatus, Hint, HintCategory, LoadSample, PluginHealth,
-    ResearchChannel, ResearchFinding, ScoredHint, Severity, TokenEntry, TokenLedger,
-    WindowSnapshot,
+    HealthCheck, HealthStatus, Hint, HintCategory, LoadSample, PluginHealth, ResearchChannel,
+    ResearchFinding, ScoredHint, TokenEntry, TokenLedger, WindowSnapshot,
 };
 
 /// Build an empty `WindowSnapshot` baseline. Useful as `prev` in
@@ -231,27 +230,6 @@ pub fn sample_research_finding(
         url: "https://example.com/finding".into(),
         score,
         fetched_at_ms: 1_700_000_000_000,
-    }
-}
-
-/// Construct an `Alert` with explicit fields for fixture-style use.
-pub fn sample_alert(
-    fingerprint: &str,
-    severity: Severity,
-    title: &str,
-    message: &str,
-    band: Option<AlertBand>,
-    fired_at_ms: u64,
-    dwell_ticks: u32,
-) -> Alert {
-    Alert {
-        fingerprint: fingerprint.to_string(),
-        severity,
-        title: title.to_string(),
-        message: message.to_string(),
-        band,
-        fired_at_ms,
-        dwell_ticks,
     }
 }
 

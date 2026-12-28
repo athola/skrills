@@ -1,5 +1,6 @@
 //! What every single-file reader (commands, agents, rules, instructions)
 //! must refuse to pick up from a tool's directory.
+#![cfg(unix)]
 
 use skrills_sync::adapters::{
     AgentAdapter, ClaudeAdapter, CodexAdapter, CopilotAdapter, CursorAdapter,
@@ -87,7 +88,6 @@ fn readers(root: &Path) -> Vec<ReaderCase> {
 
 /// A link in a tool's directory can point at any file on disk, and whatever is
 /// read gets copied into every other tool's directory.
-#[cfg(unix)]
 #[test]
 fn readers_skip_symlinked_files_and_hidden_paths() {
     let outside = TempDir::new().unwrap();
@@ -114,7 +114,6 @@ fn readers_skip_symlinked_files_and_hidden_paths() {
 
 /// One unreadable file, or a directory whose name ends in `.md`, failed the
 /// whole phase on every run; the Claude readers already warned and moved on.
-#[cfg(unix)]
 #[test]
 fn readers_skip_unreadable_files_and_md_named_directories() {
     use std::os::unix::fs::PermissionsExt;

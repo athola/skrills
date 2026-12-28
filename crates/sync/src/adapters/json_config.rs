@@ -163,6 +163,22 @@ pub(crate) fn encode_server(server: &McpServer, dialect: Dialect) -> Map<String,
     entry
 }
 
+/// The entry sync writes for `server` in Copilot's `mcp-config.json` when the
+/// file has none, for a caller that registers a server there itself.
+pub fn copilot_server_entry(server: &McpServer) -> Value {
+    let mut entry = encode_server(server, Dialect::Copilot);
+    allow_all_tools(&mut entry);
+    Value::Object(entry)
+}
+
+/// Copilot's form writes `*` when no tools are picked; the user's own list
+/// wins.
+fn allow_all_tools(entry: &mut Map<String, Value>) {
+    entry
+        .entry("tools")
+        .or_insert_with(|| Value::from(vec!["*"]));
+}
+
 /// Reads the servers under `key` of the JSON file at `path`; a missing file
 /// or key has none.
 ///
@@ -330,11 +346,7 @@ pub(crate) fn merge_servers_at(
         }
         merged.extend(encoded);
         if dialect == Dialect::Copilot {
-            // The user's own tool list wins; `*` is what Copilot's form
-            // defaults to.
-            merged
-                .entry("tools")
-                .or_insert_with(|| Value::from(vec!["*"]));
+            allow_all_tools(&mut merged);
         }
         let merged = Value::Object(merged);
         if map.get(name) == Some(&merged) {
