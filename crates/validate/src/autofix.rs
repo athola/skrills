@@ -385,25 +385,34 @@ fn without_identity_keys(raw_yaml: &str) -> String {
 
 /// Replaces `path` with `content` so a reader sees either the old file or the
 /// new one, never a truncated mix: the bytes go to a sibling temp file, are
-/// flushed, take the original's permissions, and are renamed over it.
+/// flushed, take the original's permissions, and are renamed over it. The temp
+/// file is always a new one: a file or link already under its name is an error.
 pub fn write_atomically(path: &Path, content: &str) -> std::io::Result<()> {
     use std::io::Write;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static COUNTER: AtomicU32 = AtomicU32::new(0);
 
     let file_name = path
         .file_name()
         .ok_or_else(|| std::io::Error::other("path has no file name"))?;
     let mut tmp_name = std::ffi::OsString::from(".");
     tmp_name.push(file_name);
-    tmp_name.push(format!(".autofix-{}.tmp", std::process::id()));
+    tmp_name.push(format!(
+        ".autofix-{}-{}.tmp",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
     let tmp_path = path.with_file_name(tmp_name);
 
+    // Outside the closure: what is there when this fails is not ours to remove.
+    let mut tmp = fs::File::create_new(&tmp_path)?;
     let written = (|| {
-        let mut tmp = fs::File::create(&tmp_path)?;
+        if let Ok(meta) = fs::metadata(path) {
+            tmp.set_permissions(meta.permissions())?;
+        }
         tmp.write_all(content.as_bytes())?;
         tmp.sync_all()?;
-        if let Ok(meta) = fs::metadata(path) {
-            fs::set_permissions(&tmp_path, meta.permissions())?;
-        }
+        drop(tmp);
         fs::rename(&tmp_path, path)
     })();
     if written.is_err() {
@@ -860,5 +869,28 @@ mod tests {
             .filter(|n| n != "SKILL.md" && n != "link")
             .collect();
         assert!(leftovers.is_empty(), "temp file left behind: {leftovers:?}");
+    }
+
+    /// Someone who can write to the directory may plant a link under the
+    /// temp file's name; the write must not go through it.
+    #[cfg(unix)]
+    #[test]
+    fn write_atomically_does_not_write_through_a_planted_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let victim = dir.path().join("victim");
+        std::fs::write(&victim, "untouched").unwrap();
+        let path = dir.path().join("SKILL.md");
+        let pid = std::process::id();
+        let planted = (0..64)
+            .map(|n| format!(".SKILL.md.autofix-{pid}-{n}.tmp"))
+            .chain([format!(".SKILL.md.autofix-{pid}.tmp")]);
+        for name in planted {
+            std::os::unix::fs::symlink(&victim, dir.path().join(name)).unwrap();
+        }
+
+        assert!(write_atomically(&path, "new").is_err());
+
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "untouched");
+        assert!(!path.exists());
     }
 }

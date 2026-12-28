@@ -50,7 +50,11 @@
 
 - **Release and CI**: a tag that does not match the crate version is refused before a GitHub release exists. The subagent end-to-end tests run on Linux, the coverage job that ran no tests is gone, and a manual integration run honours `test_type`. `update_plugin_registrations.py` exits 1 for an unreadable `plugin.json` or an unknown plugin name.
 
-- **Security: `/api/rules`**: hook commands no longer show the value of a secret header such as `X-Api-Key` (everything after the header name is withheld) or any part of the value of a curl user flag, however it is written (`-su`, `-4u`, `-U`, `--proxy-user`), because the user part can be the token. The MCP server list withholds the same.
+- **Security: `/api/rules`**: hook commands no longer show the value of a secret header such as `X-Api-Key` (everything after the header name is withheld) or any part of the value of a curl user flag, however it is written (`-su`, `-4u`, `-U`, `--proxy-user`), because the user part can be the token. The MCP server list withholds the same. In a hook command, a quoted secret that holds spaces (`AUTH_HEADER='Authorization: token X'`) is withheld to its end; only its first word was.
+
+- **Security: paths in transcripts**: the usage import does not look at `\\server\share` paths outside the home, Claude and Codex directories, which on Windows would sign in to that server.
+
+- **Security: skill edits** never write through a file or link planted under the temporary file's name.
 
 - **Security: new client config files are private**: when `skrills setup` creates a config file, only its owner can read it. An existing file keeps its permissions.
 

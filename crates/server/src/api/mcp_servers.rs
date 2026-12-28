@@ -180,15 +180,17 @@ fn redact_args(args: &[String]) -> Vec<String> {
 /// A secret header (`X-Api-Key: value`) spans words and the split loses where
 /// it ends, so everything after its name is withheld.
 pub(crate) fn redact_command_line(command: &str) -> String {
-    let words: Vec<String> = command
-        .split_whitespace()
+    let raw: Vec<&str> = command.split_whitespace().collect();
+    let words: Vec<String> = raw
+        .iter()
         .map(|w| w.trim_matches(|c| c == '\'' || c == '"').to_string())
         .collect();
     let header = words.iter().enumerate().find_map(|(at, word)| {
         let (head, value) = word.split_once(':')?;
         // `--header='Name:` carries the flag in front of the header.
         let (flag, header) = head.rsplit_once('=').unwrap_or(("", head));
-        // In `--password=a:b` the flag names the secret and `a` is part of it.
+        // In `--password=a:b` the flag names the secret and `a` is part of
+        // it: `redact_words` withholds it.
         if looks_secret(flag) {
             return None;
         }
@@ -197,12 +199,31 @@ pub(crate) fn redact_command_line(command: &str) -> String {
     });
     match header {
         Some((at, name)) => {
-            let mut out = redact_args(&words[..at]);
+            let mut out = redact_words(&raw[..at], &words[..at]);
             out.push(format!("{name}: {REDACTED}"));
             out.join(" ")
         }
-        None => redact_args(&words).join(" "),
+        None => redact_words(&raw, &words).join(" "),
     }
+}
+
+/// [`redact_args`] for `words`, which are `raw` without their quotes. A word
+/// that lost a secret and leaves a quote open, or ends in an escaped space,
+/// continues in the next ones, so nothing after it is shown.
+fn redact_words(raw: &[&str], words: &[String]) -> Vec<String> {
+    let mut out = redact_args(words);
+    let cut = raw
+        .iter()
+        .zip(words)
+        .zip(&out)
+        .position(|((raw, word), shown)| {
+            let open = |quote| raw.matches(quote).count() % 2 == 1;
+            shown != word && (open('\'') || open('"') || raw.ends_with('\\'))
+        });
+    if let Some(at) = cut {
+        out.truncate(at + 1);
+    }
+    out
 }
 
 /// Strip credentials from a URL: user info, and the value of every query
@@ -362,6 +383,28 @@ mod tests {
         assert!(joined.contains("--port 8080"), "{joined}");
         assert!(joined.contains("https://example.com/mcp"), "{joined}");
         assert!(joined.contains("@modelcontextprotocol/server-github"));
+    }
+
+    /// A quoted secret can hold spaces, and only its first word was withheld.
+    #[test]
+    fn a_quoted_secret_is_withheld_to_its_end() {
+        for command in [
+            "AUTH_HEADER='Authorization: token hunter2' run",
+            "tool --auth-header='X-Api-Key: hunter2'",
+            "docker run -e \"AUTH_TOKEN=Authorization: token hunter2\" img",
+            "tool --password 'two hunter2'",
+            "PASSWORD=two\\ hunter2 run",
+            "curl -u 'me:two hunter2' x",
+            "AUTH='a: hunter2' curl -H 'X-Api-Key: hunter2'",
+        ] {
+            let shown = redact_command_line(command);
+            assert!(!shown.contains("hunter2"), "{command} -> {shown}");
+            assert!(shown.contains(REDACTED), "{command} -> {shown}");
+        }
+        assert_eq!(
+            redact_command_line("tool --password='a:b' --verbose"),
+            format!("tool --password={REDACTED} --verbose")
+        );
     }
 
     #[test]

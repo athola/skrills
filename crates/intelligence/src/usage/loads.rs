@@ -222,6 +222,16 @@ enum SyncedCopy {
 
 fn synced_copy(reference: &str, dirs: &CliDirs) -> SyncedCopy {
     let file = expand_home(reference, dirs);
+    // Looking at `\\server\share` makes Windows sign in to that server, and
+    // a transcript can hold any path.
+    let on_network = reference.starts_with(['/', '\\']) && reference[1..].starts_with(['/', '\\']);
+    if on_network
+        && ![&dirs.home, &dirs.claude, &dirs.codex]
+            .iter()
+            .any(|dir| file.starts_with(dir))
+    {
+        return SyncedCopy::No;
+    }
     // A relative path is relative to a directory that is not known here.
     let Some(dir) = file
         .parent()
