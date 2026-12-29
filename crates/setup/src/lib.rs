@@ -139,14 +139,48 @@ fn json_skrills_entry(path: &Path) -> Result<Option<serde_json::Value>> {
     Ok(servers.and_then(|s| s.get("skrills")).cloned())
 }
 
-/// Detects if this is the first run (no setup for any client).
-pub fn is_first_run() -> Result<bool> {
-    let claude_setup = is_setup(Client::Claude).unwrap_or(false);
-    let codex_setup = is_setup(Client::Codex).unwrap_or(false);
-    let copilot_setup = is_setup(Client::Copilot).unwrap_or(false);
-    let cursor_setup = is_setup(Client::Cursor).unwrap_or(false);
+/// Every client, with the name the prompts show.
+const CLIENTS: [(&str, Client); 4] = [
+    ("Claude Code", Client::Claude),
+    ("Codex", Client::Codex),
+    ("Copilot", Client::Copilot),
+    ("Cursor", Client::Cursor),
+];
 
-    Ok(!claude_setup && !codex_setup && !copilot_setup && !cursor_setup)
+/// The clients skrills is set up for, the ones it is not, and one message per
+/// client whose config cannot tell.
+#[derive(Default)]
+struct SetupState {
+    done: Vec<&'static str>,
+    missing: Vec<&'static str>,
+    unknown: Vec<String>,
+}
+
+fn setup_state() -> SetupState {
+    let mut state = SetupState::default();
+    for (name, client) in CLIENTS {
+        match is_setup(client) {
+            Ok(true) => state.done.push(name),
+            Ok(false) => state.missing.push(name),
+            Err(e) => state.unknown.push(format!("{name}: {e:#}")),
+        }
+    }
+    state
+}
+
+/// Detects if this is the first run (no setup for any client).
+///
+/// Fails when no client is known to be set up and a config that may hold a
+/// registration cannot be read or parsed.
+pub fn is_first_run() -> Result<bool> {
+    let state = setup_state();
+    if !state.done.is_empty() {
+        return Ok(false);
+    }
+    if !state.unknown.is_empty() {
+        return Err(anyhow!("{}", state.unknown.join("\n")));
+    }
+    Ok(true)
 }
 
 /// Prompts the user to run setup on first run.
@@ -248,34 +282,31 @@ fn parse_clients(s: &str) -> Result<Vec<Client>> {
     }
 }
 
+/// The clients `setup --add` can offer: the ones not set up yet. A client
+/// whose config cannot be read is named instead of offered, since it may be
+/// set up already.
+fn clients_to_add(state: SetupState) -> Result<Vec<&'static str>> {
+    if state.missing.is_empty() {
+        if !state.unknown.is_empty() {
+            return Err(anyhow!(
+                "No client left to add, but these could not be checked:\n{}",
+                state.unknown.join("\n")
+            ));
+        }
+        return Err(anyhow!(
+            "All clients (Claude Code, Codex, Copilot, Cursor) are already set up. Use --reinstall to reconfigure."
+        ));
+    }
+    for problem in &state.unknown {
+        eprintln!("Not offered, its config cannot be read: {problem}");
+    }
+    Ok(state.missing)
+}
+
 /// Prompts user to select clients.
 fn prompt_clients(add_mode: bool) -> Result<Vec<Client>> {
     if add_mode {
-        // In add mode, show only clients not already set up
-        let claude_setup = is_setup(Client::Claude).unwrap_or(false);
-        let codex_setup = is_setup(Client::Codex).unwrap_or(false);
-        let copilot_setup = is_setup(Client::Copilot).unwrap_or(false);
-        let cursor_setup = is_setup(Client::Cursor).unwrap_or(false);
-
-        let mut options = Vec::new();
-        if !claude_setup {
-            options.push("Claude Code");
-        }
-        if !codex_setup {
-            options.push("Codex");
-        }
-        if !copilot_setup {
-            options.push("Copilot");
-        }
-        if !cursor_setup {
-            options.push("Cursor");
-        }
-
-        if options.is_empty() {
-            return Err(anyhow!(
-                "All clients (Claude Code, Codex, Copilot, Cursor) are already set up. Use --reinstall to reconfigure."
-            ));
-        }
+        let options = clients_to_add(setup_state())?;
 
         if options.len() == 1 {
             println!(

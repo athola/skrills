@@ -48,11 +48,34 @@ impl WatchConfig {
     }
 }
 
-/// Adds the paths `event` changed. Reads are left out: validating a skill
-/// opens it, which would report it changed again.
-fn add_changed(changed: &mut HashSet<PathBuf>, event: notify::Event) {
-    if !event.kind.is_access() {
-        changed.extend(event.paths);
+/// What the watcher reported within one debounce window.
+#[derive(Default)]
+struct Batch {
+    changed: HashSet<PathBuf>,
+    /// One message per different problem the watcher had. Nothing scans the
+    /// directories again, so a change it missed stays missed until the file
+    /// changes once more.
+    problems: std::collections::BTreeSet<String>,
+}
+
+impl Batch {
+    /// Adds the paths `event` changed. Reads are left out: validating a skill
+    /// opens it, which would report it changed again.
+    fn add(&mut self, event: notify::Result<notify::Event>) {
+        match event {
+            Err(e) => {
+                self.problems.insert(e.to_string());
+            }
+            Ok(event) => {
+                if event.need_rescan() {
+                    self.problems
+                        .insert("too many changes at once for the file watcher".to_string());
+                }
+                if !event.kind.is_access() {
+                    self.changed.extend(event.paths);
+                }
+            }
+        }
     }
 }
 
@@ -203,9 +226,14 @@ pub fn run_watch_loop(config: &WatchConfig) -> Result<()> {
 
         // Wait for file changes (with periodic check for Ctrl+C)
         match collect_debounced_paths_interruptible(&rx, &stop_rx, debounce) {
-            WatchEvent::Changed(changed) => {
+            WatchEvent::Changed(batch) => {
+                for problem in &batch.problems {
+                    println!(
+                        "  \x1b[33mWARNING\x1b[0m {problem}; a change may have been missed, so save the file again or run `skrills validate`"
+                    );
+                }
                 let (results, unreadable) =
-                    validate_changed(&changed, config.target, config.errors_only);
+                    validate_changed(&batch.changed, config.target, config.errors_only);
                 for message in &unreadable {
                     println!("  \x1b[31mERROR\x1b[0m {message}");
                 }
@@ -236,8 +264,8 @@ pub fn run_watch_loop(config: &WatchConfig) -> Result<()> {
 
 /// Result from the interruptible watch.
 enum WatchEvent {
-    /// File changes were detected.
-    Changed(HashSet<PathBuf>),
+    /// The watcher reported file changes or problems.
+    Changed(Batch),
     /// Stop signal received (Ctrl+C).
     Stop,
 }
@@ -258,10 +286,8 @@ fn collect_debounced_paths_interruptible(
         // Try to get a file event with a short timeout
         match rx.recv_timeout(Duration::from_millis(100)) {
             Ok(first) => {
-                let mut changed = HashSet::new();
-                if let Ok(event) = first {
-                    add_changed(&mut changed, event);
-                }
+                let mut batch = Batch::default();
+                batch.add(first);
 
                 // Drain additional events within the debounce window
                 let deadline = Instant::now() + debounce;
@@ -274,14 +300,7 @@ fn collect_debounced_paths_interruptible(
                         break;
                     }
                     match rx.recv_timeout(remaining.min(Duration::from_millis(100))) {
-                        Ok(Ok(event)) => add_changed(&mut changed, event),
-                        Ok(Err(err)) => {
-                            // notify backend hiccup; the next debounce window
-                            // will pick up paths missed here. Trace so flapping
-                            // watchers are visible without spamming logs at
-                            // warn-level.
-                            tracing::trace!(?err, "watcher notify error during debounce drain");
-                        }
+                        Ok(event) => batch.add(event),
                         Err(mpsc::RecvTimeoutError::Timeout) => {
                             if Instant::now() >= deadline {
                                 break;
@@ -293,7 +312,7 @@ fn collect_debounced_paths_interruptible(
                     }
                 }
 
-                return WatchEvent::Changed(changed);
+                return WatchEvent::Changed(batch);
             }
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
             Err(mpsc::RecvTimeoutError::Disconnected) => return WatchEvent::Stop,
@@ -443,7 +462,7 @@ mod tests {
     ) -> Option<HashSet<PathBuf>> {
         let (_stop_tx, stop_rx) = mpsc::channel();
         match collect_debounced_paths_interruptible(rx, &stop_rx, debounce) {
-            WatchEvent::Changed(paths) => Some(paths),
+            WatchEvent::Changed(batch) => Some(batch.changed),
             WatchEvent::Stop => None,
         }
     }
@@ -602,137 +621,50 @@ mod tests {
         assert_eq!(&ts[5..6], ":");
     }
 
-    /// Minimal in-tree `tracing::Subscriber` that counts events whose
-    /// metadata level and message text match expectations. Avoids pulling
-    /// `tracing-subscriber` in as a dev-dependency.
-    struct TraceCapture {
-        hits: std::sync::Arc<std::sync::atomic::AtomicUsize>,
-        target_level: tracing::Level,
-        // Substring expected in the formatted message field.
-        needle: &'static str,
+    fn changed_event(path: &str) -> notify::Result<notify::Event> {
+        Ok(
+            notify::Event::new(notify::EventKind::Modify(notify::event::ModifyKind::Data(
+                notify::event::DataChange::Content,
+            )))
+            .add_path(PathBuf::from(path)),
+        )
     }
 
-    impl tracing::Subscriber for TraceCapture {
-        fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
-            *metadata.level() <= self.target_level
-        }
-        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-            tracing::span::Id::from_u64(1)
-        }
-        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-        fn event(&self, event: &tracing::Event<'_>) {
-            if *event.metadata().level() != self.target_level {
-                return;
-            }
-            // Visit fields and look for our needle in the formatted output.
-            struct Visitor<'a> {
-                needle: &'a str,
-                matched: bool,
-            }
-            impl<'a> tracing::field::Visit for Visitor<'a> {
-                fn record_debug(
-                    &mut self,
-                    _field: &tracing::field::Field,
-                    value: &dyn std::fmt::Debug,
-                ) {
-                    let formatted = format!("{:?}", value);
-                    if formatted.contains(self.needle) {
-                        self.matched = true;
-                    }
-                }
-                fn record_str(&mut self, _field: &tracing::field::Field, value: &str) {
-                    if value.contains(self.needle) {
-                        self.matched = true;
-                    }
-                }
-            }
-            let mut v = Visitor {
-                needle: self.needle,
-                matched: false,
-            };
-            event.record(&mut v);
-            if v.matched {
-                self.hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            }
-        }
-        fn enter(&self, _: &tracing::span::Id) {}
-        fn exit(&self, _: &tracing::span::Id) {}
-    }
-
-    /// Regression test: the production watch loop calls
-    /// `collect_debounced_paths_interruptible`, which previously swallowed
-    /// `Ok(Err(_))` events silently. Verify the live path now emits the
-    /// `tracing::trace!("watcher notify error during debounce drain")` event
-    /// when the watcher backend yields an `Err` mid-debounce.
+    /// Watcher errors used to be dropped, or logged at trace, though a change
+    /// they hide is never picked up later.
     #[test]
-    fn interruptible_emits_trace_on_watcher_error() {
+    fn watcher_errors_are_kept_beside_the_changes() {
         let (tx, rx) = mpsc::channel();
         let (_stop_tx, stop_rx) = mpsc::channel::<()>();
-        let debounce = Duration::from_millis(150);
-
-        // First event: a normal Ok so the function enters debounce-drain.
-        tx.send(Ok(notify::Event {
-            kind: notify::EventKind::Modify(notify::event::ModifyKind::Data(
-                notify::event::DataChange::Content,
-            )),
-            paths: vec![PathBuf::from("/a/SKILL.md")],
-            attrs: Default::default(),
-        }))
+        tx.send(Err(notify::Error::generic("first"))).unwrap();
+        tx.send(changed_event("/a/SKILL.md")).unwrap();
+        for _ in 0..2 {
+            tx.send(Err(notify::Error::generic("repeated"))).unwrap();
+        }
+        tx.send(changed_event("/b/SKILL.md")).unwrap();
+        tx.send(Ok(
+            notify::Event::new(notify::EventKind::Other).set_flag(notify::event::Flag::Rescan)
+        ))
         .unwrap();
 
-        // Second event during the debounce window: an Err from the backend.
-        // This is the branch the bug-fix targets.
-        tx.send(Err(notify::Error::generic("simulated backend hiccup")))
-            .unwrap();
-
-        // Third event: another Ok to confirm the loop did NOT return early
-        // after seeing the Err.
-        tx.send(Ok(notify::Event {
-            kind: notify::EventKind::Modify(notify::event::ModifyKind::Data(
-                notify::event::DataChange::Content,
-            )),
-            paths: vec![PathBuf::from("/b/SKILL.md")],
-            attrs: Default::default(),
-        }))
-        .unwrap();
-
-        let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let subscriber = TraceCapture {
-            hits: hits.clone(),
-            target_level: tracing::Level::TRACE,
-            needle: "watcher notify error during debounce drain",
+        let WatchEvent::Changed(batch) =
+            collect_debounced_paths_interruptible(&rx, &stop_rx, Duration::from_millis(150))
+        else {
+            panic!("a watcher error stopped the loop");
         };
 
-        let result = tracing::subscriber::with_default(subscriber, || {
-            collect_debounced_paths_interruptible(&rx, &stop_rx, debounce)
-        });
-
-        // Behavior assertion: function did not return early; both Ok paths
-        // were aggregated despite the intervening Err.
-        match result {
-            WatchEvent::Changed(paths) => {
-                assert!(
-                    paths.contains(&PathBuf::from("/a/SKILL.md")),
-                    "expected /a/SKILL.md in aggregated paths: {:?}",
-                    paths
-                );
-                assert!(
-                    paths.contains(&PathBuf::from("/b/SKILL.md")),
-                    "expected /b/SKILL.md to be aggregated after the Err event: {:?}",
-                    paths
-                );
-            }
-            WatchEvent::Stop => panic!("interruptible loop returned Stop on watcher Err"),
-        }
-
-        // Observability assertion: the trace event was emitted exactly once
-        // for the single Err we injected. Pre-fix code had `Ok(Err(_)) => {}`
-        // and emitted nothing.
         assert_eq!(
-            hits.load(std::sync::atomic::Ordering::SeqCst),
-            1,
-            "expected exactly one trace event for the watcher Err"
+            batch.changed,
+            HashSet::from(["/a/SKILL.md".into(), "/b/SKILL.md".into()])
+        );
+        let problems: Vec<_> = batch.problems.into_iter().collect();
+        assert_eq!(
+            problems,
+            [
+                "first",
+                "repeated",
+                "too many changes at once for the file watcher"
+            ]
         );
     }
 }

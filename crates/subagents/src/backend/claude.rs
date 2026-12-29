@@ -226,9 +226,16 @@ mod tests {
     use reqwest::Url;
     use std::time::Duration;
 
+    fn adapter() -> ClaudeAdapter {
+        crate::test_support::without_adapter_env(|| {
+            ClaudeAdapter::new("claude-3-haiku-20240307".to_string())
+        })
+        .unwrap()
+    }
+
     #[test]
     fn test_claude_adapter_new() {
-        let adapter = ClaudeAdapter::new("claude-3-haiku-20240307".to_string()).unwrap();
+        let adapter = adapter();
         assert_eq!(adapter.config.model, "claude-3-haiku-20240307");
         assert_eq!(adapter.config.base_url.as_str(), DEFAULT_BASE);
         assert_eq!(
@@ -254,13 +261,13 @@ mod tests {
 
     #[test]
     fn test_claude_adapter_backend() {
-        let adapter = ClaudeAdapter::new("claude-3-haiku-20240307".to_string()).unwrap();
+        let adapter = adapter();
         assert_eq!(adapter.backend(), BackendKind::Claude);
     }
 
     #[test]
     fn test_claude_capabilities() {
-        let adapter = ClaudeAdapter::new("claude-3-haiku-20240307".to_string()).unwrap();
+        let adapter = adapter();
         let capabilities = adapter.capabilities();
 
         assert!(capabilities.supports_schema);
@@ -271,7 +278,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_claude_list_templates() {
-        let adapter = ClaudeAdapter::new("claude-3-haiku-20240307".to_string()).unwrap();
+        let adapter = adapter();
         let templates = adapter.list_templates().await.unwrap();
 
         assert_eq!(templates.len(), 1);
@@ -454,7 +461,7 @@ mod tests {
     #[tokio::test]
     async fn test_claude_run_creates_record() {
         // This test demonstrates the run flow without actually calling Claude API
-        let adapter = ClaudeAdapter::new("claude-3-haiku-20240307".to_string()).unwrap();
+        let adapter = adapter();
 
         // Note: This test shows the intended usage pattern
         // In practice, you'd need an implementation of RunStore

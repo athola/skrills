@@ -173,6 +173,12 @@ pub struct RollbackReport {
     /// Paths rollback tried to restore and could not, each with the reason.
     /// Everything else in the report was done anyway.
     pub failed: Vec<(PathBuf, String)>,
+    /// Newer snapshots passed over because their sync is still running, when
+    /// no snapshot was named.
+    pub skipped_in_use: Vec<String>,
+    /// Newer snapshots passed over because their sync changed nothing before
+    /// it was killed, when no snapshot was named.
+    pub skipped_empty: Vec<String>,
 }
 
 /// `~/.skrills/snapshots`, or `None` when no home directory is known.

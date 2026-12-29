@@ -53,6 +53,52 @@ pub fn set_env_var(key: &'static str, value: Option<&str>) -> EnvVarGuard {
     EnvVarGuard { key, previous }
 }
 
+/// A temporary, empty `HOME` for one test, with the lock of [`env_guard`] held
+/// as long as it lives. The variables that move a client's files out of `HOME`
+/// are unset, so nothing reaches the developer's own.
+///
+/// Do not call [`env_guard`] while holding one: the lock is not reentrant.
+pub struct TempHome {
+    // Dropped in this order: the variables are restored before the directory
+    // they name is deleted, and both before another test may look.
+    _vars: Vec<EnvVarGuard>,
+    dir: tempfile::TempDir,
+    _lock: MutexGuard<'static, ()>,
+}
+
+impl TempHome {
+    pub fn new() -> Self {
+        let lock = env_guard();
+        let dir = tempfile::tempdir().expect("create a temporary HOME");
+        let home = dir.path().to_str().expect("a UTF-8 temporary directory");
+        let mut vars = vec![set_env_var("HOME", Some(home))];
+        for name in [
+            "XDG_CONFIG_HOME",
+            "COPILOT_HOME",
+            "CODEX_HOME",
+            "CLAUDE_CONFIG_DIR",
+            "SKRILLS_CACHE_PATH",
+        ] {
+            vars.push(set_env_var(name, None));
+        }
+        Self {
+            _vars: vars,
+            dir,
+            _lock: lock,
+        }
+    }
+
+    pub fn path(&self) -> &std::path::Path {
+        self.dir.path()
+    }
+}
+
+impl Default for TempHome {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Standard test fixture with pre-created directory structure.
 ///
 /// Holds the tempdir and provides access to common paths.
@@ -208,6 +254,19 @@ mod tests {
 
         // Cleanup
         std::env::remove_var(KEY);
+    }
+
+    #[test]
+    fn temp_home_is_restored_before_its_directory_goes() {
+        let home = TempHome::new();
+        let path = home.path().to_path_buf();
+        assert_eq!(std::env::var_os("HOME").as_deref(), Some(path.as_os_str()));
+        assert_eq!(std::env::var_os("COPILOT_HOME"), None);
+        drop(home);
+
+        let _lock = env_guard();
+        assert_ne!(std::env::var_os("HOME").as_deref(), Some(path.as_os_str()));
+        assert!(!path.exists());
     }
 
     #[test]

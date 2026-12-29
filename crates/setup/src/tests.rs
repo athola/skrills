@@ -471,6 +471,42 @@ mod is_setup_detection_tests {
         Ok(())
     }
 
+    /// A config that does not parse may hold a registration, so it is
+    /// neither a first run nor a client to offer.
+    #[test]
+    fn a_config_that_does_not_parse_is_not_reported_as_no_setup() -> Result<()> {
+        let _guard = env_guard();
+        let temp = create_test_home()?;
+        let _home = set_test_home(&temp);
+        let _copilot = skrills_test_utils::set_env_var("COPILOT_HOME", None);
+        let _xdg = skrills_test_utils::set_env_var("XDG_CONFIG_HOME", None);
+        let _codex = skrills_test_utils::set_env_var("CODEX_HOME", None);
+        fs::create_dir_all(temp.path().join(".codex"))?;
+        fs::write(temp.path().join(".codex/config.toml"), "[unclosed\n")?;
+
+        let err = is_first_run().unwrap_err();
+        assert!(err.to_string().contains("Codex"), "{err}");
+        assert_eq!(
+            clients_to_add(setup_state())?,
+            ["Claude Code", "Copilot", "Cursor"]
+        );
+
+        let err = clients_to_add(SetupState {
+            missing: Vec::new(),
+            ..setup_state()
+        })
+        .unwrap_err();
+        assert!(err.to_string().contains("Codex"), "{err}");
+
+        // A client known to be set up settles the question.
+        fs::write(
+            temp.path().join(".claude.json"),
+            r#"{"mcpServers": {"skrills": {"command": "skrills"}}}"#,
+        )?;
+        assert!(!is_first_run()?);
+        Ok(())
+    }
+
     #[test]
     fn test_is_first_run_partial_setup() -> Result<()> {
         let _guard = env_guard();

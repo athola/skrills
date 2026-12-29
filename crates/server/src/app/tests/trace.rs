@@ -457,3 +457,22 @@ fn trace_edits_replace_skill_files_atomically() {
     assert_eq!(std::fs::read_to_string(&skill).unwrap(), "body\n");
     assert_eq!(std::fs::read_to_string(&held).unwrap(), marked);
 }
+
+#[test]
+fn disable_skill_trace_tool_passes_on_its_warnings() {
+    let temp = crate::test_support::TempHome::new();
+    let dir = temp.path().join(".codex/skills/binary");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("SKILL.md"), [0xff, 0xfe]).unwrap();
+    let service =
+        SkillService::new_with_roots_for_test(Vec::new(), Duration::from_secs(1)).unwrap();
+
+    let result = service
+        .disable_skill_trace_tool(json!({"dry_run": true}).as_object().cloned().unwrap())
+        .unwrap();
+
+    let text = &result.content[0].as_text().unwrap().text;
+    assert!(text.contains("Warning: failed to read"), "{text}");
+    let found = result.structured_content.unwrap();
+    assert_eq!(found["warnings"].as_array().unwrap().len(), 1, "{found}");
+}

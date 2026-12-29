@@ -84,6 +84,9 @@ pub struct MirrorReport {
     pub skipped: usize,
     /// Relative paths of skills that were copied (new or updated).
     pub copied_names: Vec<String>,
+    /// One message per directory that could not be read, whose agents are in
+    /// neither count.
+    pub warnings: Vec<String>,
 }
 
 /// Resolves the mirror source root, honoring `SKRILLS_MIRROR_SOURCE` when set
@@ -265,6 +268,10 @@ pub fn sync_agents_only_from_claude(
     if !claude_root.exists() {
         return Ok(report);
     }
+    let in_marketplace = |path: &Path| {
+        path.strip_prefix(claude_root)
+            .is_ok_and(|rel| rel.starts_with("plugins/marketplaces"))
+    };
 
     for entry in WalkDir::new(claude_root)
         .min_depth(1)
@@ -278,15 +285,20 @@ pub fn sync_agents_only_from_claude(
             let rel = e.path().strip_prefix(claude_root).unwrap_or(e.path());
             !is_hidden_rel_path(rel)
         })
-        .filter_map(|e| e.ok())
     {
-        if !include_marketplace {
-            let path = entry.path();
-            if let Ok(rel) = path.strip_prefix(claude_root) {
-                if rel.starts_with("plugins/marketplaces") {
-                    continue;
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(e) => {
+                if include_marketplace || !e.path().is_some_and(in_marketplace) {
+                    report
+                        .warnings
+                        .push(format!("Agents not looked for, cannot read: {e}"));
                 }
+                continue;
             }
+        };
+        if !include_marketplace && in_marketplace(entry.path()) {
+            continue;
         }
 
         if entry.file_type().is_symlink() || !entry.file_type().is_file() {
@@ -456,6 +468,30 @@ mod tests {
         assert!(!agents_root
             .join("plugins/cache/.git/agents/ghost.md")
             .exists());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sync_agents_names_a_directory_it_cannot_read() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempdir()?;
+        let claude_root = tmp.path().join("claude");
+        let closed = claude_root.join("agents/closed");
+        fs::create_dir_all(&closed)?;
+        fs::write(claude_root.join("agents/open.md"), "agent content")?;
+        fs::set_permissions(&closed, fs::Permissions::from_mode(0o000))?;
+        if fs::read_dir(&closed).is_ok() {
+            return Ok(()); // root reads it anyway
+        }
+
+        let report = sync_agents_only_from_claude(&claude_root, &tmp.path().join("agents"), false);
+        fs::set_permissions(&closed, fs::Permissions::from_mode(0o755))?;
+
+        let report = report?;
+        assert_eq!(report.copied, 1);
+        assert_eq!(report.warnings.len(), 1, "{report:?}");
+        assert!(report.warnings[0].contains("agents/closed"), "{report:?}");
         Ok(())
     }
 

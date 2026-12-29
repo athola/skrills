@@ -269,7 +269,10 @@ async fn serve_until_stopped(
 ) -> Result<()> {
     let mut signals = StopSignals::listen()?;
     let (result, signalled) = tokio::select! {
-        result = server => (result, false),
+        result = server => {
+            tracing::info!(target: "skrills::serve", "the server ended; finishing up");
+            (result, false)
+        }
         signal = signals.recv() => {
             tracing::info!(target: "skrills::serve", ?signal, "stopping the server");
             (Ok(()), true)
@@ -277,7 +280,8 @@ async fn serve_until_stopped(
     };
     tokio::spawn(async move {
         if !signalled {
-            signals.recv().await;
+            let signal = signals.recv().await;
+            tracing::info!(target: "skrills::serve", ?signal, "already stopping");
         }
         signals.exit_on_next().await;
     });

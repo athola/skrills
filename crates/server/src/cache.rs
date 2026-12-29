@@ -88,6 +88,9 @@ pub(crate) struct SkillCache {
     /// Every copy of every skill, root by root and not de-duplicated, for
     /// `skill-diff`; kept for one TTL and dropped by `invalidate()`.
     every_copy: Option<(Instant, Vec<SkillMeta>)>,
+    /// The last snapshot write failed and was reported; each rescan would
+    /// otherwise repeat the warning.
+    snapshot_write_failed: bool,
 }
 
 /// Writes the snapshot through a temporary file in the same directory, which
@@ -117,7 +120,16 @@ pub(crate) struct SkillCacheSnapshot {
 impl SkillCache {
     /// Create a new `SkillCache` with the given roots and TTL.
     pub(crate) fn new_with_ttl(roots: Vec<SkillRoot>, ttl: Duration) -> Self {
-        let snapshot_path = Self::resolve_snapshot_path();
+        Self::with_snapshot_path(roots, ttl, Self::resolve_snapshot_path())
+    }
+
+    /// As [`Self::new_with_ttl`], keeping the snapshot at `snapshot_path`, or
+    /// nowhere when that is `None`.
+    pub(crate) fn with_snapshot_path(
+        roots: Vec<SkillRoot>,
+        ttl: Duration,
+        snapshot_path: Option<PathBuf>,
+    ) -> Self {
         let mut cache = Self {
             roots,
             ttl,
@@ -129,6 +141,7 @@ impl SkillCache {
             dep_graph: RelationshipGraph::new(),
             invalidated: false,
             every_copy: None,
+            snapshot_write_failed: false,
         };
         if let Err(e) = cache.try_load_snapshot() {
             tracing::debug!(
@@ -257,7 +270,7 @@ impl SkillCache {
         Ok(())
     }
 
-    fn persist_snapshot(&self) {
+    fn persist_snapshot(&mut self) {
         if let Some(path) = self.snapshot_path() {
             let snap = SkillCacheSnapshot {
                 roots: self.roots_fingerprint(),
@@ -269,9 +282,21 @@ impl SkillCache {
                 duplicates: self.duplicates.clone(),
             };
             if let Ok(text) = serde_json::to_string(&snap) {
-                if let Err(e) = write_snapshot(&path, text.as_bytes()) {
-                    tracing::debug!(target: "skrills::startup", error=%e, "failed to persist snapshot");
-                }
+                let failed = match write_snapshot(&path, text.as_bytes()) {
+                    Ok(()) => false,
+                    Err(e) => {
+                        if !self.snapshot_write_failed {
+                            tracing::warn!(
+                                target: "skrills::startup",
+                                path = %path.display(),
+                                error = %e,
+                                "could not save the skill list; the next start will scan again"
+                            );
+                        }
+                        true
+                    }
+                };
+                self.snapshot_write_failed = failed;
             }
         }
     }
@@ -791,5 +816,52 @@ mod tests {
         for handle in handles {
             handle.join().expect("thread join");
         }
+    }
+
+    #[derive(Clone, Default)]
+    struct Captured(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Captured {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Every rescan writes the snapshot, so a disk that refuses it is reported
+    /// once, not once per scan.
+    #[test]
+    fn a_snapshot_that_cannot_be_written_is_a_warning_once() {
+        let temp = tempdir().expect("tempdir");
+        // A file where the directory should be: refused for root as well.
+        let blocker = temp.path().join("blocker");
+        fs::write(&blocker, "").expect("write blocker");
+        let mut cache = SkillCache::with_snapshot_path(
+            Vec::new(),
+            Duration::ZERO,
+            Some(blocker.join("skills-cache.json")),
+        );
+        let log = Captured::default();
+        let writer = log.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::WARN)
+            .with_writer(move || writer.clone())
+            .finish();
+
+        tracing::subscriber::with_default(subscriber, || {
+            cache.skills_with_dups().expect("scan");
+            cache.skills_with_dups().expect("scan again");
+        });
+
+        let log = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+        assert_eq!(
+            log.matches("could not save the skill list").count(),
+            1,
+            "{log}"
+        );
+        assert!(log.contains("skills-cache.json"), "{log}");
     }
 }

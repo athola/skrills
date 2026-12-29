@@ -79,19 +79,18 @@ impl WriteSession {
 
 impl Drop for WriteSession {
     fn drop(&mut self) {
-        let Some(recorder) = ACTIVE.with(|active| active.borrow_mut().take()) else {
+        let Some(Recorder {
+            dir,
+            manifest,
+            seen,
+        }) = ACTIVE.with(|active| active.borrow_mut().take())
+        else {
             return;
         };
-        // Closing the file is not enough: a process another thread is just
-        // starting shares it, and with it the lock, until it runs its own
-        // program. A rollback right after the sync then found it in use.
-        if let Err(e) = recorder.manifest.unlock() {
-            tracing::debug!(error = %e, "Could not unlock the snapshot manifest");
-        }
-        if !recorder.seen.is_empty() {
+        release_lock(&manifest, &dir);
+        if !seen.is_empty() {
             return;
         }
-        let Recorder { dir, manifest, .. } = recorder;
         // Windows keeps a file that is still open.
         drop(manifest);
         if let Err(e) = remove_tree_unrecorded(&dir) {
@@ -140,6 +139,30 @@ fn lock_for_the_session(manifest: &std::fs::File) -> std::io::Result<()> {
         }
         locked => locked,
     }
+}
+
+/// Ends the lock on `manifest`, the manifest of the snapshot in `dir`.
+///
+/// Closing the file is not enough on Unix. A process another thread is
+/// starting is a fork that shares the open file, and with it the lock, until
+/// it executes its own program. A rollback or prune in that moment would find
+/// the snapshot still in use.
+pub(crate) fn release_lock(manifest: &std::fs::File, dir: &Path) {
+    if let Some(problem) = unlock_problem(manifest.unlock(), dir) {
+        tracing::warn!("{problem}");
+    }
+}
+
+/// What to tell the user about a failed unlock. A filesystem without locks
+/// was reported when locking, and there is nothing to release on one.
+fn unlock_problem(unlocked: std::io::Result<()>, dir: &Path) -> Option<String> {
+    let error = unlocked.err()?;
+    (error.kind() != std::io::ErrorKind::Unsupported).then(|| {
+        format!(
+            "Could not unlock the snapshot {}; `sync-rollback` may find it in use for a moment: {error}",
+            dir.display()
+        )
+    })
 }
 
 /// Stores `path`'s prior state before a write or removal changes it. Does
@@ -881,8 +904,24 @@ mod tests {
         );
     }
 
-    /// A process started while the session is open shares its files until it
-    /// runs its own program, and closing ours does not end a shared lock.
+    #[test]
+    fn a_failed_unlock_names_the_snapshot_unless_there_are_no_locks() {
+        use std::io::{Error, ErrorKind};
+        let dir = Path::new("/snaps/20261113T142530Z");
+        let problem = unlock_problem(Err(Error::other("bad handle")), dir).unwrap();
+        assert!(problem.contains("/snaps/20261113T142530Z"), "{problem}");
+        assert!(problem.contains("bad handle"), "{problem}");
+        assert_eq!(
+            unlock_problem(Err(ErrorKind::Unsupported.into()), dir),
+            None
+        );
+        assert_eq!(unlock_problem(Ok(()), dir), None);
+    }
+
+    /// On Unix, a process started while the session is open shares its files
+    /// until it executes its own program, and closing ours does not end a
+    /// shared lock. No process is started here: a duplicated handle stands in
+    /// for the one it would hold.
     #[test]
     fn a_finished_session_frees_its_lock_though_a_new_process_still_shares_it() {
         let tmp = tempfile::tempdir().unwrap();

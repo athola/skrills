@@ -818,7 +818,36 @@ mod tests {
     use super::*;
     use clap::Parser;
 
-    use skrills_test_utils::{env_guard, set_env_var};
+    use skrills_test_utils::{env_guard, set_env_var, EnvVarGuard};
+    use std::sync::MutexGuard;
+
+    /// Every variable `serve` takes an argument from, unset, so a parse reads
+    /// only the command line and what the test itself sets.
+    struct NoServeEnv {
+        // Restored before the lock is released.
+        _vars: Vec<EnvVarGuard>,
+        _lock: MutexGuard<'static, ()>,
+    }
+
+    fn no_serve_env() -> NoServeEnv {
+        let lock = env_guard();
+        let vars = [
+            "SKRILLS_CACHE_TTL_MS",
+            "SKRILLS_TRACE_WIRE",
+            "SKRILLS_HTTP",
+            "SKRILLS_AUTH_TOKEN",
+            "SKRILLS_TLS_CERT",
+            "SKRILLS_TLS_KEY",
+            "SKRILLS_CORS_ORIGINS",
+            "SKRILLS_ALLOWED_HOSTS",
+            "SKRILLS_TLS_AUTO",
+        ]
+        .map(|name| set_env_var(name, None));
+        NoServeEnv {
+            _vars: vars.into(),
+            _lock: lock,
+        }
+    }
 
     #[test]
     fn parse_defaults_to_serve_when_no_subcommand() {
@@ -828,9 +857,8 @@ mod tests {
 
     #[test]
     fn parse_serve_arguments() {
-        let _guard = env_guard();
+        let _guard = no_serve_env();
         // Ensure env var is cleared so default (None) is used
-        let _env = set_env_var("SKRILLS_AUTH_TOKEN", None);
 
         let cli = Cli::try_parse_from([
             "skrills",
@@ -880,6 +908,7 @@ mod tests {
 
     #[test]
     fn parse_serve_with_security_arguments() {
+        let _guard = no_serve_env();
         let cli = Cli::try_parse_from([
             "skrills",
             "serve",
@@ -923,7 +952,7 @@ mod tests {
 
     #[test]
     fn parse_serve_auth_token_from_env() {
-        let _guard = env_guard();
+        let _guard = no_serve_env();
         let _env = set_env_var("SKRILLS_AUTH_TOKEN", Some("env-secret-token"));
 
         let cli = Cli::try_parse_from(["skrills", "serve", "--http", "0.0.0.0:8080"])
@@ -939,6 +968,7 @@ mod tests {
 
     #[test]
     fn parse_serve_with_tls_auto() {
+        let _guard = no_serve_env();
         let cli =
             Cli::try_parse_from(["skrills", "serve", "--http", "127.0.0.1:3000", "--tls-auto"])
                 .expect("serve with tls-auto should parse");
@@ -953,7 +983,7 @@ mod tests {
 
     #[test]
     fn parse_serve_tls_paths_from_env() {
-        let _guard = env_guard();
+        let _guard = no_serve_env();
         let _cert_env = set_env_var("SKRILLS_TLS_CERT", Some("/env/cert.pem"));
         let _key_env = set_env_var("SKRILLS_TLS_KEY", Some("/env/key.pem"));
 
@@ -976,7 +1006,7 @@ mod tests {
     /// arrive from the flag and from the environment the config file writes.
     #[test]
     fn parse_serve_allowed_hosts_from_flag_and_env() {
-        let _guard = env_guard();
+        let _guard = no_serve_env();
 
         let cli = Cli::try_parse_from([
             "skrills",
@@ -1011,7 +1041,7 @@ mod tests {
 
     #[test]
     fn parse_serve_cors_from_env() {
-        let _guard = env_guard();
+        let _guard = no_serve_env();
         let _cors_env = set_env_var(
             "SKRILLS_CORS_ORIGINS",
             Some("http://localhost:3000,https://example.com"),
@@ -1624,9 +1654,7 @@ mod tests {
 
     #[test]
     fn tls_cert_requires_tls_key() {
-        let _guard = env_guard();
-        let _cert_env = set_env_var("SKRILLS_TLS_CERT", None);
-        let _key_env = set_env_var("SKRILLS_TLS_KEY", None);
+        let _guard = no_serve_env();
 
         let result = Cli::try_parse_from(["skrills", "serve", "--tls-cert", "/path/cert.pem"]);
         assert!(
@@ -1637,9 +1665,7 @@ mod tests {
 
     #[test]
     fn tls_key_requires_tls_cert() {
-        let _guard = env_guard();
-        let _cert_env = set_env_var("SKRILLS_TLS_CERT", None);
-        let _key_env = set_env_var("SKRILLS_TLS_KEY", None);
+        let _guard = no_serve_env();
 
         let result = Cli::try_parse_from(["skrills", "serve", "--tls-key", "/path/key.pem"]);
         assert!(
@@ -1825,8 +1851,7 @@ mod tests {
 
     #[test]
     fn parse_serve_list_tools_flag() {
-        let _guard = env_guard();
-        let _env = set_env_var("SKRILLS_AUTH_TOKEN", None);
+        let _guard = no_serve_env();
 
         let cli = Cli::try_parse_from(["skrills", "serve", "--list-tools"])
             .expect("serve --list-tools should parse");
@@ -1841,6 +1866,7 @@ mod tests {
 
     #[test]
     fn parse_serve_with_open_flag() {
+        let _guard = no_serve_env();
         let cli = Cli::try_parse_from(["skrills", "serve", "--http", "127.0.0.1:3000", "--open"])
             .expect("serve with --open should parse");
 
@@ -1998,6 +2024,7 @@ mod tests {
 
     #[test]
     fn parse_serve_open_without_http_is_error() {
+        let _guard = no_serve_env();
         let result = Cli::try_parse_from(["skrills", "serve", "--open"]);
         assert!(
             result.is_err(),

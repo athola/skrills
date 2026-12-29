@@ -12,7 +12,13 @@ use rmcp::model::{CallToolResult, ContentBlock};
 use serde_json::{json, Map as JsonMap, Value};
 use skrills_state::home_dir;
 use std::fs;
+use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+/// A skill left out of a tool's results because its file could not be read.
+pub(crate) fn unreadable_skill(path: &Path, error: &std::io::Error) -> Value {
+    json!({ "path": path.display().to_string(), "error": error.to_string() })
+}
 
 impl SkillService {
     /// Parse the trace target from tool arguments.
@@ -48,7 +54,10 @@ impl SkillService {
     ///
     /// A `CallToolResult` containing:
     /// - Summary text with validation counts
-    /// - Structured JSON array of validation results per skill
+    /// - Structured JSON array of validation results per skill; one that could
+    ///   not be auto-fixed has an `autofix_error`
+    /// - `unreadable`: the `path` and `error` of every skill left out because
+    ///   its file could not be read
     pub(crate) fn validate_skills_tool(
         &self,
         args: JsonMap<String, Value>,
@@ -101,17 +110,21 @@ impl SkillService {
         let mut claude_valid = 0usize;
         let mut codex_valid = 0usize;
         let mut copilot_valid = 0usize;
+        let mut unreadable = Vec::new();
+        let mut autofix_failures = 0usize;
 
         for meta in &skills {
             let mut content = match fs::read_to_string(&meta.path) {
                 Ok(c) => c,
                 Err(e) => {
                     tracing::warn!(path = %meta.path.display(), error = %e, "Failed to read skill file during validation, skipping");
+                    unreadable.push(unreadable_skill(&meta.path, &e));
                     continue;
                 }
             };
             let mut result = validate_skill(&meta.path, &content, validation_target);
             let mut autofixed_skill = false;
+            let mut autofix_error = None;
 
             if autofix
                 && ((checks_codex && !result.codex_valid)
@@ -141,6 +154,8 @@ impl SkillService {
                     }
                     Err(e) => {
                         tracing::warn!(path = %meta.path.display(), error = %e, "Autofix failed for skill");
+                        autofix_failures += 1;
+                        autofix_error = Some(e);
                     }
                 }
             }
@@ -234,6 +249,9 @@ impl SkillService {
                         "suggestion": i.suggestion
                     })).collect::<Vec<_>>()
                 });
+                if let Some(error) = autofix_error {
+                    skill_json["autofix_error"] = json!(error);
+                }
 
                 if check_dependencies {
                     // Defensive pattern: while json!({}) always produces Value::Object,
@@ -272,6 +290,12 @@ impl SkillService {
             if autofixed > 0 {
                 base = format!("{base}\nAuto-fixed {autofixed} skills");
             }
+            if autofix_failures > 0 {
+                base = format!("{base}\nCould not auto-fix {autofix_failures} skills");
+            }
+            if !unreadable.is_empty() {
+                base = format!("{base}\nCould not read {} skills", unreadable.len());
+            }
             if check_dependencies && total_dep_issues > 0 {
                 base = format!("{base}\nFound {total_dep_issues} dependency issues");
             }
@@ -287,6 +311,7 @@ impl SkillService {
             "target": target_str,
             "autofix": autofix,
             "autofixed": autofixed,
+            "unreadable": unreadable,
             "results": results
         });
 
@@ -703,7 +728,9 @@ impl SkillService {
     ///
     /// # Returns
     ///
-    /// A `CallToolResult` with removal summary and list of removed directories.
+    /// A `CallToolResult` with removal summary, the list of removed
+    /// directories, and `warnings` for skills that could not be read and may
+    /// still hold markers.
     pub(crate) fn disable_skill_trace_tool(
         &self,
         args: JsonMap<String, Value>,
@@ -711,14 +738,23 @@ impl SkillService {
         let target = Self::parse_trace_target(&args)?;
         let dry_run = bool_arg(Some(&args), "dry_run")?;
         let home = home_dir()?;
-        let removed = skill_trace::disable_trace(&home, target, dry_run)?;
+        let report = skill_trace::disable_trace(&home, target, dry_run)?;
 
+        let mut text = format!(
+            "{} trace/probe skill directories",
+            if dry_run { "Would remove" } else { "Removed" }
+        );
+        for warning in &report.warnings {
+            text.push_str("\n  Warning: ");
+            text.push_str(warning);
+        }
         Ok(tool_ok(
-            vec![ContentBlock::text(format!(
-                "{} trace/probe skill directories",
-                if dry_run { "Would remove" } else { "Removed" }
-            ))],
-            Some(json!({ "dry_run": dry_run, "removed": removed })),
+            vec![ContentBlock::text(text)],
+            Some(json!({
+                "dry_run": dry_run,
+                "removed": report.removed,
+                "warnings": report.warnings
+            })),
         ))
     }
 

@@ -43,8 +43,8 @@ fn validate_skills_tool_autofix_adds_frontmatter() {
 
 #[test]
 fn create_skill_rejects_path_like_names() {
-    let service =
-        SkillService::new_with_ttl(Vec::new(), Duration::from_secs(1)).expect("create service");
+    let service = SkillService::new_with_roots_for_test(Vec::new(), Duration::from_secs(1))
+        .expect("create service");
     let args = json!({
         "name": "../escape",
         "description": "invalid",
@@ -613,4 +613,51 @@ fn skill_diff_reports_a_copy_it_cannot_read() {
             .contains("UTF-8"),
         "{found}"
     );
+}
+
+/// Skills left out of the counts, and skills autofix could not repair, are in
+/// the result, not only in the server's log.
+#[test]
+fn validate_skills_names_what_it_could_not_read_or_fix() {
+    let temp = crate::test_support::TempHome::new();
+    let root = temp.path().join("skills");
+    write_skill_file(&root, "binary", "");
+    let binary = root.join("binary/SKILL.md");
+    std::fs::write(&binary, [0xff, 0xfe]).unwrap();
+    write_skill_file(&root, "broken", "---\nname: [\n---\nbody\n");
+    let service = SkillService::new_with_ttl(vec![root], Duration::from_secs(1)).unwrap();
+
+    let result = service
+        .validate_skills_tool(args(
+            json!({"target": "codex", "autofix": true, "errors_only": true}),
+        ))
+        .unwrap();
+
+    let text = result.content[0].as_text().unwrap().text.clone();
+    assert!(text.contains("Could not read 1 skills"), "{text}");
+    assert!(text.contains("Could not auto-fix 1 skills"), "{text}");
+    let found = result.structured_content.unwrap();
+    assert_eq!(found["validated"], 1, "{found}");
+    assert_eq!(found["unreadable"][0]["path"], binary.to_str().unwrap());
+    let error = found["unreadable"][0]["error"].as_str().unwrap();
+    assert!(error.contains("UTF-8"), "{found}");
+    assert_eq!(found["results"][0]["autofixed"], false, "{found}");
+    assert!(
+        !found["results"][0]["autofix_error"]
+            .as_str()
+            .unwrap()
+            .is_empty(),
+        "{found}"
+    );
+}
+
+/// Nothing a test does through this helper reaches the developer's own files.
+#[test]
+fn the_test_service_leaves_no_skill_list_behind() {
+    let temp = crate::test_support::TempHome::new();
+    let service = service_for(Vec::new());
+
+    service.current_skills_with_dups().unwrap();
+
+    assert_eq!(std::fs::read_dir(temp.path()).unwrap().count(), 0);
 }

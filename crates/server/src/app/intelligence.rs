@@ -1074,11 +1074,11 @@ fn load_usage_events(home: &Path) -> Vec<skrills_intelligence::usage::SkillUsage
     match parse_codex_skills_history(&codex_skills_history) {
         Ok(history_events) => codex_events = history_events,
         Err(e) => {
-            tracing::debug!(
-                error = %e,
-                path = %codex_skills_history.display(),
-                "Could not parse Codex skills history, trying sessions"
+            tracing::warn!(
+                error = %format!("{e:#}"),
+                "Could not read the Codex skills history; using the sessions instead"
             );
+            load_errors.push(format!("Codex skills history: {e:#}"));
         }
     }
 
@@ -1285,9 +1285,20 @@ fn default_skill_target_dir() -> PathBuf {
         return PathBuf::from("skills");
     };
 
-    let claude_setup = setup::is_setup(setup::Client::Claude).unwrap_or(false);
-    let codex_setup = setup::is_setup(setup::Client::Codex).unwrap_or(false);
-    select_default_skill_root(&home, claude_setup, codex_setup)
+    let is_setup = |client| {
+        setup::is_setup(client).unwrap_or_else(|e| {
+            tracing::warn!(
+                error = %format!("{e:#}"),
+                "Cannot tell whether a client is set up; choosing the skill directory as if it is not"
+            );
+            false
+        })
+    };
+    select_default_skill_root(
+        &home,
+        is_setup(setup::Client::Claude),
+        is_setup(setup::Client::Codex),
+    )
 }
 
 pub(crate) fn resolve_project_dir(project_dir: Option<&str>, context: &str) -> Option<PathBuf> {

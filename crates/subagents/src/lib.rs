@@ -30,6 +30,25 @@ mod test_support {
             .unwrap();
         assert!(status.success(), "writing {}", path.display());
     }
+
+    /// Runs `body` holding the environment lock, with every variable the HTTP
+    /// adapters read when they are built unset.
+    pub(crate) fn without_adapter_env<T>(body: impl FnOnce() -> T) -> T {
+        let _lock = skrills_test_utils::env_guard();
+        let _unset = [
+            "SKRILLS_CODEX_API_KEY",
+            "SKRILLS_CODEX_BASE_URL",
+            "SKRILLS_CODEX_MODEL",
+            "SKRILLS_CODEX_TIMEOUT_MS",
+            "SKRILLS_CLAUDE_API_KEY",
+            "SKRILLS_CLAUDE_BASE_URL",
+            "SKRILLS_CLAUDE_MODEL",
+            "SKRILLS_CLAUDE_TIMEOUT_MS",
+            "SKRILLS_CLAUDE_MAX_TOKENS",
+        ]
+        .map(|name| skrills_test_utils::set_env_var(name, None));
+        body()
+    }
 }
 
 pub use registry::{AgentRegistry, CachedAgent};

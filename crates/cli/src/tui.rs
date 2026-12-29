@@ -52,6 +52,7 @@ fn mirror_to_codex(skip_existing_commands: bool, include_marketplace: bool) -> R
         &home.join(".codex/agents"),
         include_marketplace,
     )?;
+    crate::commands::print_agent_warnings(&agent_report);
     let codex_report = skrills_sync::sync_claude_skills_to_codex(
         &mirror_source_root(&home),
         &home,

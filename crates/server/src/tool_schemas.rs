@@ -99,6 +99,11 @@ fn validate_skills_output_schema() -> Arc<JsonMap<String, serde_json::Value>> {
                 "items": { "type": "object" },
                 "description": "Validation results per skill"
             },
+            "unreadable": {
+                "type": "array",
+                "items": { "type": "object" },
+                "description": "Path and error of each skill left out because its file could not be read"
+            },
             "check_dependencies": { "type": "boolean" },
             "total_dependency_issues": { "type": "integer" }
         }),

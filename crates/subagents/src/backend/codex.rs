@@ -217,13 +217,15 @@ impl BackendAdapter for CodexAdapter {
 mod tests {
     use super::*;
     use reqwest::Url;
-    use serial_test::serial;
     use std::time::Duration;
 
+    fn adapter() -> CodexAdapter {
+        crate::test_support::without_adapter_env(|| CodexAdapter::new("gpt-4".to_string())).unwrap()
+    }
+
     #[test]
-    #[serial]
     fn test_codex_adapter_new() {
-        let adapter = CodexAdapter::new("gpt-4".to_string()).unwrap();
+        let adapter = adapter();
         assert_eq!(adapter.config.model, "gpt-4");
         assert_eq!(adapter.config.base_url.as_str(), DEFAULT_BASE);
         assert_eq!(
@@ -248,16 +250,14 @@ mod tests {
     }
 
     #[test]
-    #[serial]
     fn test_codex_adapter_backend() {
-        let adapter = CodexAdapter::new("gpt-4".to_string()).unwrap();
+        let adapter = adapter();
         assert_eq!(adapter.backend(), BackendKind::Codex);
     }
 
     #[test]
-    #[serial]
     fn test_codex_capabilities() {
-        let adapter = CodexAdapter::new("gpt-4".to_string()).unwrap();
+        let adapter = adapter();
         let capabilities = adapter.capabilities();
 
         assert!(capabilities.supports_schema);
@@ -267,9 +267,8 @@ mod tests {
     }
 
     #[tokio::test]
-    #[serial]
     async fn test_codex_list_templates() {
-        let adapter = CodexAdapter::new("gpt-4".to_string()).unwrap();
+        let adapter = adapter();
         let templates = adapter.list_templates().await.unwrap();
 
         assert_eq!(templates.len(), 1);
@@ -520,15 +519,8 @@ mod tests {
 
     // Integration-style tests that demonstrate usage patterns
     #[tokio::test]
-    #[serial]
     async fn test_codex_run_creates_record() {
-        // Isolate from host env to prevent leaking real API keys into the assertion
-        let _key_guard = skrills_test_utils::set_env_var("OPENAI_API_KEY", None);
-        let _codex_guard = skrills_test_utils::set_env_var("CODEX_API_KEY", None);
-        // The variable the adapter actually reads.
-        let _skrills_guard = skrills_test_utils::set_env_var("SKRILLS_CODEX_API_KEY", None);
-
-        let adapter = CodexAdapter::new("gpt-4".to_string()).unwrap();
+        let adapter = adapter();
 
         let _request = RunRequest {
             backend: BackendKind::Codex,

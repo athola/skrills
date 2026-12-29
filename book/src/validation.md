@@ -98,6 +98,10 @@ When running as an MCP server (`skrills serve`), the `validate-skills` tool prov
 }
 ```
 
+A skill whose file cannot be read is left out of the counts and listed under
+`unreadable` with its `path` and `error`. A skill that could not be auto-fixed
+has an `autofix_error` in its entry under `results`.
+
 ## Common Validation Issues
 
 Common validation failures often stem from missing YAML frontmatter, specifically the `name` or `description` fields required by Codex. Other issues include names exceeding 100 characters or descriptions longer than 500 characters. You can resolve most of these automatically with the `--autofix` flag, or by manually adding the required fields.

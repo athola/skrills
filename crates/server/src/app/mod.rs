@@ -18,7 +18,7 @@ mod offline;
 mod research;
 mod skill_metrics;
 mod skill_recommendations;
-mod tools;
+pub(crate) mod tools;
 pub use crate::cache::build_dependency_graph;
 pub use skill_metrics::compute_skill_metrics;
 pub use skill_recommendations::rank_skill_recommendations;
@@ -248,11 +248,9 @@ impl SkillService {
         }
     }
 
-    /// Test-only helper to build a service from explicit roots without
-    /// re-evaluating environment-driven discovery order. This prevents tests
-    /// that persist snapshots from becoming brittle when environment or
-    /// priority configuration shifts between snapshot creation and service
-    /// construction.
+    /// Test-only helper to build a service from explicit roots, whatever the
+    /// environment names, that saves no skill list. It writes nothing under
+    /// `HOME`, so a test may use it without redirecting that.
     #[cfg(test)]
     fn new_with_roots_for_test(roots: Vec<SkillRoot>, ttl: Duration) -> Result<Self> {
         let build_started = Instant::now();
@@ -268,8 +266,8 @@ impl SkillService {
         );
         #[cfg(feature = "subagents")]
         let subagents = {
-            // Nothing under `HOME`: another test may point it at a temporary
-            // directory that is being deleted.
+            // The run store stays in memory and no agents are discovered: `HOME`
+            // may be another test's temporary directory, about to be deleted.
             let service = Arc::new(SubagentService::with_store_and_registry(
                 Arc::new(skrills_subagents::store::MemRunStore::default()),
                 skrills_subagents::BackendKind::Codex,
@@ -279,7 +277,8 @@ impl SkillService {
             service
         };
         Ok(Self {
-            cache: Arc::new(Mutex::new(SkillCache::new_with_ttl(roots, ttl))),
+            // No snapshot file: the default one is the developer's own.
+            cache: Arc::new(Mutex::new(SkillCache::with_snapshot_path(roots, ttl, None))),
             #[cfg(feature = "subagents")]
             subagents: Some(subagents),
             mcp_registry,

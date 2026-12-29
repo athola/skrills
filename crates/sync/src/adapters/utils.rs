@@ -5,7 +5,8 @@ use crate::error::SyncError;
 use crate::Result;
 use sha2::{Digest, Sha256};
 use skrills_snapshot::KillSwitch;
-use std::path::Path;
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
 use tracing::{debug, warn};
 use walkdir::WalkDir;
 
@@ -150,11 +151,48 @@ pub fn sanitize_name_segments(name: &str) -> String {
 /// checkpoint or log inside a skill directory could exhaust memory.
 pub(crate) const MAX_MODULE_FILE_BYTES: u64 = 16 * 1024 * 1024;
 
+thread_local! {
+    /// Where [`noting_unread_files`] gathers what the readers it runs leave
+    /// out; `None` outside it.
+    static UNREAD: RefCell<Option<Vec<UnreadFile>>> = const { RefCell::new(None) };
+}
+
+/// A companion file or directory [`collect_module_files`] left out of the
+/// skill in `skill_dir`.
+pub(crate) struct UnreadFile {
+    pub(crate) skill_dir: PathBuf,
+    pub(crate) message: String,
+}
+
+/// Runs `read` and also returns what [`collect_module_files`] had to leave out
+/// meanwhile. The readers return only the skills themselves, so a sync would
+/// otherwise report an incomplete copy as a full one.
+pub(crate) fn noting_unread_files<T>(read: impl FnOnce() -> T) -> (T, Vec<UnreadFile>) {
+    let outer = UNREAD.with(|unread| unread.borrow_mut().replace(Vec::new()));
+    let result = read();
+    let noted = UNREAD.with(|unread| std::mem::replace(&mut *unread.borrow_mut(), outer));
+    (result, noted.unwrap_or_default())
+}
+
+fn note_unread(skill_dir: &Path, what: std::fmt::Arguments<'_>) {
+    let message = format!("Skill {} is incomplete: {what}", skill_dir.display());
+    warn!("{message}");
+    UNREAD.with(|unread| {
+        if let Some(noted) = unread.borrow_mut().as_mut() {
+            noted.push(UnreadFile {
+                skill_dir: skill_dir.to_path_buf(),
+                message,
+            });
+        }
+    });
+}
+
 /// Collects companion files from a skill directory (files other than SKILL.md).
 ///
 /// Symlinks are not followed: a link inside a skill can point anywhere, and
 /// following it copied its target into every other tool's directory. Files
-/// over [`MAX_MODULE_FILE_BYTES`] are skipped with a warning.
+/// over [`MAX_MODULE_FILE_BYTES`], and files and directories that cannot be
+/// read, are left out with a warning.
 pub fn collect_module_files(skill_dir: &Path) -> Vec<ModuleFile> {
     let mut modules = Vec::new();
 
@@ -170,11 +208,7 @@ pub fn collect_module_files(skill_dir: &Path) -> Vec<ModuleFile> {
         let entry = match entry {
             Ok(e) => e,
             Err(e) => {
-                debug!(
-                    error = %e,
-                    path = ?e.path(),
-                    "Skipping directory entry due to traversal error"
-                );
+                note_unread(skill_dir, format_args!("part of it cannot be read: {e}"));
                 continue;
             }
         };
@@ -197,11 +231,13 @@ pub fn collect_module_files(skill_dir: &Path) -> Vec<ModuleFile> {
 
             if let Ok(meta) = entry.metadata() {
                 if meta.len() > MAX_MODULE_FILE_BYTES {
-                    warn!(
-                        path = %path.display(),
-                        bytes = meta.len(),
-                        limit = MAX_MODULE_FILE_BYTES,
-                        "Skipping module file over the size limit"
+                    note_unread(
+                        skill_dir,
+                        format_args!(
+                            "{} is left out, {} bytes is over the limit of {MAX_MODULE_FILE_BYTES}",
+                            rel_path.display(),
+                            meta.len()
+                        ),
                     );
                     continue;
                 }
@@ -209,10 +245,9 @@ pub fn collect_module_files(skill_dir: &Path) -> Vec<ModuleFile> {
             let content = match std::fs::read(path) {
                 Ok(c) => c,
                 Err(e) => {
-                    warn!(
-                        path = %path.display(),
-                        error = %e,
-                        "Skipping unreadable module file"
+                    note_unread(
+                        skill_dir,
+                        format_args!("{} cannot be read: {e}", rel_path.display()),
                     );
                     continue;
                 }
@@ -268,6 +303,25 @@ pub(crate) const BACKUP_SUFFIX: &str = ".skrills-bak";
 
 /// Distinguishes temp files made by concurrent writes in one process.
 static TEMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The directory of `path` and a hidden, unused name in it, for a file that
+/// is written there and then renamed over `path`. Nothing is created.
+fn temp_sibling(path: &Path) -> (PathBuf, PathBuf) {
+    let parent = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+        _ => PathBuf::from("."),
+    };
+    let file_name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let tmp = parent.join(format!(
+        ".{file_name}.skrills-tmp-{}-{}",
+        std::process::id(),
+        TEMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    (parent, tmp)
+}
 
 /// Replaces `path` with `bytes` so a reader sees either the old file or the
 /// new one, never a truncated or interleaved mix.
@@ -344,21 +398,8 @@ pub(crate) fn atomic_write_unrecorded(
     use std::io::Write;
 
     let dest = resolve_destination(path)?;
-    let parent = match dest.parent() {
-        Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
-        _ => std::path::PathBuf::from("."),
-    };
+    let (parent, tmp) = temp_sibling(&dest);
     std::fs::create_dir_all(&parent)?;
-
-    let file_name = dest
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let tmp = parent.join(format!(
-        ".{file_name}.skrills-tmp-{}-{}",
-        std::process::id(),
-        TEMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
 
     let existing_perms = std::fs::metadata(&dest).ok().map(|m| m.permissions());
 
@@ -437,20 +478,8 @@ pub(crate) fn remove_tree_unrecorded(path: &Path) -> std::io::Result<()> {
 #[cfg(unix)]
 pub(crate) fn replace_with_symlink(path: &Path, target: &Path) -> std::io::Result<()> {
     crate::write_session::record_before_write(path)?;
-    let parent = match path.parent() {
-        Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
-        _ => std::path::PathBuf::from("."),
-    };
+    let (parent, tmp) = temp_sibling(path);
     create_dir_all(&parent)?;
-    let file_name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let tmp = parent.join(format!(
-        ".{file_name}.skrills-tmp-{}-{}",
-        std::process::id(),
-        TEMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
     std::os::unix::fs::symlink(target, &tmp)?;
     let renamed = std::fs::rename(&tmp, path);
     if renamed.is_err() {
@@ -475,20 +504,8 @@ pub(crate) fn replace_file_unrecorded(
 ) -> std::io::Result<()> {
     use std::io::Write;
 
-    let parent = match path.parent() {
-        Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
-        _ => std::path::PathBuf::from("."),
-    };
+    let (parent, tmp) = temp_sibling(path);
     std::fs::create_dir_all(&parent)?;
-    let file_name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let tmp = parent.join(format!(
-        ".{file_name}.skrills-tmp-{}-{}",
-        std::process::id(),
-        TEMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
     let written = (|| {
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create_new(true);

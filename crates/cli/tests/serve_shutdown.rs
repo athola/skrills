@@ -11,6 +11,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, Command, ExitStatus, Stdio};
+use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
 
 const BIN: &str = env!("CARGO_BIN_EXE_skrills");
@@ -99,6 +100,26 @@ impl Server {
         (addr, stderr)
     }
 
+    /// The server's log from here on. A thread keeps reading it, so the server
+    /// never blocks on a full pipe.
+    fn log(&mut self) -> Log {
+        let stderr = BufReader::new(self.child.stderr.take().unwrap());
+        let (send, lines) = channel();
+        std::thread::spawn(move || {
+            for line in stderr.lines().map_while(Result::ok) {
+                let _ = send.send(line);
+            }
+        });
+        Log(lines)
+    }
+
+    /// A stuck server stays up. This can only wait and look: a second is long
+    /// enough to notice one that is not stuck, and a slow machine cannot fail it.
+    fn assert_still_running(&mut self, why: &str) {
+        std::thread::sleep(Duration::from_secs(1));
+        assert!(self.child.try_wait().unwrap().is_none(), "{why}");
+    }
+
     fn path(&self, name: &str) -> PathBuf {
         self.home.path().join(name)
     }
@@ -149,6 +170,23 @@ impl Server {
         assert!(runs.contains("\"Failed\""), "{runs}");
         assert!(runs.contains("interrupted"), "{runs}");
         assert!(self.path(".skrills/analytics_cache.json").exists());
+    }
+}
+
+struct Log(Receiver<String>);
+
+impl Log {
+    /// Waits for the server to log `text`.
+    fn wait_for(&self, text: &str) {
+        let end = Instant::now() + DEADLINE;
+        loop {
+            let left = end.saturating_duration_since(Instant::now());
+            match self.0.recv_timeout(left) {
+                Ok(line) if line.contains(text) => return,
+                Ok(_) => {}
+                Err(e) => panic!("the server never logged {text:?}: {e}"),
+            }
+        }
     }
 }
 
@@ -221,9 +259,7 @@ fn sighup_is_ignored_under_nohup() {
     let run = server.wait_for_run();
 
     assert!(signal(server.child.id(), "HUP"));
-    std::thread::sleep(Duration::from_secs(1));
-
-    assert!(server.child.try_wait().unwrap().is_none());
+    server.assert_still_running("SIGHUP stopped the server");
     for pid in &run {
         assert!(signal(*pid, "0"), "{pid} was stopped");
     }
@@ -313,13 +349,11 @@ fn server_with_a_stuck_shutdown() -> Server {
 #[test]
 fn a_second_signal_ends_a_stuck_shutdown() {
     let mut server = server_with_a_stuck_shutdown();
+    let log = server.log();
 
     assert!(signal(server.child.id(), "TERM"));
-    std::thread::sleep(Duration::from_secs(2));
-    assert!(
-        server.child.try_wait().unwrap().is_none(),
-        "the first signal starts an orderly shutdown, which is stuck here"
-    );
+    log.wait_for("stopping the server");
+    server.assert_still_running("the first signal starts an orderly shutdown, which is stuck here");
     assert!(signal(server.child.id(), "TERM"));
 
     let status = server.wait_for_exit();
@@ -331,15 +365,13 @@ fn a_second_signal_ends_a_stuck_shutdown() {
 #[test]
 fn a_signal_after_stdin_closed_lets_the_shutdown_finish() {
     let mut server = server_with_a_stuck_shutdown();
+    let log = server.log();
 
     drop(server.child.stdin.take());
-    std::thread::sleep(Duration::from_secs(1));
+    log.wait_for("the server ended");
     assert!(signal(server.child.id(), "TERM"));
-    std::thread::sleep(Duration::from_secs(1));
-    assert!(
-        server.child.try_wait().unwrap().is_none(),
-        "the signal ended a shutdown that was already under way"
-    );
+    log.wait_for("already stopping");
+    server.assert_still_running("the signal ended a shutdown that was already under way");
     assert!(signal(server.child.id(), "TERM"));
 
     let status = server.wait_for_exit();

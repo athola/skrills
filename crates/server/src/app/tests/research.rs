@@ -16,7 +16,8 @@ use std::time::Duration;
 /// THEN it returns applicable principles
 #[test]
 fn resolve_contradiction_returns_principles() {
-    let service = SkillService::new_with_ttl(Vec::new(), Duration::from_secs(1)).unwrap();
+    let service =
+        SkillService::new_with_roots_for_test(Vec::new(), Duration::from_secs(1)).unwrap();
 
     let args = json!({
         "improve": "performance",
@@ -51,7 +52,8 @@ fn resolve_contradiction_returns_principles() {
 /// THEN it returns an error
 #[test]
 fn resolve_contradiction_rejects_unknown_parameter() {
-    let service = SkillService::new_with_ttl(Vec::new(), Duration::from_secs(1)).unwrap();
+    let service =
+        SkillService::new_with_roots_for_test(Vec::new(), Duration::from_secs(1)).unwrap();
 
     let args = json!({
         "improve": "speed_of_light",
@@ -77,7 +79,8 @@ fn resolve_contradiction_rejects_unknown_parameter() {
 /// THEN it returns an error for each missing param
 #[test]
 fn resolve_contradiction_requires_both_params() {
-    let service = SkillService::new_with_ttl(Vec::new(), Duration::from_secs(1)).unwrap();
+    let service =
+        SkillService::new_with_roots_for_test(Vec::new(), Duration::from_secs(1)).unwrap();
 
     // Missing 'degrades'
     let args = json!({"improve": "performance"})
@@ -101,7 +104,8 @@ fn resolve_contradiction_requires_both_params() {
 /// THEN parsing succeeds (no error)
 #[test]
 fn resolve_contradiction_accepts_all_parameters() {
-    let service = SkillService::new_with_ttl(Vec::new(), Duration::from_secs(1)).unwrap();
+    let service =
+        SkillService::new_with_roots_for_test(Vec::new(), Duration::from_secs(1)).unwrap();
 
     let all_params = [
         "performance",
