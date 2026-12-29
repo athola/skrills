@@ -66,6 +66,9 @@ When running as an MCP server (`skrills serve`), the `analyze-skills` tool provi
 }
 ```
 
+A skill whose file cannot be read is left out of the totals and listed under
+`unreadable` with its `path` and `error`.
+
 ## Best Practices
 
 Establish a budget for maximum skill token counts and review them regularly, especially after major updates. Focus your optimization efforts on frequently used skills where the savings will have the most impact. Always verify that skills still function correctly after any refactoring to reduce size.

@@ -31,7 +31,9 @@ skrills validate --format json --errors-only  # Machine-readable output
 `validate` exits non-zero when any skill has an error, cannot be read, or
 could not be auto-fixed, so a script or CI step can gate on the exit code.
 `--watch` keeps running and prints results as files change, so it refuses
-`--autofix` and `--format json`.
+`--autofix` and `--format json`. When the file watcher itself reports an error
+it prints a warning, since a change may have been missed; save the file again
+or run `skrills validate`.
 
 ### analyze
 
@@ -227,7 +229,11 @@ snapshot is kept after a rollback.
 While a sync is still writing its snapshot, `sync-rollback` skips it and
 picks the newest finished one, refuses it by name, and pruning leaves it
 alone. A sync that was killed releases its snapshot at once, so it can be
-rolled back.
+rolled back. One killed before it changed anything leaves an empty snapshot,
+which is skipped too. The output names every snapshot skipped. When all of
+them are empty there is nothing to undo, and `sync-rollback` says so and
+exits non-zero. A snapshot whose manifest cannot be read is never skipped:
+that is an error, so an older sync is not undone by mistake.
 
 Snapshots older than 30 days are pruned at the start of the next sync. Set
 `SKRILLS_SNAPSHOT_RETENTION_DAYS` to change the period.
@@ -1040,7 +1046,7 @@ Use trace/probe tools when you need a deterministic signal that skills are loadi
 
 4. With tracing enabled and markers present, each assistant response should end with `SKRILLS_SKILLS_LOADED: [...]` and `SKRILLS_SKILLS_USED: [...]`.
 
-Use `skill-loading-status` to confirm which roots were scanned and whether markers are present. Use `disable-skill-trace` to remove debug skills when finished.
+Use `skill-loading-status` to confirm which roots were scanned and whether markers are present. Use `disable-skill-trace` to remove debug skills when finished. Its `warnings` name skills it could not read, which may still hold markers.
 
 ## Common Workflows
 

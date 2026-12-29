@@ -319,7 +319,8 @@ description: Test skill number {}
 /// THEN it should return an error
 #[test]
 fn test_search_skills_fuzzy_missing_query() {
-    let service = SkillService::new_with_ttl(Vec::new(), Duration::from_secs(1)).unwrap();
+    let service =
+        SkillService::new_with_roots_for_test(Vec::new(), Duration::from_secs(1)).unwrap();
 
     let args = json!({
         "threshold": 0.5,

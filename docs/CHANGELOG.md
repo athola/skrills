@@ -132,11 +132,21 @@
 
 - **Docs**: security reports go through GitHub's private vulnerability reporting. `SECURITY.md` links to the form.
 
-- **Fix: `sync-rollback` right after a sync** could say the sync was still running, when another program was being started at that moment.
+- **Fix: `sync-rollback` right after a sync** could undo an older sync instead, or say the sync was still running, if the skrills process that synced was starting another program at that moment.
+
+- **Fix: `sync-rollback` skips an empty snapshot**, left by a sync that was killed before it changed anything; it used to report success and undo nothing. It names each snapshot it skips, that one or one whose sync is still running, and when every snapshot is empty it says there is nothing to undo and exits non-zero.
 
 - **Fix: `doctor`** exits 1 when Codex's `config.toml` or `mcp_servers.json` cannot be parsed. It printed the error and exited 0.
 
 - **Fix: errors that were silent**: `skill-diff` names a copy it cannot read (`unreadable` in the JSON), `validate --watch` reports a changed skill it cannot read, and `skill-usage-report --skill-dir` refuses a directory that does not exist. `skill-usage-report` and `skill-profile` say which loads they do not count.
+
+- **Fix: skills and agents that were left out without a word**: sync warns when a file or folder inside a skill cannot be read, so the copy is incomplete. `mirror` and the TUI name an agent folder they cannot read. The MCP tools `validate-skills` and `analyze-skills` list skills they cannot read under `unreadable`, `validate-skills` gives an `autofix_error` for one it could not fix, `disable-skill-trace` returns `warnings` for skills that may still hold markers, and `skill-loading-status` warns about skills it could not check for them.
+
+- **Fix: setup with a broken config**: when a client's config does not parse, the first-run check shows the error. It used to say skrills was not set up and offer to set it up.
+
+- **Fix: `validate --watch`** says when the file watcher reports an error or loses track of changes, because a changed skill may then have been missed.
+
+- **Fix: two failures that never reached the log** at its default level are warnings now: a Codex `skills-history.json` that does not parse, and a `skills-cache.json` that cannot be written.
 
 - **Fix: Windows**: `install.ps1` can upgrade skrills while it is running, and a subagent run no longer shows as running after its process has ended.
 
@@ -144,7 +154,7 @@
 
 - **CI**: yanked and unmaintained dependencies fail the build, `install.ps1` runs under Windows PowerShell 5.1, and the `validate-skills` action no longer adds empty annotations on macOS runners.
 
-- **Library: API changes**: Breaking for library users. `skrills_sync`: `AgentAdapter::mirrored_skill_folders` takes the plugin assets still to be written and returns a `HashSet<String>`, empty by default. `skrills_validate`: `watch::validate_changed_file` returns `Option<anyhow::Result<ValidationResult>>`, and `watch::collect_debounced_paths` is gone. `skrills_setup`: `is_setup` returns an error for a config it cannot read. New in `skrills_sync`: `excluded_plugins`, `write_private_file`, `copilot_mcp_config_path` and `copilot_server_entry`.
+- **Library: API changes**: Breaking for library users. `skrills_sync`: `AgentAdapter::mirrored_skill_folders` takes the plugin assets still to be written and returns a `HashSet<String>`, empty by default. `skrills_validate`: `watch::validate_changed_file` returns `Option<anyhow::Result<ValidationResult>>`, and `watch::collect_debounced_paths` is gone. `skrills_setup`: `is_setup` returns an error for a config it cannot read, and `is_first_run` does when no other client is set up. `skrills_intelligence`: `parse_codex_skills_history` returns an error for a file that is not JSON. New in `skrills_sync`: `snapshot::RollbackReport::skipped_in_use` and `skipped_empty`, `MirrorReport::warnings`, `excluded_plugins`, `write_private_file`, `copilot_mcp_config_path` and `copilot_server_entry`.
 
 - **Fix: sync from Codex** validates and counts skills in `~/.agents/skills` as well as `~/.codex/skills`, so `--autofix` can now rewrite files there.
 

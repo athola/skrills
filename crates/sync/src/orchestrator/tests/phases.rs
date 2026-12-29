@@ -501,3 +501,42 @@ fn dry_run_skip_existing_reports_skipped() {
     assert_eq!(report.commands.written, 0);
     assert_eq!(report.commands.skipped.len(), 1);
 }
+
+/// A skill whose scripts directory cannot be read is copied without it, and
+/// the report used to count it as a full copy.
+#[cfg(unix)]
+#[test]
+fn a_skill_copied_without_a_directory_it_cannot_read_is_a_report_warning() {
+    use std::os::unix::fs::PermissionsExt;
+    let src_dir = tempdir().unwrap();
+    let tgt_dir = tempdir().unwrap();
+    let skill = src_dir.path().join("skills/alpha");
+    let scripts = skill.join("scripts");
+    fs::create_dir_all(&scripts).unwrap();
+    fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: alpha\ndescription: d\n---\nbody\n",
+    )
+    .unwrap();
+    fs::write(scripts.join("run.sh"), "echo hi").unwrap();
+    fs::set_permissions(&scripts, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read_dir(&scripts).is_ok() {
+        return; // root reads it anyway
+    }
+
+    let report = SyncOrchestrator::new(
+        ClaudeAdapter::with_root(src_dir.path().to_path_buf()),
+        CodexAdapter::with_root(tgt_dir.path().to_path_buf()),
+    )
+    .sync(&SyncParams {
+        sync_skills: true,
+        ..SyncParams::none()
+    });
+    fs::set_permissions(&scripts, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let skills = report.unwrap().skills;
+    assert_eq!(skills.written, 1);
+    assert_eq!(skills.warnings.len(), 1, "{skills:?}");
+    assert!(skills.warnings[0].contains("alpha"), "{skills:?}");
+    assert!(skills.warnings[0].contains("scripts"), "{skills:?}");
+}

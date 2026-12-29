@@ -20,7 +20,7 @@
 //! The canonical names in `list_tools()` use kebab-case, but `call_tool()` normalizes
 //! incoming names to support both conventions for compatibility.
 
-use crate::app::SkillService;
+use crate::app::{tools::unreadable_skill, SkillService};
 use crate::mcp_result::{tool_ok, tool_result};
 use crate::tool_schemas;
 use anyhow::Result;
@@ -606,11 +606,16 @@ impl ServerHandler for SkillService {
 
                         let (skills, _) = self.current_skills_with_dups()?;
                         let mut analyses = Vec::new();
+                        let mut unreadable = Vec::new();
 
                         for meta in &skills {
                             let content = match fs::read_to_string(&meta.path) {
                                 Ok(c) => c,
-                                Err(_) => continue,
+                                Err(e) => {
+                                    tracing::warn!(path = %meta.path.display(), error = %e, "Failed to read skill file during analysis, skipping");
+                                    unreadable.push(unreadable_skill(&meta.path, &e));
+                                    continue;
+                                }
                             };
                             let analysis = analyze_skill(&meta.path, &content);
 
@@ -661,7 +666,7 @@ impl ServerHandler for SkillService {
                             analyses.push(result);
                         }
 
-                        let text = format!(
+                        let mut text = format!(
                             "Analyzed {} skills: {} total tokens",
                             analyses.len(),
                             analyses
@@ -672,11 +677,18 @@ impl ServerHandler for SkillService {
                                     .and_then(|v| v.as_u64()))
                                 .sum::<u64>()
                         );
+                        if !unreadable.is_empty() {
+                            text.push_str(&format!(
+                                "\nCould not read {} skills",
+                                unreadable.len()
+                            ));
+                        }
 
                         Ok(tool_ok(
                             vec![ContentBlock::text(text)],
                             Some(json!({
                                 "total": analyses.len(),
+                                "unreadable": unreadable,
                                 "analyses": analyses
                             })),
                         ))
@@ -1199,7 +1211,9 @@ mod tests {
     /// stops one revision earlier.
     #[test]
     fn supported_versions_exclude_the_unvalidated_2026_revision() {
+        let _guard = test_support::env_guard();
         let temp = tempdir().expect("tempdir");
+        let _home = set_env_var("HOME", temp.path().to_str());
         let service = build_service(&temp);
         let supported = ServerHandler::supported_protocol_versions(&service);
 
@@ -1218,7 +1232,9 @@ mod tests {
     /// must still be agreed to by `initialize`.
     #[test]
     fn initialize_still_negotiates_the_legacy_client_versions() {
+        let _guard = test_support::env_guard();
         let temp = tempdir().expect("tempdir");
+        let _home = set_env_var("HOME", temp.path().to_str());
         let service = build_service(&temp);
 
         for version in [
@@ -1238,7 +1254,9 @@ mod tests {
     /// back to the newest version that still has an `initialize` handshake.
     #[test]
     fn initialize_falls_back_when_client_requests_the_2026_revision() {
+        let _guard = test_support::env_guard();
         let temp = tempdir().expect("tempdir");
+        let _home = set_env_var("HOME", temp.path().to_str());
         let service = build_service(&temp);
 
         let negotiated = service
@@ -2107,6 +2125,34 @@ mod tests {
             CallToolResponse::Complete(res) => res.structured_content.expect("structured content"),
             other => panic!("expected a completed tool call, got {other:?}"),
         }
+    }
+
+    /// A skill left out of the totals is named, not dropped without a word.
+    #[test]
+    fn analyze_skills_names_a_skill_it_cannot_read() {
+        let _guard = test_support::env_guard();
+        let temp = tempdir().expect("tempdir");
+        let _home = set_env_var("HOME", temp.path().to_str());
+        let binary = temp.path().join(".codex/skills/binary/SKILL.md");
+        put(binary.clone(), "");
+        std::fs::write(&binary, [0xff, 0xfe]).unwrap();
+
+        let response = call(build_service(&temp), "analyze-skills", json!({})).expect("analyze");
+        let CallToolResponse::Complete(result) = response else {
+            panic!("expected a completed tool call");
+        };
+
+        let text = &result.content[0].as_text().unwrap().text;
+        assert!(text.contains("Could not read 1 skills"), "{text}");
+        let found = result.structured_content.unwrap();
+        assert_eq!(found["total"], 1, "{found}");
+        assert_eq!(
+            found["unreadable"][0]["path"],
+            binary.to_str().unwrap(),
+            "{found}"
+        );
+        let error = found["unreadable"][0]["error"].as_str().unwrap();
+        assert!(error.contains("UTF-8"), "{found}");
     }
 
     /// The declared output schemas did not describe what the handlers return:

@@ -380,7 +380,7 @@ mod tests {
         );
         let cmd = fake_cli(tmp.path(), &body);
 
-        let err = run_agent_cli(cmd, "codex", agent_timeout(1)).unwrap_err();
+        let err = run_agent_cli(cmd, "codex", agent_timeout(3)).unwrap_err();
         assert!(err.to_string().contains("timed out"), "{err}");
 
         let pids = std::fs::read_to_string(&pids).unwrap();

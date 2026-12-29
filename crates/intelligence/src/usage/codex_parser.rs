@@ -4,13 +4,15 @@ use super::claude_parser::{
     for_each_session_line, MAX_HISTORY_FILE_BYTES, MAX_SESSION_FILES, MAX_SESSION_FILE_BYTES,
 };
 use super::{CommandEntry, SkillUsageEvent};
-use anyhow::Result;
+use anyhow::{Context, Result};
 use serde_json::Value;
 use std::fs;
 use std::path::Path;
 use tracing::{debug, warn};
 
 /// Parse Codex CLI skills-history.json
+///
+/// A missing or empty file holds no events; one that is not JSON is an error.
 pub fn parse_codex_skills_history(path: &Path) -> Result<Vec<SkillUsageEvent>> {
     let mut events = Vec::new();
 
@@ -20,15 +22,21 @@ pub fn parse_codex_skills_history(path: &Path) -> Result<Vec<SkillUsageEvent>> {
     }
 
     let content = fs::read_to_string(path)?;
+    if content.trim().is_empty() {
+        return Ok(events);
+    }
+    let history: Value = serde_json::from_str(&content)
+        .with_context(|| format!("{} is not valid JSON", path.display()))?;
 
-    // Try to parse as array first, then as object with entries. An entry
-    // with no session id is its own session (`codex-<ts>-<index>`): sharing
-    // `codex-<ts>` made every id-less pair in the file look co-used.
-    if let Ok(entries) = serde_json::from_str::<Vec<Value>>(&content) {
+    // An array, or an object with entries. An entry with no session id is its
+    // own session (`codex-<ts>-<index>`): sharing `codex-<ts>` made every
+    // id-less pair in the file look co-used.
+    if let Some(entries) = history.as_array() {
         for (index, entry) in entries.iter().enumerate() {
             events.extend(parse_skills_history_entry(entry, index));
         }
-    } else if let Ok(obj) = serde_json::from_str::<Value>(&content) {
+    } else {
+        let obj = history;
         // Handle object format with nested arrays
         if let Some(entries) = obj.get("entries").and_then(|e| e.as_array()) {
             for (index, entry) in entries.iter().enumerate() {
@@ -356,6 +364,17 @@ mod tests {
             matches!(&result, Ok(events) if events.is_empty()),
             "expected Ok(empty), got {result:?}"
         );
+    }
+
+    #[test]
+    fn a_corrupt_skills_history_is_an_error_that_names_the_file() {
+        let tmp = tempdir().unwrap();
+        let path = tmp.path().join("skills-history.json");
+        fs::write(&path, r#"[{"ts": 1, "skill": "a"}, {"ts""#).unwrap();
+
+        let err = parse_codex_skills_history(&path).unwrap_err();
+
+        assert!(err.to_string().contains("skills-history.json"), "{err}");
     }
 
     #[test]

@@ -958,6 +958,8 @@ mod tests {
         let _guards: Vec<EnvVarGuard> = vec![
             set_env_var("HOME", Some(home.path().to_str().unwrap())),
             set_env_var("SKRILLS_CLI_BINARY", Some("true")),
+            set_env_var("SKRILLS_CODEX_TIMEOUT_MS", None),
+            set_env_var("SKRILLS_CLAUDE_TIMEOUT_MS", None),
             set_env_var("SKRILLS_CODEX_API_KEY", None),
             set_env_var("SKRILLS_CLAUDE_API_KEY", None),
             set_env_var("SKRILLS_SUBAGENTS_EXECUTION_MODE", None),
@@ -993,7 +995,7 @@ mod tests {
             .to_string()
     }
 
-    /// Like [`with_harmless_env`], but `PATH` holds only fake `claude`,
+    /// Like [`with_harmless_env`], but `PATH` starts with fake `claude`,
     /// `codex` and `cursor` scripts that print `ran:<name>`, so a test can
     /// see which CLI a run spawned. Client detection variables are cleared;
     /// `env` then sets the ones the test needs. `body` gets the temp HOME.
@@ -1014,9 +1016,14 @@ mod tests {
                 &format!("#!/bin/sh\necho ran:{name}\n"),
             );
         }
+        // Added to `PATH`, not put in its place: tests running beside this one
+        // start `true`, `sh`, `echo` and `kill`.
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let path =
+            std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&path))).unwrap();
         let mut guards: Vec<EnvVarGuard> = vec![
             set_env_var("HOME", Some(home.path().to_str().unwrap())),
-            set_env_var("PATH", Some(bin.to_str().unwrap())),
+            set_env_var("PATH", Some(path.to_str().unwrap())),
             set_env_var("SKRILLS_CLI_BINARY", None),
             set_env_var("SKRILLS_CLI_TIMEOUT_MS", None),
             set_env_var("SKRILLS_CODEX_API_KEY", None),

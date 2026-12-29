@@ -102,6 +102,14 @@ pub struct TraceInstallReport {
     pub warnings: Vec<String>,
 }
 
+/// What [`disable_trace`] removed, or would remove in a dry run.
+#[derive(Debug, Default)]
+pub struct TraceRemoveReport {
+    pub removed: Vec<String>,
+    /// Skills it could not look into, which may still hold markers.
+    pub warnings: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct SkillLoadingStatus {
     pub target: ClientTarget,
@@ -291,6 +299,29 @@ fn replace_file(path: &Path, content: &str) -> Result<()> {
         .with_context(|| format!("failed to write {}", path.display()))
 }
 
+/// Logs a file or directory a walk of `root` could not enter, and words it
+/// for the tool's `warnings`.
+fn walk_warning(root: &Path, error: &walkdir::Error) -> String {
+    let hint = error
+        .io_error()
+        .map(get_actionable_hint)
+        .unwrap_or("Check system resources and file accessibility");
+    let msg = format!(
+        "failed to access entry in {}: {error}. {hint}",
+        root.display()
+    );
+    tracing::warn!(root = %root.display(), error = %error, "{}", msg);
+    msg
+}
+
+/// As [`walk_warning`], for a skill file that could not be read.
+fn read_warning(path: &Path, error: &std::io::Error) -> String {
+    let hint = get_actionable_hint(error);
+    let msg = format!("failed to read {}: {error}. {hint}", path.display());
+    tracing::warn!(path = %path.display(), error = %error, "{}", msg);
+    msg
+}
+
 fn instrument_root(
     root_label: &str,
     root: &Path,
@@ -316,18 +347,7 @@ fn instrument_root(
         let entry = match entry_result {
             Ok(e) => e,
             Err(e) => {
-                let hint = e
-                    .io_error()
-                    .map(get_actionable_hint)
-                    .unwrap_or("Check system resources and file accessibility");
-                let msg = format!(
-                    "failed to access entry in {}: {}. {}",
-                    root.display(),
-                    e,
-                    hint
-                );
-                tracing::warn!(root = %root.display(), error = %e, "{}", msg);
-                report.warnings.push(msg);
+                report.warnings.push(walk_warning(root, &e));
                 continue;
             }
         };
@@ -348,10 +368,7 @@ fn instrument_root(
         let original = match fs::read_to_string(path) {
             Ok(s) => s,
             Err(e) => {
-                let hint = get_actionable_hint(&e);
-                let msg = format!("failed to read {}: {e}. {hint}", path.display());
-                tracing::warn!(path = %path.display(), error = %e, "{}", msg);
-                report.warnings.push(msg);
+                report.warnings.push(read_warning(path, &e));
                 continue;
             }
         };
@@ -530,8 +547,13 @@ pub fn enable_trace(
     Ok(report)
 }
 
-pub fn disable_trace(home: &Path, target: ClientTarget, dry_run: bool) -> Result<Vec<String>> {
-    let mut removed = Vec::new();
+pub fn disable_trace(
+    home: &Path,
+    target: ClientTarget,
+    dry_run: bool,
+) -> Result<TraceRemoveReport> {
+    let mut report = TraceRemoveReport::default();
+    let removed = &mut report.removed;
     let remove_skill_dir = |removed: &mut Vec<String>, dir: &Path, dry_run: bool| -> Result<()> {
         if !dir.exists() {
             return Ok(());
@@ -556,11 +578,11 @@ pub fn disable_trace(home: &Path, target: ClientTarget, dry_run: bool) -> Result
         };
 
     match target {
-        ClientTarget::Claude => do_client(ClientTarget::Claude, &mut removed, dry_run)?,
-        ClientTarget::Codex => do_client(ClientTarget::Codex, &mut removed, dry_run)?,
+        ClientTarget::Claude => do_client(ClientTarget::Claude, removed, dry_run)?,
+        ClientTarget::Codex => do_client(ClientTarget::Codex, removed, dry_run)?,
         ClientTarget::Both => {
-            do_client(ClientTarget::Claude, &mut removed, dry_run)?;
-            do_client(ClientTarget::Codex, &mut removed, dry_run)?;
+            do_client(ClientTarget::Claude, removed, dry_run)?;
+            do_client(ClientTarget::Codex, removed, dry_run)?;
         }
     }
 
@@ -574,10 +596,10 @@ pub fn disable_trace(home: &Path, target: ClientTarget, dry_run: bool) -> Result
         ..Default::default()
     };
     for (_, root) in roots_for_target(home, target, &every_root) {
-        strip_markers_in_root(&root, dry_run, &mut removed)?;
+        strip_markers_in_root(&root, dry_run, &mut report)?;
     }
 
-    Ok(removed)
+    Ok(report)
 }
 
 fn is_marker_line(line: &str) -> bool {
@@ -603,7 +625,7 @@ fn strip_markers(content: &str) -> Option<String> {
 /// Remove trace markers from every skill under `root`, and delete a
 /// `.md.bak` only when it is identical to the restored file (so it holds
 /// nothing the user could lose).
-fn strip_markers_in_root(root: &Path, dry_run: bool, report: &mut Vec<String>) -> Result<()> {
+fn strip_markers_in_root(root: &Path, dry_run: bool, report: &mut TraceRemoveReport) -> Result<()> {
     if !root.exists() {
         return Ok(());
     }
@@ -615,13 +637,24 @@ fn strip_markers_in_root(root: &Path, dry_run: bool, report: &mut Vec<String>) -
         .filter_entry(|e| {
             !(e.file_type().is_dir() && IGNORE_DIRS.iter().any(|d| e.file_name() == *d))
         });
-    for entry in walker.filter_map(|e| e.ok()) {
+    for entry in walker {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(e) => {
+                report.warnings.push(walk_warning(root, &e));
+                continue;
+            }
+        };
         let path = entry.path();
         if !entry.file_type().is_file() || !is_skill_file(path) {
             continue;
         }
-        let Ok(content) = fs::read_to_string(path) else {
-            continue;
+        let content = match fs::read_to_string(path) {
+            Ok(content) => content,
+            Err(e) => {
+                report.warnings.push(read_warning(path, &e));
+                continue;
+            }
         };
         let Some(restored) = strip_markers(&content) else {
             continue;
@@ -629,18 +662,22 @@ fn strip_markers_in_root(root: &Path, dry_run: bool, report: &mut Vec<String>) -
         let backup = path.with_extension("md.bak");
         let backup_redundant = fs::read_to_string(&backup).is_ok_and(|b| b == restored);
         if dry_run {
-            report.push(format!("(dry-run) unmark {}", path.display()));
+            report
+                .removed
+                .push(format!("(dry-run) unmark {}", path.display()));
             if backup_redundant {
-                report.push(format!("(dry-run) {}", backup.display()));
+                report
+                    .removed
+                    .push(format!("(dry-run) {}", backup.display()));
             }
             continue;
         }
         replace_file(path, &restored)?;
-        report.push(format!("unmarked {}", path.display()));
+        report.removed.push(format!("unmarked {}", path.display()));
         if backup_redundant {
             fs::remove_file(&backup)
                 .with_context(|| format!("failed to remove {}", backup.display()))?;
-            report.push(backup.display().to_string());
+            report.removed.push(backup.display().to_string());
         }
     }
     Ok(())
@@ -691,18 +728,7 @@ pub fn status(
             let entry = match entry_result {
                 Ok(e) => e,
                 Err(e) => {
-                    let hint = e
-                        .io_error()
-                        .map(get_actionable_hint)
-                        .unwrap_or("Check system resources and file accessibility");
-                    let msg = format!(
-                        "failed to access entry in {}: {}. {}",
-                        root.display(),
-                        e,
-                        hint
-                    );
-                    tracing::warn!(root = %root.display(), error = %e, "{}", msg);
-                    warnings.push(msg);
+                    warnings.push(walk_warning(&root, &e));
                     continue;
                 }
             };
@@ -711,10 +737,10 @@ pub fn status(
                 continue;
             }
             skill_files_found += 1;
-            if let Ok(content) = fs::read_to_string(path) {
-                if content.contains("<!-- skrills-skill-id:") {
-                    markers_found += 1;
-                }
+            match fs::read_to_string(path) {
+                Ok(content) if content.contains("<!-- skrills-skill-id:") => markers_found += 1,
+                Ok(_) => {}
+                Err(e) => warnings.push(read_warning(path, &e)),
             }
         }
     }
@@ -889,7 +915,7 @@ mod tests {
         fs::write(&beta, &edited).unwrap();
 
         let dry = disable_trace(home, ClientTarget::Codex, true).unwrap();
-        assert!(dry.iter().any(|r| r.contains("unmark")), "{dry:?}");
+        assert!(dry.removed.iter().any(|r| r.contains("unmark")), "{dry:?}");
         assert!(
             fs::read_to_string(home.join(".codex/skills/alpha/SKILL.md"))
                 .unwrap()
@@ -911,5 +937,49 @@ mod tests {
 
         assert!(!home.join(".codex/skills").join(TRACE_SKILL_DIR).exists());
         assert!(!home.join(".codex/skills").join(PROBE_SKILL_DIR).exists());
+    }
+
+    /// Markers may be left in a skill that cannot be read, so it is named
+    /// rather than passed over.
+    #[test]
+    fn disable_trace_names_a_skill_it_cannot_read() {
+        let tmp = tempdir().unwrap();
+        let skills = tmp.path().join(".codex/skills");
+        write_skill(&skills, "marked", "body\n<!-- skrills-skill-id: x:y -->\n");
+        write_skill(&skills, "binary", "");
+        fs::write(skills.join("binary/SKILL.md"), [0xff, 0xfe]).unwrap();
+
+        let report = disable_trace(tmp.path(), ClientTarget::Codex, false).unwrap();
+
+        assert_eq!(report.removed.len(), 1, "{report:?}");
+        assert_eq!(report.warnings.len(), 1, "{report:?}");
+        assert!(report.warnings[0].contains("binary"), "{report:?}");
+        let seen = status(
+            tmp.path(),
+            ClientTarget::Codex,
+            &TraceInstallOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(seen.warnings, report.warnings);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn disable_trace_names_a_directory_it_cannot_enter() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempdir().unwrap();
+        let closed = tmp.path().join(".codex/skills/closed");
+        fs::create_dir_all(&closed).unwrap();
+        fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).unwrap();
+        if fs::read_dir(&closed).is_ok() {
+            return; // root reads it anyway
+        }
+
+        let report = disable_trace(tmp.path(), ClientTarget::Codex, false);
+        fs::set_permissions(&closed, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let warnings = report.unwrap().warnings;
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("closed"), "{warnings:?}");
     }
 }

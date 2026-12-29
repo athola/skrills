@@ -177,7 +177,8 @@ fn test_recommend_skills_smart_tool_defaults() {
 /// THEN it should reject the request
 #[test]
 fn test_create_skill_tool_rejects_path_traversal() {
-    let service = SkillService::new_with_ttl(Vec::new(), Duration::from_secs(1)).unwrap();
+    let service =
+        SkillService::new_with_roots_for_test(Vec::new(), Duration::from_secs(1)).unwrap();
 
     // Test various path traversal attempts
     let traversal_attempts = [
@@ -221,7 +222,8 @@ fn test_create_skill_tool_rejects_path_traversal() {
 /// THEN it should reject the request
 #[test]
 fn test_create_skill_tool_rejects_hidden_files() {
-    let service = SkillService::new_with_ttl(Vec::new(), Duration::from_secs(1)).unwrap();
+    let service =
+        SkillService::new_with_roots_for_test(Vec::new(), Duration::from_secs(1)).unwrap();
 
     let hidden_names = [".hidden", ".secret-skill", "..double-dot"];
 
@@ -251,7 +253,8 @@ fn test_create_skill_tool_rejects_hidden_files() {
 /// THEN it should reject the request
 #[test]
 fn test_create_skill_tool_rejects_path_separators() {
-    let service = SkillService::new_with_ttl(Vec::new(), Duration::from_secs(1)).unwrap();
+    let service =
+        SkillService::new_with_roots_for_test(Vec::new(), Duration::from_secs(1)).unwrap();
 
     // Forward slash is always a path separator on all platforms
     // Note: backslash is only a separator on Windows, so we only test forward slash
@@ -290,7 +293,8 @@ fn test_create_skill_tool_rejects_path_separators() {
 /// THEN it should return an error
 #[test]
 fn test_create_skill_tool_requires_name() {
-    let service = SkillService::new_with_ttl(Vec::new(), Duration::from_secs(1)).unwrap();
+    let service =
+        SkillService::new_with_roots_for_test(Vec::new(), Duration::from_secs(1)).unwrap();
 
     let args = json!({
         "description": "a skill",
@@ -316,7 +320,8 @@ fn test_create_skill_tool_requires_name() {
 /// THEN it should return an error
 #[test]
 fn test_create_skill_tool_requires_description() {
-    let service = SkillService::new_with_ttl(Vec::new(), Duration::from_secs(1)).unwrap();
+    let service =
+        SkillService::new_with_roots_for_test(Vec::new(), Duration::from_secs(1)).unwrap();
 
     let args = json!({
         "name": "valid-skill",
@@ -395,7 +400,8 @@ fn test_create_skill_tool_accepts_valid_names() {
 /// THEN it should return an error
 #[test]
 fn test_create_skill_tool_invalid_method() {
-    let service = SkillService::new_with_ttl(Vec::new(), Duration::from_secs(1)).unwrap();
+    let service =
+        SkillService::new_with_roots_for_test(Vec::new(), Duration::from_secs(1)).unwrap();
 
     let args = json!({
         "name": "valid-skill",
@@ -529,7 +535,8 @@ fn create_skill_lets_other_tasks_run_while_it_reads_sessions() {
 /// THEN it should return an error
 #[test]
 fn test_search_skills_github_requires_query() {
-    let service = SkillService::new_with_ttl(Vec::new(), Duration::from_secs(1)).unwrap();
+    let service =
+        SkillService::new_with_roots_for_test(Vec::new(), Duration::from_secs(1)).unwrap();
 
     let args = json!({
         "limit": 10
@@ -600,7 +607,8 @@ fn test_analyze_project_context_with_explicit_dir() {
     // Create a JavaScript file
     fs::write(project_dir.join("index.js"), "console.log('hello');").unwrap();
 
-    let service = SkillService::new_with_ttl(Vec::new(), Duration::from_secs(1)).unwrap();
+    let service =
+        SkillService::new_with_roots_for_test(Vec::new(), Duration::from_secs(1)).unwrap();
 
     let args = json!({
         "project_dir": project_dir.to_str().unwrap(),
@@ -637,7 +645,8 @@ fn test_analyze_project_context_requires_valid_dir() {
     std::env::set_current_dir(&gone_dir).unwrap();
     fs::remove_dir_all(&gone_dir).unwrap();
 
-    let service = SkillService::new_with_ttl(Vec::new(), Duration::from_secs(1)).unwrap();
+    let service =
+        SkillService::new_with_roots_for_test(Vec::new(), Duration::from_secs(1)).unwrap();
 
     let args = json!({}).as_object().cloned().unwrap();
 
@@ -668,7 +677,8 @@ fn test_analyze_project_context_respects_options() {
     // Create some files
     fs::write(project_dir.join("main.py"), "print('hello')").unwrap();
 
-    let service = SkillService::new_with_ttl(Vec::new(), Duration::from_secs(1)).unwrap();
+    let service =
+        SkillService::new_with_roots_for_test(Vec::new(), Duration::from_secs(1)).unwrap();
 
     let args = json!({
         "project_dir": project_dir.to_str().unwrap(),
@@ -761,7 +771,8 @@ fn test_suggest_new_skills_respects_focus_areas() {
     fs::create_dir_all(&project_dir).unwrap();
     fs::write(project_dir.join("main.rs"), "fn main() {}").unwrap();
 
-    let service = SkillService::new_with_ttl(Vec::new(), Duration::from_secs(1)).unwrap();
+    let service =
+        SkillService::new_with_roots_for_test(Vec::new(), Duration::from_secs(1)).unwrap();
 
     let args = json!({
         "project_dir": project_dir.to_str().unwrap(),
@@ -1183,7 +1194,7 @@ fn restricted_service(temp: &tempfile::TempDir) -> (SkillService, PathBuf, PathB
     let outside = temp.path().join("outside");
     fs::create_dir_all(allowed.join("project")).unwrap();
     fs::create_dir_all(&outside).unwrap();
-    let service = SkillService::new_with_ttl(Vec::new(), Duration::from_secs(1))
+    let service = SkillService::new_with_roots_for_test(Vec::new(), Duration::from_secs(1))
         .unwrap()
         .with_project_roots(vec![allowed.clone()]);
     (service, allowed, outside)
@@ -1280,7 +1291,8 @@ fn project_roots_unset_leaves_project_dir_unrestricted() {
     let temp = tempdir().unwrap();
     let anywhere = temp.path().join("anywhere");
     fs::create_dir_all(&anywhere).unwrap();
-    let service = SkillService::new_with_ttl(Vec::new(), Duration::from_secs(1)).unwrap();
+    let service =
+        SkillService::new_with_roots_for_test(Vec::new(), Duration::from_secs(1)).unwrap();
 
     service
         .analyze_project_context_tool(project_args(&anywhere))

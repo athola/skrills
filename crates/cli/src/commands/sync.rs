@@ -19,6 +19,14 @@ pub(crate) fn print_skill_warnings(report: &skrills_sync::SyncReport) {
     print_action_needed(report);
 }
 
+/// Prints which directories the agent copy could not look in, whose agents
+/// are missing from its counts.
+pub(crate) fn print_agent_warnings(report: &skrills_sync::MirrorReport) {
+    for warning in &report.warnings {
+        eprintln!("Warning: {warning}");
+    }
+}
+
 /// What the user must fix at the source before the target loads it, from
 /// every phase, or `None` when there is nothing. It goes last so it is not
 /// buried among warnings about lossy conversions.
@@ -161,6 +169,7 @@ pub(crate) fn handle_mirror_command(
             include_marketplace,
         )?
     };
+    print_agent_warnings(&agent_report);
     // Skills go to ~/.agents/skills, where Codex loads them.
     let codex_report = skrills_sync::sync_claude_skills_to_codex(
         &claude_root,
@@ -616,6 +625,12 @@ pub(crate) fn handle_sync_rollback_command(
     } else {
         skrills_sync::snapshot::rollback(&root, snapshot.as_deref())?
     };
+    for name in &report.skipped_in_use {
+        println!("Skipped {name}: its sync is still running");
+    }
+    for name in &report.skipped_empty {
+        println!("Skipped {name}: it is empty, its sync changed nothing");
+    }
     println!(
         "Rolled back {}: restored {} file(s), deleted {} file(s) and {} director(ies) the sync had created",
         report.snapshot, report.restored, report.removed, report.dirs_removed

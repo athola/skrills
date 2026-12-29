@@ -1063,6 +1063,24 @@ mod tests {
     use super::*;
     use tempfile::tempdir;
 
+    /// Holds the environment lock with the variables `skill_roots` reads for
+    /// Copilot unset. Fields drop in order, so they are restored before the
+    /// lock is released.
+    struct NoCopilotEnv {
+        _copilot: skrills_test_utils::EnvVarGuard,
+        _xdg: skrills_test_utils::EnvVarGuard,
+        _lock: std::sync::MutexGuard<'static, ()>,
+    }
+
+    fn no_copilot_env() -> NoCopilotEnv {
+        let lock = skrills_test_utils::env_guard();
+        NoCopilotEnv {
+            _copilot: skrills_test_utils::set_env_var("COPILOT_HOME", None),
+            _xdg: skrills_test_utils::set_env_var("XDG_CONFIG_HOME", None),
+            _lock: lock,
+        }
+    }
+
     fn every_root(home: &Path) -> Vec<SkillRoot> {
         skill_roots(home, &RootSettings::all(), &[])
     }
@@ -1077,6 +1095,7 @@ mod tests {
 
     #[test]
     fn roots_use_priority_order() {
+        let _env = no_copilot_env();
         let tmp = tempdir().unwrap();
         let roots = every_root(tmp.path());
         let labels: Vec<_> = roots.iter().map(|r| r.source.label()).collect();
@@ -1103,6 +1122,7 @@ mod tests {
     /// no tool.
     #[test]
     fn roots_scan_the_shared_agents_skills_dir() {
+        let _env = no_copilot_env();
         let home = Path::new("/home/user");
         let roots: Vec<_> = every_root(home).into_iter().map(|r| r.root).collect();
         assert!(roots.contains(&home.join(".agents/skills")), "{roots:?}");
@@ -2523,6 +2543,7 @@ Content
 
     #[test]
     fn roots_follow_default_priority_and_include_cursor_skills() {
+        let _env = no_copilot_env();
         let home = Path::new("/home/user");
         let roots = every_root(home);
         assert!(
@@ -2668,6 +2689,7 @@ Content
     /// `SKRILLS_INCLUDE_CLAUDE`.
     #[test]
     fn skill_roots_leave_out_claude_sources_unless_included() {
+        let _env = no_copilot_env();
         let home = Path::new("/home/u");
         let labels = |settings: &RootSettings| -> Vec<String> {
             skill_roots(home, settings, &[])
@@ -2696,7 +2718,7 @@ Content
     /// Sync and `create-skill` write to `$COPILOT_HOME/skills`.
     #[test]
     fn copilot_home_is_a_copilot_root_listed_once() {
-        let _guard = skrills_test_utils::env_guard();
+        let _env = no_copilot_env();
         let copilot_roots = |home: &Path| -> Vec<PathBuf> {
             skill_roots(home, &RootSettings::default(), &[])
                 .into_iter()
@@ -2722,6 +2744,7 @@ Content
 
     #[test]
     fn skill_roots_follow_the_manifest_priority_then_the_default_order() {
+        let _env = no_copilot_env();
         let home = Path::new("/home/u");
         let settings = RootSettings {
             priority: Some(vec!["agent".into(), "cursor".into()]),
@@ -2736,7 +2759,7 @@ Content
 
     #[test]
     fn skill_roots_or_default_without_dirs_honours_the_settings() {
-        let _guard = skrills_test_utils::env_guard();
+        let _env = no_copilot_env();
         let Some(home) = dirs::home_dir() else {
             return;
         };
@@ -2756,6 +2779,7 @@ Content
 
     #[test]
     fn skill_roots_or_default_classifies_mirror_and_plugin_dirs() {
+        let _env = no_copilot_env();
         let roots = skill_roots_or_default(
             &[
                 PathBuf::from("/h/.claude/plugins/cache"),

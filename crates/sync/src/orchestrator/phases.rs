@@ -127,7 +127,9 @@ impl<S: AgentAdapter, T: AgentAdapter> SyncOrchestrator<S, T> {
                 &mut report.skills,
                 &mut failed,
                 |slot| {
-                    let mut skills = self.source.read_skills()?;
+                    let (skills, unread) =
+                        crate::adapters::utils::noting_unread_files(|| self.source.read_skills());
+                    let mut skills = skills?;
                     let mut in_mirror_names = Vec::new();
                     if mirror_carries_plugin_skills {
                         let before = skills.len();
@@ -168,6 +170,16 @@ impl<S: AgentAdapter, T: AgentAdapter> SyncOrchestrator<S, T> {
                         .iter()
                         .map(|s| (s.name.clone(), crate::adapters::utils::skill_folder_name(s)))
                         .collect();
+                    // Not for an excluded skill, which is not copied at all.
+                    let incomplete: Vec<String> = unread
+                        .into_iter()
+                        .filter(|file| {
+                            skills
+                                .iter()
+                                .any(|s| s.source_path.parent() == Some(&file.skill_dir))
+                        })
+                        .map(|file| file.message)
+                        .collect();
                     if !params.dry_run {
                         *slot = self.write_files_gated(
                             gate,
@@ -191,6 +203,7 @@ impl<S: AgentAdapter, T: AgentAdapter> SyncOrchestrator<S, T> {
                         )?;
                         slot.warnings.extend(removed.warnings);
                     }
+                    slot.warnings.extend(incomplete);
                     slot.duplicates = skill_dups;
                     // Report excluded plugins as skipped
                     for _ in 0..excluded_count {

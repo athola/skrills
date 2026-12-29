@@ -33,7 +33,6 @@ skrills-state = { path = "../state", version = "0.10.0" }
 
 [dev-dependencies]
 wiremock = "0.6"
-serial_test = "4"
 skrills-test-utils = { path = "../test-utils" }
 
 [features]

@@ -463,3 +463,66 @@ fn sync_pull_takes_no_snapshot_and_writes_nothing_under_home() {
     let written: Vec<_> = fs::read_dir(home.path()).unwrap().collect();
     assert!(written.is_empty(), "sync-pull wrote {written:?}");
 }
+
+/// A sync killed before its first write leaves an empty snapshot, which plain
+/// `sync-rollback` used to pick every time and report as rolled back.
+#[test]
+fn sync_rollback_says_which_empty_snapshot_it_skipped() {
+    let home = tempfile::tempdir().unwrap();
+    seed_codex_skill(home.path());
+    skrills(home.path(), &["sync-all", "--from", "codex"]);
+    let synced = home.path().join(".claude/skills/cli-test/SKILL.md");
+    assert!(synced.exists());
+    let empty = home.path().join(".skrills/snapshots/29991231T000000Z");
+    fs::create_dir(&empty).unwrap();
+    fs::write(empty.join("manifest.jsonl"), "").unwrap();
+
+    let output = skrills(home.path(), &["sync-rollback"]);
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(
+        stdout(&output).contains("Skipped 29991231T000000Z: it is empty"),
+        "{}",
+        stdout(&output)
+    );
+    assert!(!synced.exists());
+}
+
+#[test]
+fn sync_rollback_with_only_an_empty_snapshot_says_there_is_nothing_to_undo() {
+    let home = tempfile::tempdir().unwrap();
+    let empty = home.path().join(".skrills/snapshots/20261113T142530Z");
+    fs::create_dir_all(&empty).unwrap();
+    fs::write(empty.join("manifest.jsonl"), "").unwrap();
+
+    let output = skrills(home.path(), &["sync-rollback"]);
+
+    assert!(!output.status.success());
+    assert!(
+        stderr(&output).contains("nothing to undo"),
+        "{}",
+        stderr(&output)
+    );
+}
+
+/// The lock a running sync holds on its manifest, held here by the test.
+#[test]
+fn sync_rollback_says_which_running_sync_it_skipped() {
+    let home = tempfile::tempdir().unwrap();
+    seed_codex_skill(home.path());
+    skrills(home.path(), &["sync-all", "--from", "codex"]);
+    let running = home.path().join(".skrills/snapshots/29991231T000000Z");
+    fs::create_dir(&running).unwrap();
+    let manifest = fs::File::create(running.join("manifest.jsonl")).unwrap();
+    manifest.lock().unwrap();
+
+    let output = skrills(home.path(), &["sync-rollback"]);
+    manifest.unlock().unwrap();
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(
+        stdout(&output).contains("Skipped 29991231T000000Z: its sync is still running"),
+        "{}",
+        stdout(&output)
+    );
+}

@@ -2,9 +2,14 @@
 
 use super::*;
 
-/// Restores `name`, or the newest snapshot whose sync has finished when
-/// `name` is `None`. A named snapshot whose sync is still running is
-/// refused.
+/// Restores `name`, or when `name` is `None` the newest snapshot that has
+/// something to undo and whose sync has finished. A named snapshot whose sync
+/// is still running is refused.
+///
+/// A sync killed before its first write leaves a snapshot without entries.
+/// One is passed over like a snapshot in use, and both are listed in the
+/// report. A manifest that cannot be read is an error, never passed over:
+/// what that sync changed is unknown.
 ///
 /// The manifest and saved contents are checked before the first file
 /// changes: a path outside what a sync could have written (relative, or
@@ -40,11 +45,16 @@ fn rollback_checked(root: &Path, name: Option<&str>, force: bool) -> Result<Roll
     let mut snapshots = list(root)?;
     // Held until the rollback is done, so pruning in another process leaves
     // this snapshot alone meanwhile.
-    let (position, _claim) = claim_snapshot(root, &snapshots, name)?;
+    let Claimed {
+        position,
+        _lock,
+        entries,
+        skipped_in_use,
+        skipped_empty,
+    } = claim_snapshot(root, &snapshots, name)?;
     let left_by_later_syncs = later_after_states(root, &snapshots[..position]);
     let chosen = snapshots.swap_remove(position);
     let dir = root.join(&chosen.name);
-    let entries = read_manifest(&dir)?;
     let blobs = entries
         .iter()
         .map(|entry| checked_blob(&dir, entry))
@@ -59,6 +69,8 @@ fn rollback_checked(root: &Path, name: Option<&str>, force: bool) -> Result<Roll
         not_restorable: Vec::new(),
         changed_since_sync: Vec::new(),
         failed: Vec::new(),
+        skipped_in_use,
+        skipped_empty,
     };
     let mut created_dirs = Vec::new();
     for (entry, blob) in entries.iter().zip(&blobs).rev() {
@@ -109,10 +121,22 @@ fn rollback_checked(root: &Path, name: Option<&str>, force: bool) -> Result<Roll
 pub(super) enum Claim {
     /// Nobody is writing it. The lock is `None` when there is no manifest
     /// to lock or the filesystem has no locks.
-    Free(Option<std::fs::File>),
+    Free(Option<ClaimLock>),
     /// A running sync still holds its manifest, or (for an exclusive claim)
     /// a rollback is reading it.
     InUse,
+}
+
+/// A claim's lock on a manifest, released on drop.
+pub(super) struct ClaimLock {
+    pub(super) manifest: std::fs::File,
+    dir: PathBuf,
+}
+
+impl Drop for ClaimLock {
+    fn drop(&mut self) {
+        crate::write_session::release_lock(&self.manifest, &self.dir);
+    }
 }
 
 /// Locks the manifest in `dir`, which [`WriteSession`] holds exclusively for
@@ -136,7 +160,10 @@ pub(super) fn try_claim(dir: &Path, shared: bool) -> Result<Claim> {
         manifest.try_lock()
     };
     match locked {
-        Ok(()) => Ok(Claim::Free(Some(manifest))),
+        Ok(()) => Ok(Claim::Free(Some(ClaimLock {
+            manifest,
+            dir: dir.to_path_buf(),
+        }))),
         Err(std::fs::TryLockError::WouldBlock) => Ok(Claim::InUse),
         Err(std::fs::TryLockError::Error(e)) if e.kind() == std::io::ErrorKind::Unsupported => {
             Ok(Claim::Free(None))
@@ -147,20 +174,32 @@ pub(super) fn try_claim(dir: &Path, shared: bool) -> Result<Claim> {
     }
 }
 
-/// The index in `snapshots` of the one to roll back, and its lock: `name`,
-/// or the newest whose sync has finished.
-fn claim_snapshot(
-    root: &Path,
-    snapshots: &[SnapshotInfo],
-    name: Option<&str>,
-) -> Result<(usize, Option<std::fs::File>)> {
+/// The snapshot a rollback will undo, and the newer ones it passed over.
+struct Claimed {
+    /// Index in the list of snapshots.
+    position: usize,
+    _lock: Option<ClaimLock>,
+    entries: Vec<Entry>,
+    skipped_in_use: Vec<String>,
+    skipped_empty: Vec<String>,
+}
+
+/// Claims `name`, or the newest snapshot whose sync has finished and changed
+/// something.
+fn claim_snapshot(root: &Path, snapshots: &[SnapshotInfo], name: Option<&str>) -> Result<Claimed> {
     if let Some(wanted) = name {
         let position = snapshots
             .iter()
             .position(|snapshot| snapshot.name == wanted)
             .ok_or_else(|| anyhow!("no snapshot named {wanted} in {}", root.display()))?;
         return match try_claim(&root.join(wanted), true)? {
-            Claim::Free(lock) => Ok((position, lock)),
+            Claim::Free(lock) => Ok(Claimed {
+                position,
+                _lock: lock,
+                entries: read_manifest(&root.join(wanted))?,
+                skipped_in_use: Vec::new(),
+                skipped_empty: Vec::new(),
+            }),
             Claim::InUse => bail!(
                 "snapshot {wanted} belongs to a sync that is still running; roll it back once that sync ends"
             ),
@@ -169,15 +208,36 @@ fn claim_snapshot(
     if snapshots.is_empty() {
         bail!("no snapshots in {}", root.display());
     }
+    let (mut skipped_in_use, mut skipped_empty) = (Vec::new(), Vec::new());
     for (position, snapshot) in snapshots.iter().enumerate() {
-        if let Claim::Free(lock) = try_claim(&root.join(&snapshot.name), true)? {
-            return Ok((position, lock));
+        let dir = root.join(&snapshot.name);
+        let Claim::Free(lock) = try_claim(&dir, true)? else {
+            skipped_in_use.push(snapshot.name.clone());
+            continue;
+        };
+        let entries = read_manifest(&dir)?;
+        if entries.is_empty() {
+            skipped_empty.push(snapshot.name.clone());
+            continue;
         }
+        return Ok(Claimed {
+            position,
+            _lock: lock,
+            entries,
+            skipped_in_use,
+            skipped_empty,
+        });
     }
-    bail!(
-        "every snapshot in {} belongs to a sync that is still running",
-        root.display()
-    )
+    let root = root.display();
+    match (skipped_in_use.is_empty(), skipped_empty.is_empty()) {
+        (true, _) => {
+            bail!("nothing to undo: no sync with a snapshot in {root} changed anything")
+        }
+        (false, true) => bail!("every snapshot in {root} belongs to a sync that is still running"),
+        (false, false) => bail!(
+            "nothing to undo yet: every snapshot in {root} is empty or belongs to a sync that is still running"
+        ),
+    }
 }
 
 /// Puts one file or link entry back, or lists it as changed since the sync.
