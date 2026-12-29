@@ -9,6 +9,7 @@ use crate::mcp_result::{tool_err, tool_ok, tool_result};
 use anyhow::{anyhow, Result};
 use rmcp::model::{CallToolResult, ContentBlock};
 use serde_json::{json, Map as JsonMap, Value};
+use skrills_intelligence::usage::CliDirs;
 use skrills_setup as setup;
 use skrills_state::home_dir;
 use std::collections::{HashMap, HashSet};
@@ -17,6 +18,23 @@ use std::path::{Path, PathBuf};
 
 use super::offline::{cache_and_offline_source, fetch_or_replay, query_key, Fresh, Outcome};
 use super::SkillService;
+
+/// The URI of the skill a transcript names by `path`, if it is a known one.
+fn known_skill_uri(
+    path: &str,
+    path_to_uri: &HashMap<PathBuf, String>,
+    dirs: &CliDirs,
+) -> Option<String> {
+    if let Some(uri) = path_to_uri.get(Path::new(path)) {
+        return Some(uri.clone());
+    }
+    if path.starts_with("skill://") || dirs.is_foreign_network_path(path) {
+        return None;
+    }
+    path_to_uri
+        .get(&Path::new(path).canonicalize().ok()?)
+        .cloned()
+}
 
 impl SkillService {
     // -------------------------------------------------------------------------
@@ -31,7 +49,6 @@ impl SkillService {
         use crate::metrics_types::RecommendationRelationship;
         use skrills_analyze::analyze_skill;
         use skrills_intelligence::recommend::{RecommendationScorer, Scorer};
-        use skrills_intelligence::usage::SkillUsageEvent;
         use skrills_intelligence::{analyze_project, build_analytics, RecommendationSignal};
 
         let uri = args.get("uri").and_then(|v| v.as_str());
@@ -66,32 +83,19 @@ impl SkillService {
             }
         }
 
-        let normalize_usage_events =
-            |events: Vec<SkillUsageEvent>, mapping: &HashMap<PathBuf, String>| {
-                events
-                    .into_iter()
-                    .map(|mut event| {
-                        if !event.skill_path.starts_with("skill://") {
-                            let path = PathBuf::from(&event.skill_path);
-                            if let Some(uri) = mapping.get(&path) {
-                                event.skill_path = uri.clone();
-                            } else if let Ok(canonical) = path.canonicalize() {
-                                if let Some(uri) = mapping.get(&canonical) {
-                                    event.skill_path = uri.clone();
-                                }
-                            }
-                        }
-                        event
-                    })
-                    .collect::<Vec<_>>()
-            };
-
         // Load usage analytics if requested
         if include_usage {
             let events = match dirs::home_dir() {
-                Some(home) => {
-                    run_blocking(|| cached_usage_events(&home, || load_usage_events(&home)))
-                }
+                Some(home) => run_blocking(|| {
+                    let mut events = cached_usage_events(&home, || load_usage_events(&home));
+                    let dirs = CliDirs::from_env(&home);
+                    for event in &mut events {
+                        if let Some(uri) = known_skill_uri(&event.skill_path, &path_to_uri, &dirs) {
+                            event.skill_path = uri;
+                        }
+                    }
+                    events
+                }),
                 None => {
                     tracing::warn!("Could not determine home directory for usage analytics");
                     Vec::new()
@@ -99,7 +103,7 @@ impl SkillService {
             };
 
             if !events.is_empty() {
-                let analytics = build_analytics(normalize_usage_events(events, &path_to_uri));
+                let analytics = build_analytics(events);
                 scorer = scorer.with_usage(analytics);
             }
         }
@@ -1330,4 +1334,47 @@ async fn search_github_cached(
             (serde_json::from_value(hit.value)?, Some(notice))
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `//server/share` is a network path on Windows, and resolving it signs
+    /// in to that server. Here it reads as a local path, which shows whether
+    /// it was resolved.
+    #[cfg(unix)]
+    #[test]
+    fn a_skill_path_on_another_machine_is_not_resolved() {
+        let (home, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let dirs = CliDirs::new(home.path(), None, None);
+        let skill = |root: &Path| {
+            let path = root.canonicalize().unwrap().join("SKILL.md");
+            fs::write(&path, "x").unwrap();
+            path
+        };
+        let (own, foreign) = (skill(home.path()), skill(other.path()));
+        let uris = HashMap::from([
+            (own.clone(), "skill://own".to_string()),
+            (foreign.clone(), "skill://foreign".to_string()),
+        ]);
+        let uri = |path: String| known_skill_uri(&path, &uris, &dirs);
+        // `x/..` makes the path differ from the one in the map.
+        let indirect = |path: &Path| {
+            let dir = path.parent().unwrap();
+            fs::create_dir_all(dir.join("x")).unwrap();
+            format!("{}/x/../SKILL.md", dir.display())
+        };
+
+        assert_eq!(
+            uri(own.display().to_string()).as_deref(),
+            Some("skill://own")
+        );
+        assert_eq!(uri(indirect(&foreign)).as_deref(), Some("skill://foreign"));
+        assert_eq!(uri(format!("/{}", indirect(&foreign))), None);
+        assert_eq!(
+            uri(format!("/{}", indirect(&own))).as_deref(),
+            Some("skill://own")
+        );
+    }
 }

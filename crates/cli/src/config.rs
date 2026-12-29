@@ -179,8 +179,13 @@ pub fn load_config() -> Result<Option<Config>> {
 
     let content = std::fs::read_to_string(&path)
         .with_context(|| format!("failed to read {}", path.display()))?;
-    let config: Config =
-        toml::from_str(&content).with_context(|| format!("failed to parse {}", path.display()))?;
+    let config: Config = toml::from_str(&content).map_err(|e| {
+        anyhow::anyhow!(
+            "failed to parse {}: {}",
+            path.display(),
+            skrills_sync::redact::describe_toml_error(e.message(), e.span(), &content)
+        )
+    })?;
 
     tracing::debug!(
         target: "skrills::config",
@@ -499,12 +504,14 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
             dir.join("config.toml"),
-            "[serve]\nauth_token = \"secret\"\nhttp = 0.0.0.0:3000\n",
+            "[serve]\nauth_token = \"hunter2\nhttp = \"0.0.0.0:3000\"\n",
         )
         .unwrap();
 
         let err = try_apply_config_to_env().expect_err("a parse error should fail");
-        assert!(format!("{err:#}").contains("config.toml"), "{err:#}");
+        let shown = format!("{err:#}");
+        assert!(shown.contains("config.toml: line 2: "), "{shown}");
+        assert!(!shown.contains("hunter2"), "{shown}");
         assert!(std::env::var("SKRILLS_AUTH_TOKEN").is_err());
     }
 

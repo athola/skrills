@@ -120,7 +120,10 @@ impl CodexAdapter {
 /// parse is an error rather than something to rewrite.
 fn enable_skills_flag(content: &str) -> Result<Option<String>> {
     let mut doc = content.parse::<toml_edit::DocumentMut>().map_err(|e| {
-        anyhow::anyhow!("config.toml is not valid TOML; refusing to change it: {e}")
+        anyhow::anyhow!(
+            "config.toml is not valid TOML; refusing to change it: {}",
+            crate::redact::describe_toml_error(e.message(), e.span(), content)
+        )
     })?;
     let features = doc
         .entry("features")
@@ -1200,7 +1203,7 @@ startup_timeout_sec = 180
     fn a_malformed_config_toml_is_refused_not_overwritten() {
         let tmp = tempdir().unwrap();
         let path = tmp.path().join("config.toml");
-        let broken = "[mcp_servers.x\ncommand = \"/bin/x\"\n";
+        let broken = "[mcp_servers.x]\ncommand = \"/bin/x\"\nTOKEN = \"hunter2\n";
         fs::write(&path, broken).unwrap();
         let adapter = CodexAdapter::with_root(tmp.path().to_path_buf());
 
@@ -1213,10 +1216,12 @@ startup_timeout_sec = 180
                 custom: HashMap::new(),
             })
             .is_err());
-        assert!(
-            adapter.read_mcp_servers().is_err(),
-            "no silent JSON fallback"
-        );
+        let error = adapter
+            .read_mcp_servers()
+            .expect_err("no silent JSON fallback");
+        let shown = format!("{error:#}");
+        assert!(shown.contains("line 3: "), "{shown}");
+        assert!(!shown.contains("hunter2"), "{shown}");
         assert!(
             adapter.read_preferences().is_err(),
             "no silent JSON fallback"
@@ -1672,7 +1677,11 @@ startup_timeout_sec = 180
     /// Rewriting a file that does not parse could only make it worse.
     #[test]
     fn skills_flag_refuses_a_config_that_does_not_parse() {
-        assert!(enable_skills_flag("[features\nskills = \n").is_err());
+        let error = enable_skills_flag("[features]\nTOKEN = \"hunter2\n").unwrap_err();
+
+        let shown = error.to_string();
+        assert!(shown.contains("line 2: "), "{shown}");
+        assert!(!shown.contains("hunter2"), "{shown}");
     }
 
     #[test]

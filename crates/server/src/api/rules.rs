@@ -55,7 +55,7 @@ impl From<RuleMeta> for RuleResponse {
             command: meta
                 .command
                 .as_deref()
-                .map(super::mcp_servers::redact_command_line),
+                .map(skrills_sync::redact::redact_command_line),
         }
     }
 }

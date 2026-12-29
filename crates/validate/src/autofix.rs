@@ -7,6 +7,7 @@ use crate::codex::{MAX_DESCRIPTION_LENGTH, MAX_NAME_LENGTH};
 use crate::frontmatter::{generate_frontmatter, has_frontmatter, parse_frontmatter, yaml_scalar};
 use std::fs;
 use std::path::Path;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 /// Minimum word count for a skill body to be considered complete.
 const MIN_BODY_WORDS: usize = 30;
@@ -337,15 +338,11 @@ pub fn autofix_frontmatter(
     if modified && options.write_changes {
         // Create backup if requested
         if options.create_backup {
-            // `<name>.bak`, never replaced: a re-run must not overwrite the
-            // original with an already-fixed copy.
             let mut backup_name = path.as_os_str().to_owned();
             backup_name.push(".bak");
             let backup_path = std::path::PathBuf::from(backup_name);
-            if !backup_path.exists() {
-                fs::copy(path, &backup_path)
-                    .map_err(|e| format!("Failed to create backup: {e}"))?;
-            }
+            write_backup(path, &backup_path)
+                .map_err(|e| format!("Failed to create backup: {e}"))?;
             result.backup_path = Some(backup_path);
         }
 
@@ -383,32 +380,92 @@ fn without_identity_keys(raw_yaml: &str) -> String {
     kept
 }
 
+/// Creates a file that was not there before, so nothing is written through a
+/// link someone planted under its name. A `private` one is readable only by its
+/// owner until it is given other permissions.
+fn create_new_file(path: &Path, private: bool) -> std::io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    if private {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    #[cfg(not(unix))]
+    let _ = private;
+    options.open(path)
+}
+
+/// Copies `path`, with its permissions, to `backup` unless there is one
+/// already: a second run must not replace the original with a changed copy.
+///
+/// # Errors
+/// Fails when the copy fails, and when `backup` is a link to nothing, which
+/// is not a backup. A partial copy is removed.
+pub fn write_backup(path: &Path, backup: &Path) -> std::io::Result<()> {
+    let mut original = fs::File::open(path)?;
+    let mut copy = match create_new_file(backup, true) {
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && backup.exists() => return Ok(()),
+        created => created?,
+    };
+    let copied = (|| {
+        std::io::copy(&mut original, &mut copy)?;
+        copy.set_permissions(original.metadata()?.permissions())
+    })();
+    if copied.is_err() {
+        drop(copy);
+        let _ = fs::remove_file(backup);
+    }
+    copied
+}
+
+/// Numbers the temp files of [`write_atomically`].
+static TEMP_FILES: AtomicU32 = AtomicU32::new(0);
+
+/// How many names [`write_atomically`] tries for its temp file.
+const TEMP_NAME_TRIES: usize = 8;
+
 /// Replaces `path` with `content` so a reader sees either the old file or the
-/// new one, never a truncated mix: the bytes go to a sibling temp file, are
-/// flushed, take the original's permissions, and are renamed over it. The temp
-/// file is always a new one: a file or link already under its name is an error.
+/// new one, never a truncated mix: the bytes go to a sibling temp file, which
+/// takes the original's permissions, is flushed, and is renamed over it.
+///
+/// The temp file is always a new one. A name already taken, by a crashed run
+/// or a planted link, is left alone and the next one tried.
+///
+/// # Errors
+/// Fails when no temp file can be created or the write fails; `path` is then
+/// unchanged.
 pub fn write_atomically(path: &Path, content: &str) -> std::io::Result<()> {
-    use std::io::Write;
-    use std::sync::atomic::{AtomicU32, Ordering};
-    static COUNTER: AtomicU32 = AtomicU32::new(0);
+    use std::io::{Error, ErrorKind, Write};
 
     let file_name = path
         .file_name()
-        .ok_or_else(|| std::io::Error::other("path has no file name"))?;
-    let mut tmp_name = std::ffi::OsString::from(".");
-    tmp_name.push(file_name);
-    tmp_name.push(format!(
-        ".autofix-{}-{}.tmp",
-        std::process::id(),
-        COUNTER.fetch_add(1, Ordering::Relaxed)
-    ));
-    let tmp_path = path.with_file_name(tmp_name);
+        .ok_or_else(|| Error::other("path has no file name"))?;
+    let original = fs::metadata(path).ok();
+    let mut tries = 0;
+    let (tmp_path, mut tmp) = loop {
+        let mut tmp_name = std::ffi::OsString::from(".");
+        tmp_name.push(file_name);
+        tmp_name.push(format!(
+            ".autofix-{}-{}.tmp",
+            std::process::id(),
+            TEMP_FILES.fetch_add(1, Ordering::Relaxed)
+        ));
+        let tmp_path = path.with_file_name(tmp_name);
+        tries += 1;
+        match create_new_file(&tmp_path, original.is_some()) {
+            Ok(tmp) => break (tmp_path, tmp),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists && tries < TEMP_NAME_TRIES => {}
+            Err(e) => {
+                let problem = format!("could not create {}: {e}", tmp_path.display());
+                return Err(Error::new(e.kind(), problem));
+            }
+        }
+    };
 
-    // Outside the closure: what is there when this fails is not ours to remove.
-    let mut tmp = fs::File::create_new(&tmp_path)?;
     let written = (|| {
-        if let Ok(meta) = fs::metadata(path) {
-            tmp.set_permissions(meta.permissions())?;
+        if let Some(original) = original {
+            tmp.set_permissions(original.permissions())?;
         }
         tmp.write_all(content.as_bytes())?;
         tmp.sync_all()?;
@@ -881,16 +938,127 @@ mod tests {
         std::fs::write(&victim, "untouched").unwrap();
         let path = dir.path().join("SKILL.md");
         let pid = std::process::id();
-        let planted = (0..64)
-            .map(|n| format!(".SKILL.md.autofix-{pid}-{n}.tmp"))
-            .chain([format!(".SKILL.md.autofix-{pid}.tmp")]);
-        for name in planted {
-            std::os::unix::fs::symlink(&victim, dir.path().join(name)).unwrap();
+        // More than all tests of this process use.
+        let planted: Vec<_> = (0..512)
+            .map(|n| dir.path().join(format!(".SKILL.md.autofix-{pid}-{n}.tmp")))
+            .collect();
+        for link in &planted {
+            std::os::unix::fs::symlink(&victim, link).unwrap();
         }
+
+        let error = write_atomically(&path, "new").unwrap_err();
+
+        assert!(error.to_string().contains(".autofix-"), "{error}");
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "untouched");
+        assert!(!path.exists());
+        assert!(planted.iter().all(|link| link.is_symlink()));
+    }
+
+    fn names_in(dir: &Path) -> Vec<String> {
+        let mut names: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// A crashed run whose process id is in use again must not block writes.
+    #[test]
+    fn write_atomically_steps_over_a_leftover_temp_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("SKILL.md");
+        let next = TEMP_FILES.load(Ordering::Relaxed);
+        let left = dir.path().join(format!(
+            ".SKILL.md.autofix-{}-{next}.tmp",
+            std::process::id()
+        ));
+        std::fs::write(&left, "left over").unwrap();
+
+        write_atomically(&path, "new").unwrap();
+
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+        assert_eq!(std::fs::read_to_string(&left).unwrap(), "left over");
+    }
+
+    #[test]
+    fn write_atomically_removes_its_temp_file_when_it_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("SKILL.md");
+        std::fs::create_dir(&path).unwrap();
 
         assert!(write_atomically(&path, "new").is_err());
 
-        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "untouched");
-        assert!(!path.exists());
+        assert_eq!(names_in(dir.path()), ["SKILL.md"]);
+    }
+
+    /// Windows may refuse a rename over a file another thread is replacing.
+    #[cfg(unix)]
+    #[test]
+    fn write_atomically_can_be_used_by_two_threads_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("SKILL.md");
+        let texts = ["a".repeat(4096), "b".repeat(4096)];
+
+        std::thread::scope(|scope| {
+            for text in &texts {
+                scope.spawn(|| {
+                    for _ in 0..20 {
+                        write_atomically(&path, text).unwrap();
+                    }
+                });
+            }
+        });
+
+        assert!(texts.contains(&std::fs::read_to_string(&path).unwrap()));
+        assert_eq!(names_in(dir.path()), ["SKILL.md"]);
+    }
+
+    /// The original may be private, and its copy must not be readable by
+    /// others even for a moment.
+    #[cfg(unix)]
+    #[test]
+    fn a_private_file_is_private_from_the_start() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("new");
+
+        let file = create_new_file(&path, true).unwrap();
+
+        assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        assert!(create_new_file(&path, true).is_err());
+    }
+
+    #[test]
+    fn a_backup_is_made_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, backup) = (dir.path().join("a.md"), dir.path().join("a.md.bak"));
+        std::fs::write(&path, "first").unwrap();
+        let mut readonly = std::fs::metadata(&path).unwrap().permissions();
+        readonly.set_readonly(true);
+        std::fs::set_permissions(&path, readonly.clone()).unwrap();
+
+        write_backup(&path, &backup).unwrap();
+        assert_eq!(std::fs::metadata(&backup).unwrap().permissions(), readonly);
+
+        let other = dir.path().join("b.md");
+        std::fs::write(&other, "second").unwrap();
+        write_backup(&other, &backup).unwrap();
+        assert_eq!(std::fs::read_to_string(&backup).unwrap(), "first");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_backup_is_not_written_through_a_dangling_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, backup) = (dir.path().join("a.md"), dir.path().join("a.md.bak"));
+        let elsewhere = dir.path().join("elsewhere");
+        std::fs::write(&path, "text").unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &backup).unwrap();
+
+        assert!(write_backup(&path, &backup).is_err());
+
+        assert!(!elsewhere.exists());
+        assert!(backup.is_symlink());
     }
 }

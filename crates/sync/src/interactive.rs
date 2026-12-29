@@ -24,6 +24,7 @@ use crate::decision::{
     ChangeKind, ConflictSides, Decision, DecisionScope, ItemChange, ItemDecider, ItemKind,
 };
 use crate::orchestrator::{existing_key, is_unchanged};
+use crate::redact::{redact_args, redact_command_line, redact_url};
 use crate::report::{SkipReason, WriteReport};
 use crate::text_diff::unified_diff;
 use crate::Result;
@@ -470,22 +471,38 @@ fn file_diff(existing: Option<&Command>, item: &Command) -> String {
     }
 }
 
+/// Enough of a hash to show that a withheld value changed.
+fn short_hash(value: &str) -> String {
+    format!("sha256:{}", hex::encode(&Sha256::digest(value)[..4]))
+}
+
 /// An MCP server as text for diffing. Environment and header values are
-/// shown as a short hash, so a changed secret shows as changed without
-/// being printed.
+/// shown as a short hash, and what is withheld elsewhere gets one, so a
+/// changed secret shows as changed without being printed.
 fn server_text(server: &McpServer) -> String {
     let hashed = |map: &HashMap<String, String>| -> BTreeMap<String, String> {
         map.iter()
-            .map(|(name, value)| {
-                let digest = Sha256::digest(value.as_bytes());
-                (
-                    name.clone(),
-                    format!("sha256:{}", hex::encode(&digest[..4])),
-                )
-            })
+            .map(|(name, value)| (name.clone(), short_hash(value)))
             .collect()
     };
+    let marked = |redacted: String, original: &str| {
+        if redacted == original {
+            redacted
+        } else {
+            format!("{redacted} {}", short_hash(original))
+        }
+    };
     let mut shown = server.clone();
+    shown.command = marked(redact_command_line(&server.command), &server.command);
+    shown.args = redact_args(&server.command, &server.args)
+        .into_iter()
+        .zip(&server.args)
+        .map(|(redacted, original)| marked(redacted, original))
+        .collect();
+    shown.url = server
+        .url
+        .as_deref()
+        .map(|url| marked(redact_url(url), url));
     shown.env = hashed(&server.env).into_iter().collect();
     shown.headers = server
         .headers
@@ -499,5 +516,31 @@ pub(crate) fn file_key(kind: ItemKind, item: &Command) -> String {
     match kind {
         ItemKind::Skill => existing_key(&crate::adapters::utils::skill_folder_name(item)),
         _ => existing_key(&item.name),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_changed_secret_shows_as_changed_without_being_printed() {
+        let text = |secret: &str| {
+            let server: McpServer = serde_json::from_value(serde_json::json!({
+                "name": "api",
+                "command": format!("env TOKEN={secret} npx"),
+                "args": ["--port", "8080", "--api-key", secret],
+                "url": format!("https://example.com/mcp?key={secret}"),
+            }))
+            .unwrap();
+            server_text(&server)
+        };
+
+        let (old, new) = (text("hunter2"), text("hunter3"));
+
+        assert!(!old.contains("hunter2"), "{old}");
+        assert!(old.contains("\"8080\""), "harmless values stay: {old}");
+        let changed = old.lines().zip(new.lines()).filter(|(a, b)| a != b);
+        assert_eq!(changed.count(), 3, "command, key and url:\n{old}\n{new}");
     }
 }

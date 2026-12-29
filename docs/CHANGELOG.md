@@ -50,11 +50,13 @@
 
 - **Release and CI**: a tag that does not match the crate version is refused before a GitHub release exists. The subagent end-to-end tests run on Linux, the coverage job that ran no tests is gone, and a manual integration run honours `test_type`. `update_plugin_registrations.py` exits 1 for an unreadable `plugin.json` or an unknown plugin name.
 
-- **Security: `/api/rules`**: hook commands no longer show the value of a secret header such as `X-Api-Key` (everything after the header name is withheld) or any part of the value of a curl user flag, however it is written (`-su`, `-4u`, `-U`, `--proxy-user`), because the user part can be the token. The MCP server list withholds the same. In a hook command, a quoted secret that holds spaces (`AUTH_HEADER='Authorization: token X'`) is withheld to its end; only its first word was. Both also withhold all of a padded `Authorization: Basic` value and of `--env=API_TOKEN=x`.
+- **Security: secrets in commands and URLs**: one set of rules now decides what the dashboard's rule and MCP server lists, the interactive sync diff and `skrills doctor` show. A hook command is shown up to its first secret and ends in `…` when something follows, because quotes, `$(...)`, heredocs and continued lines make it unclear where a secret ends. Newly withheld: values of `X-Api-Key`-style headers and `Bearer` under any header name, curl's user, certificate and cookie flags however they are written (`-su`, `-U`, `--proxy-user`), `-p` for `sshpass`, `mysql` and `docker login`, names containing `pass`, `user:password@host` without a scheme, tokens that start like GitHub, GitLab, Slack, OpenAI, Stripe, AWS or Google ones, URL fragments, URL path parts that could be a token, and the MCP `command` field. A secret in a form none of these cover is still shown. The sync diff marks a changed secret with a short hash. Library: `skrills_sync::redact`.
 
-- **Security: paths in transcripts**: the usage import does not look at `\\server\share` paths outside the home, Claude and Codex directories, which on Windows would sign in to that server.
+- **Security: TOML errors** in Codex's or skrills' `config.toml` give the line number and the problem, not the line itself, which may hold a secret.
 
-- **Security: skill edits** never write through a file or link planted under the temporary file's name.
+- **Security: paths from transcripts and skill files**: usage import, smart recommendations and skill dependencies do not look at `\\server\share` paths outside the home, Claude and Codex directories, which on Windows would sign in to that server. A dependency link must be relative.
+
+- **Security: temporary and backup files**: skill edits, skill backups, the analytics cache, dashboard pins and the research quota file never write through a link planted under the name. A skill edit takes another name for its temporary file, and fails naming that file if several are taken; a backup name that is a link to nothing is an error. The temporary copy of a private skill is private from the start. Library: `skrills_validate::autofix::write_backup`.
 
 - **Security: new client config files are private**: when `skrills setup` creates a config file, only its owner can read it. An existing file keeps its permissions.
 

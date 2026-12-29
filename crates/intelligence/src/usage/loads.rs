@@ -212,7 +212,7 @@ pub fn skill_load_names(
 /// What the marker beside a skill file says.
 #[derive(Debug, PartialEq, Eq)]
 enum SyncedCopy {
-    /// No marker: the skill is not a copy.
+    /// Not known to be a copy: no marker, or a path where none is looked for.
     No,
     /// A copy whose plugin, if it has one, is not named: a sync before plugins
     /// were recorded wrote it, or it has none.
@@ -222,14 +222,7 @@ enum SyncedCopy {
 
 fn synced_copy(reference: &str, dirs: &CliDirs) -> SyncedCopy {
     let file = expand_home(reference, dirs);
-    // Looking at `\\server\share` makes Windows sign in to that server, and
-    // a transcript can hold any path.
-    let on_network = reference.starts_with(['/', '\\']) && reference[1..].starts_with(['/', '\\']);
-    if on_network
-        && ![&dirs.home, &dirs.claude, &dirs.codex]
-            .iter()
-            .any(|dir| file.starts_with(dir))
-    {
+    if dirs.is_foreign_network_path(reference) {
         return SyncedCopy::No;
     }
     // A relative path is relative to a directory that is not known here.
