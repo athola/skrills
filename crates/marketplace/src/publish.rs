@@ -1,6 +1,6 @@
-//! `skrills publish`: adds a release to an index.
+//! Publishing: adding a release to an index.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{bail, Context, Result};
@@ -10,19 +10,19 @@ use skrills_validate::{validate_skill, ValidationTarget};
 
 use super::local::{check_identity, read_source};
 use super::Source;
-use crate::cli::PublishArgs;
 
+/// A checked release.
 #[derive(Debug, Serialize)]
-struct PublishReport {
-    name: String,
-    version: String,
-    repo: String,
-    path: String,
-    commit: String,
-    sha256: String,
-    registry: String,
+pub struct PublishReport {
+    pub name: String,
+    pub version: String,
+    pub repo: String,
+    pub path: String,
+    pub commit: String,
+    pub sha256: String,
+    pub registry: String,
     /// Whether the index file was changed.
-    written: bool,
+    pub written: bool,
 }
 
 /// Where a folder is in its git repository.
@@ -34,13 +34,32 @@ struct GitPlace {
     path: String,
 }
 
-/// Handle the `publish` command.
-pub(crate) fn handle_publish_command(request: PublishArgs) -> Result<()> {
-    let source = super::required_source(request.registry)?;
+/// What to publish, and where.
+#[derive(Debug, Clone)]
+pub struct PublishRequest {
+    /// The skill's folder, inside a git checkout.
+    pub skill_dir: PathBuf,
+    /// The index. One on GitHub is only checked against.
+    pub registry: Source,
+    /// The skill's GitHub `owner/name`; the `origin` remote when absent.
+    pub repo: Option<String>,
+    /// The version; from the frontmatter, else the short commit, when absent.
+    pub version: Option<String>,
+    /// Check without changing the index.
+    pub dry_run: bool,
+}
+
+/// Checks a skill and adds its release to an index file.
+///
+/// # Errors
+/// The skill is not valid, not on GitHub as it is here, or clashes with the
+/// index.
+pub async fn publish(request: PublishRequest) -> Result<PublishReport> {
+    let source = request.registry;
     let mut index = match &source {
         // The first release starts the index.
         Source::File(path) if !path.exists() => RegistryIndex::default(),
-        source => source.load()?,
+        source => source.load().await?,
     };
     let place = locate(&request.skill_dir)?;
     let repo = match request.repo.or(place.repo) {
@@ -55,19 +74,20 @@ pub(crate) fn handle_publish_command(request: PublishArgs) -> Result<()> {
         &repo,
         &place.path,
         &place.commit,
-        request.release_version,
+        request.version,
         super::download,
-    )?;
+    )
+    .await?;
 
-    let index_file = match &source {
+    let written = match &source {
         Source::File(path) if !request.dry_run => {
             skrills_validate::autofix::write_atomically(path, &index.to_json())
                 .with_context(|| format!("could not write {}", path.display()))?;
-            Some(path)
+            true
         }
-        _ => None,
+        _ => false,
     };
-    let report = PublishReport {
+    Ok(PublishReport {
         name,
         version: release.version,
         repo,
@@ -75,46 +95,27 @@ pub(crate) fn handle_publish_command(request: PublishArgs) -> Result<()> {
         commit: release.commit,
         sha256: release.sha256,
         registry: source.spec(),
-        written: index_file.is_some(),
-    };
-    if request.format.is_json() {
-        println!("{}", serde_json::to_string_pretty(&report)?);
-        return Ok(());
-    }
-    println!(
-        "{} {} from {} at {}",
-        report.name, report.version, report.repo, report.commit
-    );
-    println!("  sha256 {}", report.sha256);
-    match (index_file, &source) {
-        (Some(path), _) => println!(
-            "Added to {}. Commit it and open a pull request to share it.",
-            path.display()
-        ),
-        (None, Source::File(_)) => println!("Dry run; the index was not changed."),
-        // Writing to someone's repository is a reviewed pull request, not a
-        // push from here.
-        (None, Source::GitHub(registry)) => println!(
-            "It can be added. Nothing was sent: clone {registry}, run this again with --registry \
-             <the clone>, and open a pull request."
-        ),
-    }
-    Ok(())
+        written,
+    })
 }
 
 /// Checks the skill in `dir` and adds it to `index`.
 ///
 /// The files are downloaded from the commit and compared with `dir`, so an
 /// edit that was not committed or not pushed cannot be published.
-fn add(
+async fn add<D, F>(
     index: &mut RegistryIndex,
     dir: &Path,
     repo: &str,
     path: &str,
     commit: &str,
     version: Option<String>,
-    download: impl FnOnce(&str, &str, &str) -> Result<SkillContent>,
-) -> Result<(String, Release)> {
+    download: D,
+) -> Result<(String, Release)>
+where
+    D: FnOnce(String, String, String) -> F,
+    F: std::future::Future<Output = Result<SkillContent>>,
+{
     let local = read_source(dir)?;
     let name = dir
         .file_name()
@@ -142,9 +143,11 @@ fn add(
         path,
         release.clone(),
     )?;
-    let public = download(repo, commit, path).with_context(|| {
-        format!("the skill is not on GitHub at {repo} {commit}; push it to a public repository")
-    })?;
+    let public = download(repo.to_string(), commit.to_string(), path.to_string())
+        .await
+        .with_context(|| {
+            format!("the skill is not on GitHub at {repo} {commit}; push it to a public repository")
+        })?;
     if public.digest() != release.sha256 {
         bail!("the folder differs from {repo} at {commit}; commit and push your changes first");
     }
@@ -209,9 +212,15 @@ fn is_github(host: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
 
     const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    fn block_on<T>(work: impl std::future::Future<Output = T>) -> T {
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(work)
+    }
 
     #[test]
     fn the_repository_comes_from_any_form_of_github_remote() {
@@ -249,15 +258,15 @@ mod tests {
 
     fn publish(index: &mut RegistryIndex, dir: &Path, version: Option<&str>) -> Result<Release> {
         let served = read_source(dir)?;
-        add(
+        block_on(add(
             index,
             dir,
             "o/r",
             "alpha",
             COMMIT,
             version.map(String::from),
-            |_, _, _| Ok(served),
-        )
+            |_, _, _| async { Ok(served) },
+        ))
         .map(|(_, release)| release)
     }
 
@@ -285,9 +294,15 @@ mod tests {
         let served = read_source(&dir).unwrap();
         std::fs::write(dir.join("extra.md"), "not pushed").unwrap();
         let mut index = RegistryIndex::default();
-        let error = add(&mut index, &dir, "o/r", "alpha", COMMIT, None, |_, _, _| {
-            Ok(served)
-        })
+        let error = block_on(add(
+            &mut index,
+            &dir,
+            "o/r",
+            "alpha",
+            COMMIT,
+            None,
+            |_, _, _| async { Ok(served) },
+        ))
         .unwrap_err();
         assert!(error.to_string().contains("commit and push"), "{error}");
     }

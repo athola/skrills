@@ -59,4 +59,4 @@ No registry is built in. `--registry` or `SKRILLS_REGISTRY` names one.
 ## Metadata
 
 - Related: `crates/intelligence/src/registry/`,
-  `crates/cli/src/commands/registry/`, book/src/cli.md
+  `crates/marketplace/`, book/src/cli.md

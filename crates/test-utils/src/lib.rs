@@ -208,6 +208,15 @@ pub fn capture_logs(body: impl FnOnce()) -> String {
         }
     }
 
+    // With one subscriber registered, tracing asks the thread that reaches a
+    // line first whether anyone wants it, and remembers the answer for all. A
+    // test with no subscriber would then switch the line off for this one. Two
+    // that stay registered make it ask every subscriber.
+    static OTHERS: std::sync::OnceLock<[tracing::Dispatch; 2]> = std::sync::OnceLock::new();
+    OTHERS.get_or_init(|| {
+        [(); 2].map(|()| tracing::Dispatch::new(tracing::subscriber::NoSubscriber::new()))
+    });
+
     let buffer = Buffer::default();
     let writer = buffer.clone();
     let subscriber = tracing_subscriber::fmt()
@@ -239,6 +248,20 @@ pub fn write_executable(path: &std::path::Path, body: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A line that another thread reached first, with no subscriber of its
+    /// own, was dropped for the whole process.
+    #[test]
+    fn a_line_another_thread_logged_first_is_still_captured() {
+        fn line() {
+            tracing::warn!("shared line");
+        }
+        let logs = capture_logs(|| {
+            std::thread::spawn(line).join().unwrap();
+            line();
+        });
+        assert_eq!(logs.matches("shared line").count(), 1, "{logs}");
+    }
 
     /// Without another process doing the writing, a few of these runs fail
     /// with "Text file busy".

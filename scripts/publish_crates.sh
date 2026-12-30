@@ -121,6 +121,7 @@ main() {
   publish_one skrills-setup
   publish_one skrills-subagents
   publish_one skrills-intelligence
+  publish_one skrills-marketplace
   publish_one skrills-analyze
   publish_one skrills-dashboard
 

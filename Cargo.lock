@@ -4423,6 +4423,7 @@ dependencies = [
  "skrills-dashboard",
  "skrills-discovery",
  "skrills-intelligence",
+ "skrills-marketplace",
  "skrills-server",
  "skrills-setup",
  "skrills-snapshot",
@@ -4531,6 +4532,24 @@ dependencies = [
  "trigram",
  "walkdir 3.1.1",
  "wiremock",
+]
+
+[[package]]
+name = "skrills-marketplace"
+version = "0.10.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+ "shellexpand",
+ "skrills-intelligence",
+ "skrills-state",
+ "skrills-validate",
+ "skrills_sync",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "walkdir 3.1.1",
 ]
 
 [[package]]

@@ -1,4 +1,5 @@
-//! `skrills install`: shows a registry skill, then puts it in place.
+//! Installing a registry skill, in two steps: a [`Plan`] to look at, then
+//! [`Plan::apply`].
 
 use std::path::{Path, PathBuf};
 
@@ -9,26 +10,26 @@ use skrills_validate::{validate_skill, Severity, ValidationTarget};
 
 use super::installs::{Install, Installs, State};
 use super::local::{check_identity, read_skill};
-use crate::cli::{InstallArgs, Platform};
 
+/// What an install does, or did.
 #[derive(Debug, Serialize)]
-struct InstallReport {
-    name: String,
-    version: String,
-    source: String,
-    commit: String,
-    sha256: String,
-    dir: PathBuf,
+pub struct InstallReport {
+    pub name: String,
+    pub version: String,
+    pub source: String,
+    pub commit: String,
+    pub sha256: String,
+    pub dir: PathBuf,
     /// The version it replaces.
-    replaces: Option<String>,
-    files: Vec<FileReport>,
-    warnings: Vec<String>,
-    outcome: Outcome,
+    pub replaces: Option<String>,
+    pub files: Vec<FileReport>,
+    pub warnings: Vec<String>,
+    pub outcome: Outcome,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
-enum Outcome {
+pub enum Outcome {
     Installed,
     AlreadyInstalled,
     DryRun,
@@ -36,17 +37,17 @@ enum Outcome {
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
-struct FileReport {
-    path: String,
-    bytes: usize,
+pub struct FileReport {
+    pub path: String,
+    pub bytes: usize,
     /// An agent could run it.
-    script: bool,
-    change: Change,
+    pub script: bool,
+    pub change: Change,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
-enum Change {
+pub enum Change {
     Added,
     Changed,
     Unchanged,
@@ -54,100 +55,91 @@ enum Change {
 }
 
 /// Where things are, apart from the registry.
-struct Place<'a> {
+#[derive(Debug, Clone)]
+pub struct Place {
     /// The folder that holds the CLI's skills.
-    skills_dir: &'a Path,
+    pub skills_dir: PathBuf,
     /// The record of installs.
-    installs_file: &'a Path,
-    target: ValidationTarget,
+    pub installs_file: PathBuf,
+    /// The rules the skill must pass.
+    pub target: ValidationTarget,
 }
 
-/// Handle the `install` command.
-pub(crate) fn handle_install_command(request: InstallArgs) -> Result<()> {
-    let asks = !request.yes && !request.dry_run;
-    if asks && (request.format.is_json() || !crate::dispatcher::is_interactive_terminal()) {
-        bail!("installing asks for confirmation, which needs a terminal and text output. Look at it with --dry-run, then pass --yes");
-    }
-    let source = super::required_source(request.registry)?;
-    let index = source.load()?;
-    let home = skrills_state::home_dir()?;
-    let place = Place {
-        skills_dir: &crate::commands::skill_templates::default_target_dir(&home, request.target),
-        installs_file: &super::installs_path(&home),
-        target: match request.target {
-            Platform::Claude => ValidationTarget::Claude,
-            Platform::Codex => ValidationTarget::Codex,
-            Platform::Copilot => ValidationTarget::Copilot,
-            // Cursor has no validator of its own.
-            Platform::Cursor => ValidationTarget::All,
-        },
-    };
-    let is_json = request.format.is_json();
-    let report = install(
-        &request.skill,
-        &source.spec(),
-        &index,
-        &place,
-        super::download,
-        |report| {
-            if !is_json {
-                print!("{}", render(report));
-            }
-            if request.dry_run {
-                return Ok(Outcome::DryRun);
-            }
-            if request.yes {
-                return Ok(Outcome::Installed);
-            }
-            let agreed = inquire::Confirm::new("Install it?")
-                .with_default(false)
-                .prompt()?;
-            Ok(if agreed {
-                Outcome::Installed
-            } else {
-                Outcome::Cancelled
-            })
-        },
-    )?;
+/// An install that was checked and not yet made.
+#[derive(Debug)]
+pub struct Plan {
+    /// What it would do, to show whoever decides.
+    pub report: InstallReport,
+    new: Install,
+    /// `None` when the same release is already there.
+    content: Option<SkillContent>,
+    installs_file: PathBuf,
+}
 
-    if is_json {
-        println!("{}", serde_json::to_string_pretty(&report)?);
-        return Ok(());
+impl Plan {
+    /// Whether there is anything to install.
+    pub fn is_needed(&self) -> bool {
+        self.content.is_some()
     }
-    println!(
-        "{}",
-        match report.outcome {
-            Outcome::Installed => format!("Installed in {}.", report.dir.display()),
-            Outcome::AlreadyInstalled => format!(
-                "{} {} is already installed in {}.",
-                report.name,
-                report.version,
-                report.dir.display()
-            ),
-            Outcome::DryRun => "Dry run; nothing was installed.".to_string(),
-            Outcome::Cancelled => "Cancelled; nothing was installed.".to_string(),
+
+    /// Puts the skill in place.
+    ///
+    /// # Errors
+    /// The folder changed since the plan was made, or cannot be written.
+    pub fn apply(mut self) -> Result<InstallReport> {
+        let Some(content) = self.content else {
+            return Ok(self.report);
+        };
+        // Someone may have taken a while to decide.
+        let mut installs = Installs::load(&self.installs_file)?;
+        let old = replaceable(&self.new.dir, &installs, &self.new)?;
+        if old.as_ref().map(|(install, _)| &install.version) != self.report.replaces.as_ref() {
+            bail!(
+                "{} changed while the install was being decided; try again",
+                self.new.dir.display()
+            );
         }
-    );
-    Ok(())
+        put_in_place(&self.new.dir, &content, old.is_some())?;
+        installs.put(self.new);
+        installs.save(&self.installs_file)?;
+        self.report.outcome = Outcome::Installed;
+        Ok(self.report)
+    }
 }
 
-/// Installs `skill` when `decide`, shown what would happen, answers
-/// [`Outcome::Installed`].
-fn install(
+/// Downloads and checks `skill` (`name` or `name@version`), and says what
+/// installing it would do. It writes nothing.
+///
+/// # Errors
+/// There is no such release, the files do not match it or do not validate, or
+/// the folder holds something an install may not replace.
+pub async fn plan_install(
     skill: &str,
     registry: &str,
     index: &RegistryIndex,
     place: &Place,
-    download: impl FnOnce(&str, &str, &str) -> Result<SkillContent>,
-    decide: impl FnOnce(&InstallReport) -> Result<Outcome>,
-) -> Result<InstallReport> {
+) -> Result<Plan> {
+    plan_with(skill, registry, index, place, super::download).await
+}
+
+async fn plan_with<D, F>(
+    skill: &str,
+    registry: &str,
+    index: &RegistryIndex,
+    place: &Place,
+    download: D,
+) -> Result<Plan>
+where
+    D: FnOnce(String, String, String) -> F,
+    F: std::future::Future<Output = Result<SkillContent>>,
+{
     let (name, version) = match skill.split_once('@') {
         Some((name, version)) => (name, Some(version)),
         None => (skill, None),
     };
     let (entry, release) = index.resolve(name, version)?;
     let dir = place.skills_dir.join(name);
-    let mut installs = Installs::load(place.installs_file)?;
+    let installs = Installs::load(&place.installs_file)?;
     let new = Install {
         name: name.to_string(),
         dir: dir.clone(),
@@ -159,48 +151,50 @@ fn install(
         sha256: release.sha256.clone(),
     };
     let old = replaceable(&dir, &installs, &new)?;
-    let mut report = InstallReport {
-        name: new.name.clone(),
-        version: new.version.clone(),
-        source: format!(
-            "https://github.com/{}/tree/{}/{}",
-            new.repo, new.commit, new.path
-        ),
-        commit: new.commit.clone(),
-        sha256: new.sha256.clone(),
-        dir: dir.clone(),
-        replaces: old.as_ref().map(|(install, _)| install.version.clone()),
-        files: Vec::new(),
-        warnings: Vec::new(),
-        outcome: Outcome::AlreadyInstalled,
+    let mut plan = Plan {
+        report: InstallReport {
+            name: new.name.clone(),
+            version: new.version.clone(),
+            source: format!(
+                "https://github.com/{}/tree/{}/{}",
+                new.repo, new.commit, new.path
+            ),
+            commit: new.commit.clone(),
+            sha256: new.sha256.clone(),
+            dir: dir.clone(),
+            replaces: old.as_ref().map(|(install, _)| install.version.clone()),
+            files: Vec::new(),
+            warnings: Vec::new(),
+            outcome: Outcome::AlreadyInstalled,
+        },
+        new,
+        content: None,
+        installs_file: place.installs_file.clone(),
     };
+    let new = &plan.new;
     if old
         .as_ref()
         .is_some_and(|(o, _)| o.sha256 == new.sha256 && o.version == new.version)
     {
-        return Ok(report);
+        return Ok(plan);
     }
 
-    let content = download(&new.repo, &new.commit, &new.path)?;
+    let content = download(new.repo.clone(), new.commit.clone(), new.path.clone()).await?;
     let digest = content.digest();
     if digest != new.sha256 {
         bail!(
             "the files at {} do not match the registry: it lists {}, and they hash to {digest}. \
              Nothing was installed; tell the registry's owner",
-            report.source,
+            plan.report.source,
             new.sha256
         );
     }
     check_identity(name, &content)?;
-    report.warnings = validate(&dir, &content, place.target)?;
-    report.files = compare(old.as_ref().map(|(_, content)| content), &content);
-    report.outcome = decide(&report)?;
-    if report.outcome == Outcome::Installed {
-        put_in_place(&dir, &content, old.is_some())?;
-        installs.put(new);
-        installs.save(place.installs_file)?;
-    }
-    Ok(report)
+    plan.report.warnings = validate(&dir, &content, place.target)?;
+    plan.report.files = compare(old.as_ref().map(|(_, content)| content), &content);
+    plan.report.outcome = Outcome::DryRun;
+    plan.content = Some(content);
+    Ok(plan)
 }
 
 /// The install that `new` may replace in `dir`, or `None` when nothing is
@@ -289,7 +283,8 @@ fn compare(old: Option<&SkillContent>, new: &SkillContent) -> Vec<FileReport> {
     files
 }
 
-fn render(report: &InstallReport) -> String {
+/// The preview a person decides on.
+pub fn render(report: &InstallReport) -> String {
     use std::fmt::Write;
     let mut text = format!("{} {}\n", report.name, report.version);
     if let Some(replaces) = &report.replaces {
@@ -362,10 +357,8 @@ fn put_in_place(dir: &Path, content: &SkillContent, replaces: bool) -> Result<()
     }
     if replaces {
         if let Err(e) = std::fs::remove_dir_all(&retired) {
-            eprintln!(
-                "Warning: could not remove the old version in {}: {e}",
-                retired.display()
-            );
+            // stderr is free in every transport; stdout may carry JSON-RPC.
+            tracing::warn!(error = %e, dir = %retired.display(), "could not remove the old version");
         }
     }
     Ok(())
@@ -438,20 +431,30 @@ mod tests {
             served: &SkillContent,
             answer: Outcome,
         ) -> Result<InstallReport> {
+            let plan = self.plan(skill, index, served)?;
+            if answer == Outcome::Installed {
+                plan.apply()
+            } else {
+                Ok(plan.report)
+            }
+        }
+        fn plan(&self, skill: &str, index: &RegistryIndex, served: &SkillContent) -> Result<Plan> {
             let place = Place {
-                skills_dir: &self.0.path().join("skills"),
-                installs_file: &self.0.path().join("state/installs.json"),
+                skills_dir: self.0.path().join("skills"),
+                installs_file: self.0.path().join("state/installs.json"),
                 target: ValidationTarget::All,
             };
             let served = served.clone();
-            install(
-                skill,
-                "o/index",
-                index,
-                &place,
-                |_, _, _| Ok(served),
-                |_| Ok(answer),
-            )
+            tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap()
+                .block_on(plan_with(
+                    skill,
+                    "o/index",
+                    index,
+                    &place,
+                    |_, _, _| async { Ok(served) },
+                ))
         }
         /// Names in the skills folder, hidden ones too.
         fn listing(&self) -> Vec<String> {
@@ -532,16 +535,35 @@ mod tests {
     }
 
     #[test]
-    fn a_dry_run_or_a_no_writes_nothing() {
-        for answer in [Outcome::DryRun, Outcome::Cancelled] {
-            let home = Home::new();
-            let v1 = content(&[("SKILL.md", MD)]);
-            let report = home
-                .run("alpha", &index_of("o/r", &[("1", &v1)]), &v1, answer)
-                .unwrap();
-            assert_eq!(report.outcome, answer);
-            assert_eq!(std::fs::read_dir(home.0.path()).unwrap().count(), 0);
-        }
+    fn a_plan_that_is_not_applied_writes_nothing() {
+        let home = Home::new();
+        let v1 = content(&[("SKILL.md", MD)]);
+        let plan = home
+            .plan("alpha", &index_of("o/r", &[("1", &v1)]), &v1)
+            .unwrap();
+        assert!(plan.is_needed());
+        assert_eq!(plan.report.outcome, Outcome::DryRun);
+        drop(plan);
+        assert_eq!(std::fs::read_dir(home.0.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_folder_that_appears_while_deciding_is_not_replaced() {
+        let home = Home::new();
+        let v1 = content(&[("SKILL.md", MD)]);
+        let index = index_of("o/r", &[("1", &v1)]);
+        let plan = home.plan("alpha", &index, &v1).unwrap();
+        let twin = home.plan("alpha", &index, &v1).unwrap();
+        plan.apply().unwrap();
+        let error = twin.apply().unwrap_err();
+        assert!(error.to_string().contains("changed while"), "{error}");
+
+        let other = Home::new();
+        let plan = other.plan("alpha", &index, &v1).unwrap();
+        std::fs::create_dir_all(other.skill()).unwrap();
+        std::fs::write(other.skill().join("mine.md"), "mine").unwrap();
+        assert!(plan.apply().is_err());
+        assert!(other.skill().join("mine.md").exists());
     }
 
     #[test]

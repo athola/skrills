@@ -53,6 +53,7 @@ skrills-snapshot = { path = "../snapshot", version = "0.10.0" }
 skrills-discovery = { path = "../discovery", version = "0.10.0" }
 skrills-state = { path = "../state", version = "0.10.0" }
 skrills_sync = { path = "../sync", version = "0.10.0", features = ["clap"] }
+skrills-marketplace = { path = "../marketplace", version = "0.10.0" }
 skrills-setup = { path = "../setup", version = "0.10.0" }
 skrills-validate = { path = "../validate", version = "0.10.0", features = ["clap"] }
 skrills-analyze = { path = "../analyze", version = "0.10.0" }

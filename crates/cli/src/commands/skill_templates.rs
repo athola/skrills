@@ -9,7 +9,9 @@
 use crate::cli::{OutputFormat, Platform};
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::json;
-use skrills_validate::{generate_frontmatter, validate_skill, Severity, ValidationTarget};
+pub(crate) use skrills_marketplace::user_skills_dir as default_target_dir;
+use skrills_marketplace::validation_target;
+use skrills_validate::{generate_frontmatter, validate_skill, Severity};
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 
@@ -91,37 +93,6 @@ fn find_template(name: &str) -> Result<&'static SkillTemplate> {
             valid.join(", ")
         )
     })
-}
-
-/// Skill roots each CLI loads user skills from; the same paths discovery scans.
-pub(crate) fn default_target_dir(home: &Path, target: Platform) -> PathBuf {
-    match target {
-        Platform::Claude => home.join(".claude/skills"),
-        // Codex loads user skills from ~/.agents/skills.
-        Platform::Codex => home.join(".agents/skills"),
-        // COPILOT_HOME, then an XDG copilot directory, then ~/.copilot: the
-        // lookup sync and setup use, so a scaffolded skill lands where
-        // Copilot CLI reads.
-        Platform::Copilot => {
-            use skrills_sync::adapters::traits::AgentAdapter;
-            skrills_sync::CopilotAdapter::new()
-                .map(|adapter| adapter.config_root().join("skills"))
-                .unwrap_or_else(|_| home.join(".copilot/skills"))
-        }
-        Platform::Cursor => home.join(".cursor/skills"),
-    }
-}
-
-/// The validator to prove a skill against. Cursor has no validator of its own
-/// and reads the same `name`/`description` fields, so it gets the strictest
-/// available check.
-fn validation_target(target: Platform) -> ValidationTarget {
-    match target {
-        Platform::Claude => ValidationTarget::Claude,
-        Platform::Codex => ValidationTarget::Codex,
-        Platform::Copilot => ValidationTarget::Copilot,
-        Platform::Cursor => ValidationTarget::All,
-    }
 }
 
 /// Reject names that would write outside `<target-dir>/<name>/`.
@@ -320,6 +291,7 @@ pub(crate) fn handle_create_skill_template_command(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use skrills_validate::ValidationTarget;
 
     const EXPECTED_NAMES: [&str; 5] = [
         "debugging",
