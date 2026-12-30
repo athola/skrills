@@ -67,6 +67,33 @@ pub async fn fetch_commit(repo: &str) -> Result<String> {
     Ok(commit.with_context(|| format!("{repo} has no commit"))?.sha)
 }
 
+/// Whether the full SHA `commit` is on `repo`'s default branch. GitHub also
+/// serves the commits of a fork, which anyone can make, under this name.
+///
+/// # Errors
+/// The repository or commit does not exist, or GitHub cannot be reached.
+pub async fn is_on_default_branch(repo: &str, commit: &str) -> Result<bool> {
+    #[derive(Deserialize)]
+    struct Comparison {
+        status: String,
+    }
+    check_repo(repo)?;
+    check_commit(commit)?;
+    let client = build_client(HTTP_TIMEOUT)?;
+    let url = format!(
+        "{}/repos/{repo}/compare/HEAD...{commit}?per_page=1",
+        github_api_base()
+    );
+    let context = || format!("could not check that {commit} is on the default branch of {repo}");
+    let response = get(&client, reqwest::Url::parse(&url)?)
+        .await
+        .with_context(context)?;
+    let comparison: Comparison =
+        serde_json::from_str(&read_body_capped(response, MAX_BODY_BYTES).await?)
+            .with_context(context)?;
+    Ok(matches!(comparison.status.as_str(), "identical" | "behind"))
+}
+
 /// Downloads the skill in folder `path` of `repo` at the full SHA `commit`.
 ///
 /// Compare its [`digest`](SkillContent::digest) with the index before using
@@ -78,9 +105,7 @@ pub async fn fetch_commit(repo: &str) -> Result<String> {
 /// be reached.
 pub async fn fetch_skill(repo: &str, commit: &str, path: &str) -> Result<SkillContent> {
     check_repo(repo)?;
-    if commit.len() != 40 || !commit.bytes().all(|b| b.is_ascii_hexdigit()) {
-        bail!("'{}' is not a full commit SHA", commit.escape_debug());
-    }
+    check_commit(commit)?;
     let client = build_client(HTTP_TIMEOUT)?;
     let tree_url = format!(
         "{}/repos/{repo}/git/trees/{commit}?recursive=1",
@@ -111,6 +136,13 @@ pub async fn fetch_skill(repo: &str, commit: &str, path: &str) -> Result<SkillCo
         files.insert(name.to_string(), SkillFile { bytes, executable });
     }
     Ok(SkillContent::new(files)?)
+}
+
+fn check_commit(commit: &str) -> Result<()> {
+    if commit.len() != 40 || !commit.bytes().all(|b| b.is_ascii_hexdigit()) {
+        bail!("'{}' is not a full commit SHA", commit.escape_debug());
+    }
+    Ok(())
 }
 
 /// The files below `folder` that are not hidden, with paths relative to it.
@@ -363,6 +395,24 @@ mod tests {
         assert_eq!(fetch_index_text("o/index").await.unwrap(), text);
         let missing = fetch_index_text("o/other").await.unwrap_err();
         assert!(format!("{missing:#}").contains("o/other"), "{missing:#}");
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn only_a_commit_the_default_branch_contains_is_on_it() {
+        for (status, expected) in [
+            ("identical", true),
+            ("behind", true),
+            ("ahead", false),
+            ("diverged", false),
+        ] {
+            let (server, _guards) = github().await;
+            let at = format!("/repos/o/r/compare/HEAD...{SHA}");
+            serve(&server, &at, json!({"status": status}).to_string()).await;
+            let on_it = is_on_default_branch("o/r", SHA).await.unwrap();
+            assert_eq!(on_it, expected, "{status}");
+            assert!(is_on_default_branch("o/unknown", SHA).await.is_err());
+        }
     }
 
     #[tokio::test]

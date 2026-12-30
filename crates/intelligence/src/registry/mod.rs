@@ -17,7 +17,7 @@ pub use content::{
     is_hidden, ContentError, SkillContent, SkillFile, MAX_FILES, MAX_FILE_BYTES, MAX_SKILL_BYTES,
 };
 pub use document::IndexDocument;
-pub use fetch::{fetch_commit, fetch_index_text, fetch_skill};
+pub use fetch::{fetch_commit, fetch_index_text, fetch_skill, is_on_default_branch};
 pub use index::{
     is_valid_repo, is_valid_skill_name, Category, IndexError, Owner, RegistryIndex, Release,
     SkillEntry, INDEX_FILE, INDEX_FORMAT,

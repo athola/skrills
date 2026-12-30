@@ -6,7 +6,8 @@ use std::process::Command;
 use anyhow::{bail, Context, Result};
 use serde::Serialize;
 use skrills_intelligence::registry::{
-    fetch_commit, is_valid_repo, IndexDocument, IndexError, RegistryIndex, Release, SkillContent,
+    fetch_commit, is_on_default_branch, is_valid_repo, IndexDocument, IndexError, RegistryIndex,
+    Release, SkillContent,
 };
 use skrills_validate::{validate_skill, Severity, ValidationTarget};
 
@@ -53,7 +54,8 @@ pub struct PublishRequest {
     /// Check without changing the index.
     pub dry_run: bool,
     /// Write only a skill the index lists already, or one from its default
-    /// repository. For a caller that may not choose whose skills to trust.
+    /// repository, at a commit on the repository's default branch. For a
+    /// caller that may not choose whose skills to trust.
     pub known_sources_only: bool,
 }
 
@@ -74,6 +76,14 @@ pub async fn publish(request: PublishRequest) -> Result<PublishReport> {
     let writes = !request.dry_run && matches!(file.source, Source::File(_));
     if request.known_sources_only && writes {
         check_known_source(file.document.index(), &dir, &repo)?;
+        super::refuse_offline(&format!("read {repo}"))?;
+        if !is_on_default_branch(&repo, &place.commit).await? {
+            bail!(
+                "{} is not on the default branch of {repo}, so it may be from a fork. Merge it \
+                 first, or the user can run `skrills publish`",
+                place.commit
+            );
+        }
     }
     let (name, release) = add(
         &mut file.document,

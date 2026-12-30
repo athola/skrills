@@ -891,7 +891,7 @@ pub(crate) fn marketplace_tools() -> Vec<Tool> {
             "Adds a release of a skill that is pushed to a public GitHub repository to the index \
              of a marketplace the user added from this machine. One on GitHub is only checked \
              against. The index has to list the skill already, or have its repository as the \
-             default. \
+             default, and the commit has to be on its default branch. \
              Commits and pushes nothing. Aligns with CLI command: `skrills publish`.",
             schema(
                 json!({

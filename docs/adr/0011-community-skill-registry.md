@@ -63,8 +63,9 @@ someone else wrote, so the tools do less than the commands:
 - **Targets are tool names.** A client cannot name a folder to write to.
 - **`publish-skill` writes only to a local index the user added**, and
   `[serve] project_roots` limits the folder it reads. The index has to list
-  the skill already, or have its repository as the default. Otherwise an agent
-  could list any skill and then install it. A new release of such a skill is
+  the skill already, or have its repository as the default, and the commit has
+  to be on that repository's default branch, because GitHub serves a fork's
+  commits too. Otherwise an agent could list any skill and then install it. A new release of such a skill is
   still written without a person seeing it, unless the client asks.
 
 Asking through MCP elicitation was left out. Not every client supports it, and
