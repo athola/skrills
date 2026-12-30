@@ -396,7 +396,7 @@ const MAX_README_BYTES: u64 = 64 * 1024;
 /// manifest always has a `description` field.
 fn derive_description(version_path: &std::path::Path, plugin_name: &str) -> String {
     let readme = version_path.join("README.md");
-    match fs::File::open(&readme).and_then(first_prose_line) {
+    match open_inside_plugin(&readme, version_path).and_then(first_prose_line) {
         Ok(prose) => {
             if prose.invalid_utf8 {
                 tracing::warn!(
@@ -416,6 +416,26 @@ fn derive_description(version_path: &std::path::Path, plugin_name: &str) -> Stri
     }
     tracing::debug!(plugin = %plugin_name, "No README prose; using the generic description");
     format!("Plugin '{plugin_name}' (manifest synthesized by skrills sync)")
+}
+
+/// Open `path` for reading if it is a regular file inside `plugin_dir`.
+///
+/// A link that leads elsewhere would copy a line of some other file into the
+/// manifest, and opening a pipe would block until something wrote to it.
+fn open_inside_plugin(
+    path: &std::path::Path,
+    plugin_dir: &std::path::Path,
+) -> std::io::Result<fs::File> {
+    let refuse = |why| Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, why));
+    // Follows links, so a dangling one is `NotFound`.
+    let metadata = fs::metadata(path)?;
+    if !crate::adapters::utils::is_path_contained(path, plugin_dir) {
+        return refuse("it is a link that points outside the plugin");
+    }
+    if !metadata.is_file() {
+        return refuse("it is not a regular file");
+    }
+    fs::File::open(path)
 }
 
 /// What [`first_prose_line`] found.
@@ -502,6 +522,48 @@ mod tests {
     fn a_short_file_that_ends_inside_a_character_is_invalid_utf8() {
         let prose = first_prose_line(&b"crab \xf0\x9f"[..]).unwrap();
         assert!(prose.invalid_utf8);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_readme_linked_from_outside_the_plugin_is_not_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        let plugin = tmp.path().join("plugin");
+        fs::create_dir(&plugin).unwrap();
+        fs::write(tmp.path().join("private.txt"), "Private line.\n").unwrap();
+        std::os::unix::fs::symlink("../private.txt", plugin.join("README.md")).unwrap();
+
+        let mut description = String::new();
+        let logs = skrills_test_utils::capture_logs(|| {
+            description = derive_description(&plugin, "demo");
+        });
+
+        assert!(!description.contains("Private"), "{description}");
+        assert!(logs.contains("outside the plugin"), "{logs}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_readme_linked_from_inside_the_plugin_is_read() {
+        let plugin = tempfile::tempdir().unwrap();
+        fs::write(plugin.path().join("INTRO.md"), "Inside line.\n").unwrap();
+        std::os::unix::fs::symlink("INTRO.md", plugin.path().join("README.md")).unwrap();
+
+        assert_eq!(derive_description(plugin.path(), "demo"), "Inside line.");
+    }
+
+    /// Opening a pipe with no writer blocks, so this would hang.
+    #[cfg(unix)]
+    #[test]
+    fn a_readme_that_is_a_pipe_is_not_opened() {
+        let plugin = tempfile::tempdir().unwrap();
+        let made = std::process::Command::new("mkfifo")
+            .arg(plugin.path().join("README.md"))
+            .status()
+            .unwrap();
+        assert!(made.success());
+
+        assert!(derive_description(plugin.path(), "demo").contains("synthesized"));
     }
 
     /// A file system caps names at 255 bytes, so this cannot be a fixture.

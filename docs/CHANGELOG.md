@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Security: plugin README links**: when sync writes a manifest for a plugin that has none, it no longer takes the description from a `README.md` that links outside the plugin or is not a regular file.
+
 - **Manifests synthesized for Cursor** (#223, #224, #226, #227): a README that cannot be read, or is not UTF-8, is now a warning; the second still gives a description. At most 64 KiB of a README is read. A plugin directory name with a quote, a backslash or a control character, or a name or version over 256 characters, gets no manifest and a warning. A version such as `HEAD` is a warning. The `_synthesized: true` key is gone: nothing read it, and `claude plugin validate` warns about unknown keys. The next sync rewrites manifests that have it.
 
 - **Dashboard: real skill usage (#258)**: `serve --http` reads Claude Code and Codex transcripts every minute and stores each skill load in a new `skill_loads` table of `~/.skrills/metrics.db`. The browser dashboard shows total loads and the sessions they happened in, per skill and per CLI, and `GET /api/metrics/loads` returns the same as JSON. A skill loaded again while still in context is one load; loaded again after a compaction dropped it, it is another. Slash commands that expand into a skill or command prompt, subagent loads, and Codex reads of an installed `SKILL.md` count. Prompt text is never stored. Loads are exempt from the 30-day retention, because their transcripts may be gone.
