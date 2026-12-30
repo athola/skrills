@@ -1528,11 +1528,26 @@ mod tests {
             "description should be the first non-heading prose line from README.md"
         );
 
-        // AND the audit marker is present so future tooling can distinguish
-        // synthesized manifests from real ones.
+        // AND it holds only keys a loader knows: an unknown one is a warning in
+        // `claude plugin validate` and may be an error elsewhere (#226).
+        let mut keys: Vec<&str> = json
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
         assert_eq!(
-            json["_synthesized"], true,
-            "_synthesized: true marker is required for downstream audits"
+            keys,
+            [
+                "agents",
+                "commands",
+                "description",
+                "hooks",
+                "name",
+                "skills",
+                "version"
+            ]
         );
 
         // AND the component arrays are present and empty, matching the
@@ -1633,16 +1648,138 @@ mod tests {
         assert!(description.chars().all(|c| c == '🦀'), "{description}");
     }
 
-    /// Today a README that is not UTF-8 falls back without a warning (#228 T4).
+    /// #223: the text is still usable, and the log says why it looks odd.
     #[test]
-    fn synthesized_description_falls_back_when_readme_is_not_utf8() {
+    fn synthesized_description_keeps_a_readme_that_is_not_utf8_and_warns() {
         let tmp = tempdir().unwrap();
         manifest_less_plugin(tmp.path(), "latin", "1.0.0", b"Caf\xe9 au lait\n");
 
-        assert_eq!(
-            synthesized_manifest(tmp.path())["description"],
-            "Plugin 'latin' (manifest synthesized by skrills sync)"
+        let mut json = serde_json::Value::Null;
+        let logs = skrills_test_utils::capture_logs(|| json = synthesized_manifest(tmp.path()));
+
+        assert_eq!(json["description"], "Caf\u{fffd} au lait");
+        assert!(
+            logs.contains("WARN") && logs.contains("not valid UTF-8"),
+            "{logs}"
         );
+    }
+
+    #[test]
+    fn a_plugin_without_a_readme_is_described_without_a_warning() {
+        let tmp = tempdir().unwrap();
+        fs::create_dir_all(tmp.path().join("plugins/cache/market/bare/1.0.0")).unwrap();
+
+        let logs = skrills_test_utils::capture_logs(|| {
+            synthesized_manifest(tmp.path());
+        });
+
+        assert!(!logs.contains("WARN"), "{logs}");
+    }
+
+    /// A directory named README.md fails to read on every platform and for
+    /// every user, root included, unlike a permission bit.
+    #[test]
+    fn an_unreadable_readme_warns_and_falls_back() {
+        let tmp = tempdir().unwrap();
+        fs::create_dir_all(tmp.path().join("plugins/cache/market/odd/1.0.0/README.md")).unwrap();
+
+        let mut json = serde_json::Value::Null;
+        let logs = skrills_test_utils::capture_logs(|| json = synthesized_manifest(tmp.path()));
+
+        assert_eq!(
+            json["description"],
+            "Plugin 'odd' (manifest synthesized by skrills sync)"
+        );
+        assert!(
+            logs.contains("WARN") && logs.contains("Could not read README.md"),
+            "{logs}"
+        );
+    }
+
+    /// #224: `HEAD` is not a version, but the plugin still loads.
+    #[test]
+    fn a_version_that_is_not_semver_warns_and_is_still_synthesized() {
+        let tmp = tempdir().unwrap();
+        manifest_less_plugin(tmp.path(), "tip", "HEAD", b"Tip.\n");
+
+        let mut json = serde_json::Value::Null;
+        let logs = skrills_test_utils::capture_logs(|| json = synthesized_manifest(tmp.path()));
+
+        assert_eq!(json["version"], "HEAD");
+        assert!(
+            logs.contains("WARN") && logs.contains("not a semantic version"),
+            "{logs}"
+        );
+    }
+
+    /// Claude Code names the version directory after the commit when a plugin
+    /// declares no version, so a hash is normal and must not warn every sync.
+    #[test]
+    fn a_commit_hash_version_does_not_warn() {
+        let tmp = tempdir().unwrap();
+        manifest_less_plugin(tmp.path(), "hashed", "921c90ff926e", b"Hashed.\n");
+
+        let logs = skrills_test_utils::capture_logs(|| {
+            synthesized_manifest(tmp.path());
+        });
+
+        assert!(!logs.contains("WARN"), "{logs}");
+    }
+
+    /// #229: a vendored plugin's manifest is not this plugin's manifest.
+    #[test]
+    fn a_nested_manifest_does_not_stop_synthesis_at_the_top_level() {
+        let tmp = tempdir().unwrap();
+        manifest_less_plugin(tmp.path(), "outer", "1.0.0", b"Outer.\n");
+        let nested = tmp
+            .path()
+            .join("plugins/cache/market/outer/1.0.0/examples/foo/.claude-plugin");
+        fs::create_dir_all(&nested).unwrap();
+        fs::write(nested.join("plugin.json"), br#"{"name":"inner"}"#).unwrap();
+
+        assert_eq!(synthesized_manifest(tmp.path())["name"], "outer");
+    }
+
+    /// #225: one unreadable marketplace costs only its own plugins.
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_marketplace_does_not_hide_the_others() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempdir().unwrap();
+        for market in ["locked", "open"] {
+            let dir = tmp
+                .path()
+                .join(format!("plugins/cache/{market}/plug-{market}/1.0.0"));
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("run.sh"), b"echo\n").unwrap();
+        }
+        let locked = tmp.path().join("plugins/cache/locked");
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        let root = fs::read_dir(&locked).is_ok();
+
+        let assets = ClaudeAdapter::with_root(tmp.path().to_path_buf()).read_plugin_assets(true);
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        if root {
+            return; // running as root: permissions do not apply
+        }
+
+        let assets = assets.unwrap();
+        let plugins: Vec<&str> = assets.iter().map(|a| a.plugin_name.as_str()).collect();
+        assert_eq!(plugins, ["plug-open"]);
+    }
+
+    /// #225: a cache root that cannot be listed is an empty read, not an error.
+    #[test]
+    fn a_cache_root_that_cannot_be_listed_yields_no_assets() {
+        let tmp = tempdir().unwrap();
+        fs::create_dir_all(tmp.path().join("plugins")).unwrap();
+        fs::write(tmp.path().join("plugins/cache"), b"not a directory").unwrap();
+
+        let assets = ClaudeAdapter::with_root(tmp.path().to_path_buf())
+            .read_plugin_assets(true)
+            .unwrap();
+
+        assert!(assets.is_empty());
     }
 
     #[test]
@@ -1658,17 +1795,26 @@ mod tests {
         assert_eq!(json["description"], "Version 2.0.0");
     }
 
+    /// #224: a loader could not resolve `<publisher>/foo"bar`, so no manifest is
+    /// written for it. The plugin's files still travel.
     #[cfg(unix)]
     #[test]
-    fn synthesized_manifest_escapes_a_plugin_name_with_a_quote() {
+    fn a_plugin_name_with_a_quote_gets_no_manifest() {
         let tmp = tempdir().unwrap();
         manifest_less_plugin(tmp.path(), "foo\"bar", "1.0.0", b"Quoted.\n");
 
-        let json = synthesized_manifest(tmp.path());
-        assert_eq!(json["name"], "foo\"bar");
-        assert_eq!(
-            json["description"], "Quoted.",
-            "the name must not break the JSON around it"
+        let mut assets = Vec::new();
+        let logs = skrills_test_utils::capture_logs(|| {
+            assets = ClaudeAdapter::with_root(tmp.path().to_path_buf())
+                .read_plugin_assets(true)
+                .unwrap();
+        });
+
+        assert!(manifests_in(&assets).is_empty());
+        assert_eq!(assets.len(), 1, "README.md is still read");
+        assert!(
+            logs.contains("WARN") && logs.contains("No plugin.json synthesized"),
+            "{logs}"
         );
     }
 

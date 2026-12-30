@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Manifests synthesized for Cursor** (#223, #224, #226, #227): a README that cannot be read, or is not UTF-8, is now a warning; the second still gives a description. At most 64 KiB of a README is read. A plugin directory name with a quote, a backslash or a control character, or a name or version over 256 characters, gets no manifest and a warning. A version such as `HEAD` is a warning. The `_synthesized: true` key is gone: nothing read it, and `claude plugin validate` warns about unknown keys. The next sync rewrites manifests that have it.
+
 - **Dashboard: real skill usage (#258)**: `serve --http` reads Claude Code and Codex transcripts every minute and stores each skill load in a new `skill_loads` table of `~/.skrills/metrics.db`. The browser dashboard shows total loads and the sessions they happened in, per skill and per CLI, and `GET /api/metrics/loads` returns the same as JSON. A skill loaded again while still in context is one load; loaded again after a compaction dropped it, it is another. Slash commands that expand into a skill or command prompt, subagent loads, and Codex reads of an installed `SKILL.md` count. Prompt text is never stored. Loads are exempt from the 30-day retention, because their transcripts may be gone.
 
 - **Dashboard redesign**: the browser dashboard opens with total loads and sessions, a filter per CLI, a ranked table of skills and recent activity by day; installed skills come last and open their details in place. It is one scrolling page that fits a 320 px screen. A to Z now sorts every installed skill, not only the ones already on the page, and a refresh no longer cuts a list longer than 200. Activity times stored without a zone are read as UTC.

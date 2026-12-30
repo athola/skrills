@@ -4666,6 +4666,8 @@ dependencies = [
  "skrills-snapshot",
  "tempfile",
  "toml",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

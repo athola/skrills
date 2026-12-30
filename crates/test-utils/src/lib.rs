@@ -191,6 +191,35 @@ pub fn skill_md(name: &str, description: &str, body: &str) -> String {
     )
 }
 
+/// Runs `body` and returns everything it logged on this thread, at every level.
+///
+/// The subscriber is thread-local, so tests that run in parallel do not see
+/// each other's lines. Work `body` hands to another thread is not captured.
+pub fn capture_logs(body: impl FnOnce()) -> String {
+    #[derive(Clone, Default)]
+    struct Buffer(std::sync::Arc<Mutex<Vec<u8>>>);
+    impl std::io::Write for Buffer {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let buffer = Buffer::default();
+    let writer = buffer.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::TRACE)
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .finish();
+    tracing::subscriber::with_default(subscriber, body);
+    let bytes = buffer.0.lock().unwrap().clone();
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
 /// Writes an executable script to be exec'd by a test.
 ///
 /// Another process does the writing: a file this one held open for
