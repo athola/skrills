@@ -5,6 +5,7 @@
 
 use anyhow::Result;
 use skrills_state::home_dir;
+use skrills_sync::redact::{describe_toml_error, redact_args, redact_command_line};
 use std::fs;
 use std::path::Path;
 
@@ -40,12 +41,20 @@ fn validate_mcp_entry(
         .and_then(|v| v.as_str())
         .unwrap_or("<missing>");
 
-    let args_display = entry
-        .get("args")
-        .map(|v| format!("{:?}", v))
-        .unwrap_or_else(|| "None".to_string());
+    let args_display = match entry.get("args") {
+        Some(serde_json::Value::Array(args)) => {
+            let args: Vec<String> = args
+                .iter()
+                .map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_string))
+                .collect();
+            format!("{:?}", redact_args(cmd, &args))
+        }
+        Some(other) => redact_command_line(&other.to_string()),
+        None => "None".to_string(),
+    };
     lines.push(format!(
-        "{file_label}: type={typ} command={cmd} args={args_display} ({})",
+        "{file_label}: type={typ} command={} args={args_display} ({})",
+        redact_command_line(cmd),
         config_path.display()
     ));
 
@@ -130,7 +139,8 @@ fn inspect_config_toml(
                 "config.toml:    not usable ({})",
                 cfg_path.display()
             ));
-            lines.push(format!("  ! failed to parse: {e}"));
+            let problem = describe_toml_error(e.message(), e.span(), &raw);
+            lines.push(format!("  ! failed to parse: {problem}"));
         }
     }
     Ok(())
@@ -387,12 +397,42 @@ args = ["--flag"]
         let temp = tempdir().expect("tempdir");
         let toml = temp.path().join("config.toml");
         let json = temp.path().join("mcp_servers.json");
-        fs::write(&toml, "this is = = not toml [").unwrap();
+        fs::write(&toml, "[env]\nTOKEN = \"hunter2\n").unwrap();
         fs::write(&json, "{bad").unwrap();
 
         let lines = doctor_report_with_paths(&json, &toml, temp.path()).unwrap();
 
         assert_eq!(problem_count(&lines), 2, "{lines:?}");
+        let shown = lines.join("\n");
+        assert!(shown.contains("failed to parse: line 2: "), "{shown}");
+        assert!(!shown.contains("hunter2"), "{shown}");
+    }
+
+    #[test]
+    fn secrets_in_an_entry_are_not_printed() {
+        let temp = tempdir().expect("tempdir");
+        let path = temp.path().join("config.toml");
+        let entry = |args: serde_json::Value| {
+            let entry = serde_json::json!({
+                "type": "stdio",
+                "command": "env TOKEN=hunter2 skrills",
+                "args": args,
+            });
+            let mut lines = Vec::new();
+            validate_mcp_entry(&entry, &path, &path, "config.toml", &mut lines);
+            lines.join("\n")
+        };
+
+        let shown = entry(serde_json::json!(["serve", "--auth-token", "hunter2", 1]));
+        assert!(
+            shown.contains(r#"args=["serve", "--auth-token", "[redacted]", "1"]"#),
+            "{shown}"
+        );
+        assert!(!shown.contains("hunter2"), "{shown}");
+
+        // Not a list, which is wrong but still shown.
+        let shown = entry(serde_json::json!("serve --auth-token hunter2"));
+        assert!(!shown.contains("hunter2"), "{shown}");
     }
 
     #[test]

@@ -365,7 +365,7 @@ fn a_bad_config_file_is_reported_once() {
     let stderr = String::from_utf8_lossy(&output.stderr);
 
     assert_eq!(
-        stderr.matches("TOML parse error").count(),
+        stderr.matches("unclosed array").count(),
         1,
         "config error should be reported once:\n{stderr}"
     );

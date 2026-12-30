@@ -302,3 +302,7 @@ jobs:
             echo "Building target $target with $cmd"
             $cmd build --release --bin skrills --target "$target"
           done <<< "${{ matrix.target_list }}"
+      - name: Follow no planted network path (Windows only)
+        if: matrix.os == 'windows-latest'
+        shell: powershell
+        run: ./scripts/test-network-paths.ps1 target/x86_64-pc-windows-msvc/release/skrills.exe

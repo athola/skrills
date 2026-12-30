@@ -634,6 +634,36 @@ fn a_synced_copy_is_named_with_its_plugin() {
     assert_eq!(loads[0].event_key, "codex:a:api-review");
 }
 
+/// `//server/share` is a network path on Windows, and looking for the marker
+/// there would sign in to that server. Here it reads as a local path, which
+/// shows whether the marker was looked for.
+#[test]
+fn a_marker_on_another_machine_is_not_looked_for() {
+    let (home, other) = (tempdir().unwrap(), tempdir().unwrap());
+    let dirs = CliDirs {
+        home: home.path().to_path_buf(),
+        claude: home.path().join(".claude"),
+        codex: home.path().join(".codex"),
+    };
+    let copy = |root: &std::path::Path, prefix: &str| {
+        let dir = root.join("skills/x");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(SYNCED_MARKER), "plugin=pensive\n").unwrap();
+        synced_copy(
+            &format!("{prefix}{}", dir.join("SKILL.md").display()),
+            &dirs,
+        )
+    };
+    let found = SyncedCopy::Of("pensive".to_string());
+    assert_eq!(copy(other.path(), ""), found);
+    #[cfg(unix)]
+    {
+        assert_eq!(copy(other.path(), "/"), SyncedCopy::No);
+        // A home directory can itself be on a server.
+        assert_eq!(copy(home.path(), "/"), found);
+    }
+}
+
 #[test]
 fn unread_transcripts_are_listed_with_the_reason() {
     use std::io::{Seek, SeekFrom, Write};

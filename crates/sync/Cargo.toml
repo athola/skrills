@@ -23,6 +23,7 @@ sha2.workspace = true
 hex = "0.4.3"
 walkdir.workspace = true
 dirs.workspace = true
+url = "2"
 tracing.workspace = true
 skrills-snapshot = { path = "../snapshot", version = "0.10.0" }
 skrills-discovery = { path = "../discovery", version = "0.10.0" }

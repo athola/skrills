@@ -30,6 +30,7 @@ Primary Mitigations:
 ## Secrets Management
 
 - Store secrets securely in environment variables or integrate with a dedicated secrets manager. Never commit them to version control.
+- Do not write a secret into a hook command or an MCP server's arguments. The dashboard, `skrills doctor` and the sync diff hide what looks like one, but a short, word-like secret under a harmless name (`FOO=hunter2`) cannot be told from any other value and is shown.
 - Apply `chmod 600` permissions to configuration files containing sensitive data.
 - Plan for regular credential rotations where applicable.
 

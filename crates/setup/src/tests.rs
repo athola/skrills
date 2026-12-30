@@ -2212,12 +2212,15 @@ mod codex_config_forms {
 
     #[test]
     fn a_file_that_does_not_parse_is_left_alone() {
-        let text = "[mcp_servers.skrills]\ncommand = \"/old/skrills\"\nbroken = = 1\n";
+        let text = "[mcp_servers.skrills]\ncommand = \"/old/skrills\"\nTOKEN = \"hunter2\n";
         for replace in [false, true] {
             let (home, path) = config(text);
             let error = register_codex_mcp(home.path(), Path::new("/new/skrills"), replace)
                 .expect_err("the config does not parse");
-            assert!(format!("{error:#}").contains("config.toml"), "{error:#}");
+            let shown = format!("{error:#}");
+            assert!(shown.contains("config.toml"), "{shown}");
+            assert!(shown.contains("line 3: "), "{shown}");
+            assert!(!shown.contains("hunter2"), "{shown}");
             assert_eq!(fs::read_to_string(&path).unwrap(), text);
         }
     }

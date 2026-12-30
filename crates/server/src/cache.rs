@@ -50,10 +50,11 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use skrills_analyze::RelationshipGraph;
 use skrills_discovery::{discover_skills, DuplicateInfo, SkillMeta, SkillRoot};
+use skrills_intelligence::usage::is_network_path;
 use skrills_state::home_dir;
 use std::collections::HashMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// An in-memory cache for discovered skills.
@@ -543,12 +544,20 @@ pub fn build_dependency_graph(skills: &[SkillMeta]) -> RelationshipGraph {
 /// Resolve a dependency path to a skill URI.
 ///
 /// Takes a relative path from a skill file and looks it up among the
-/// skills' canonical paths.
+/// skills' canonical paths. Any other kind of path is not followed: looking
+/// at `\\server\share` makes Windows sign in to that server.
 fn resolve_dependency_to_uri(
     skill_path: &Path,
     dep_path: &str,
     by_canonical_path: &HashMap<PathBuf, String>,
 ) -> Option<String> {
+    let starts_inside = matches!(
+        Path::new(dep_path).components().next(),
+        Some(Component::Normal(_) | Component::CurDir | Component::ParentDir)
+    );
+    if !starts_inside || is_network_path(dep_path) {
+        return None;
+    }
     let skill_dir = skill_path.parent()?;
     let canonical_path = skill_dir.join(dep_path).canonicalize().ok()?;
     by_canonical_path.get(&canonical_path).cloned()
@@ -564,6 +573,21 @@ mod tests {
     use tempfile::tempdir;
 
     use crate::test_support::set_env_var;
+
+    #[test]
+    fn only_a_relative_dependency_is_followed() {
+        let temp = tempdir().expect("tempdir");
+        let (a, b) = (write_skill(temp.path(), "a"), write_skill(temp.path(), "b"));
+        let target = b.canonicalize().unwrap();
+        let uris = HashMap::from([(target.clone(), "skill://b".to_string())]);
+        let resolve = |dep: &str| resolve_dependency_to_uri(&a, dep, &uris);
+
+        assert_eq!(resolve("../b/SKILL.md").as_deref(), Some("skill://b"));
+        assert_eq!(resolve("./../b/SKILL.md").as_deref(), Some("skill://b"));
+        assert_eq!(resolve(target.to_str().unwrap()), None);
+        assert_eq!(resolve(&format!("/{}", target.display())), None);
+        assert_eq!(resolve(""), None);
+    }
 
     fn write_skill(root: &Path, name: &str) -> PathBuf {
         let skill_dir = root.join(name);

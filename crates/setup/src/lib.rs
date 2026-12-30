@@ -9,6 +9,7 @@
 
 use anyhow::{anyhow, Context, Result};
 use inquire::{Confirm, Select, Text};
+use skrills_sync::redact::describe_toml_error;
 use skrills_sync::{copilot_mcp_config_path, copilot_server_entry, McpServer, SkipReason};
 use std::ffi::OsStr;
 use std::fs;
@@ -121,7 +122,9 @@ fn registration(client: Client) -> Result<Option<serde_json::Value>> {
         }
         Client::Codex => {
             let (content, _) = read_codex_config(&base_dir.join("config.toml"))?;
-            let config: serde_json::Value = toml::from_str(&content)?;
+            let config: serde_json::Value = toml::from_str(&content).map_err(|e| {
+                anyhow::anyhow!(describe_toml_error(e.message(), e.span(), &content))
+            })?;
             Ok(config["mcp_servers"].get("skrills").cloned())
         }
         Client::Copilot => json_skrills_entry(&copilot_mcp_config_path(&base_dir)),
@@ -1018,10 +1021,11 @@ fn codex_mcp_entry(skrills_bin: &Path) -> String {
 /// is an error, since an edit to it could not be checked.
 fn read_codex_config(path: &Path) -> Result<(String, toml_edit::DocumentMut)> {
     let content = read_if_present(path)?.unwrap_or_default();
-    let config = content.parse().with_context(|| {
-        format!(
-            "{} is not valid TOML; fix or move it, then rerun setup (it was left unchanged)",
-            path.display()
+    let config = content.parse().map_err(|e: toml_edit::TomlError| {
+        anyhow::anyhow!(
+            "{} is not valid TOML; fix or move it, then rerun setup (it was left unchanged): {}",
+            path.display(),
+            describe_toml_error(e.message(), e.span(), &content)
         )
     })?;
     Ok((content, config))
@@ -1355,9 +1359,10 @@ pub fn ensure_codex_skills_feature_enabled(config_path: &Path) -> Result<()> {
     let updated = out.join("\n") + "\n";
     let parsed: toml::Table = toml::from_str(&updated).map_err(|e| {
         anyhow!(
-            "could not enable `[features] skills = true` in {} without breaking it ({e}); \
+            "could not enable `[features] skills = true` in {} without breaking it ({}); \
              add it by hand",
-            config_path.display()
+            config_path.display(),
+            describe_toml_error(e.message(), e.span(), &updated)
         )
     })?;
     if !codex_skills_feature_on(&parsed) {

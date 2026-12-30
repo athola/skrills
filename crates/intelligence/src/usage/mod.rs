@@ -10,7 +10,7 @@ mod shell_reads;
 pub use analytics::{build_analytics, get_cooccurring_skills, recency_score};
 pub(crate) use analytics::{recency_decay, skill_key};
 pub use claude_parser::{parse_claude_command_history, parse_claude_sessions};
-pub use cli_dirs::CliDirs;
+pub use cli_dirs::{is_network_path, CliDirs};
 pub use codex_parser::{
     parse_codex_command_history, parse_codex_sessions, parse_codex_skills_history,
     read_codex_skills_history,
@@ -131,11 +131,14 @@ pub fn save_analytics(analytics: &UsageAnalytics, path: &std::path::Path) -> any
 }
 
 /// Writes `bytes` to a new file readable only by its owner: the cache holds
-/// keywords taken from the user's prompts.
+/// keywords taken from the user's prompts. A file or link already at `path` is
+/// removed, not written to.
 fn write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
+    // A crashed run with this process's id may have left one.
+    let _ = std::fs::remove_file(path);
     let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
+    options.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -588,5 +591,25 @@ mod tests {
         let analytics = load_or_build_analytics(true, false).unwrap();
         assert!(analytics.frequency.contains_key("fresh"));
         assert_eq!(analytics.command_history.len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_private_file_is_not_written_through_a_planted_link() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let (victim, path) = (dir.path().join("victim"), dir.path().join("cache.tmp"));
+        std::fs::write(&victim, "untouched").unwrap();
+        std::os::unix::fs::symlink(&victim, &path).unwrap();
+
+        write_private(&path, b"new").unwrap();
+
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "untouched");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+        let mode = std::fs::symlink_metadata(&path)
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
     }
 }

@@ -274,15 +274,13 @@ fn write_with_optional_backup(
     }
     if backup && path.exists() {
         let backup_path = path.with_extension("md.bak");
-        if !backup_path.exists() {
-            fs::copy(path, &backup_path).with_context(|| {
-                format!(
-                    "failed to create backup {} from {}",
-                    backup_path.display(),
-                    path.display()
-                )
-            })?;
-        }
+        skrills_validate::autofix::write_backup(path, &backup_path).with_context(|| {
+            format!(
+                "failed to create backup {} from {}",
+                backup_path.display(),
+                path.display()
+            )
+        })?;
     }
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)

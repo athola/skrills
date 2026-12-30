@@ -1,7 +1,7 @@
 ---
 maturity: growing
 type: lessons
-updated: 2026-06-10
+updated: 2026-12-29
 ---
 
 # Lessons Learned
@@ -16,6 +16,7 @@ so the team replicates what worked and avoids what did not.
 | LL-001 | open | Status bar content was invisible in the live TUI (Borders::TOP at height 1) | 2026-06-10 |
 | LL-002 | open | Spec FR-7.1 asserted 'repaints only on events' without reading the event loop | 2026-06-10 |
 | LL-005 | open | Parallel fix agents started from master, and a stacked patch landed in the wrong commit | 2026-11-24 |
+| LL-006 | open | A redactor that guessed where a secret ends kept leaking | 2026-12-29 |
 
 ## Lessons
 
@@ -160,6 +161,38 @@ Worktree isolation creates worktrees from the default branch, not the session HE
 ### Recommendation / action item
 
 Put the expected base SHA and a reset instruction in every worktree-agent brief. Stage stacked patches with `git apply --cached --3way`, stop the loop when an apply fails, and check each commit's `--stat` against its patch before pushing.
+
+## LL-006: A redactor that guessed where a secret ends kept leaking
+
+- Status: open
+- Date: 2026-12-29
+- Phase: review
+- Category: technology
+- Owner: -
+- Links: PR #261; commits 5b07d79, 996c300, cf7bed3
+<!-- key: cb314e45fca1 -->
+
+### What happened
+
+The dashboard hides secrets in hook commands. Three times, a review found forms that still leaked and the fix handled only those. On the last round 19 of 21 test commands leaked. A second, separate gap had the same shape. Paths such as `\\server\share` were refused by looking for two leading separators, and Windows also accepts `\??\UNC\server\share`.
+
+### What went well / where we got lucky
+
+The tests are tables of real commands, so each new form cost one line. No release shipped the version that showed two forms the older code had hidden.
+
+### What did not work
+
+Splitting the command into words and then guessing where the secret ends. The split loses quotes, `$(...)`, heredocs and continued lines, so there was always another case. The path rule was tested on Linux only, where none of these forms reach a server.
+
+### Root cause
+
+Both rules listed what to refuse and let everything else through, so a form nobody thought of was shown or followed.
+
+### Recommendation / action item
+
+- Action: when a display rule cannot tell where a secret ends, stop there. A command is now cut at its first secret. -- Owner: - -- Due: done in cf7bed3 -- Status: done
+- Action: test a rule about Windows behaviour on Windows, with a check that the test can fail. `scripts/test-network-paths.ps1` runs in CI. -- Owner: - -- Due: done in PR #261 -- Status: done
+- Action: on the second leak of the same kind, change the approach before adding a third special case. -- Owner: - -- Due: - -- Status: open
 
 ## Archive
 

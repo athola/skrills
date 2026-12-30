@@ -562,15 +562,15 @@ fn persist_bucket(path: &Path, bucket: &PersistedBucket) -> TomeResult<()> {
     let bytes = serde_json::to_vec_pretty(bucket)?;
 
     let tmp_path = tmp_sibling(path);
-    // Best-effort cleanup of any stragglers from a previous crash.
-    // Failure is tolerated: the rename will overwrite anyway.
+    // Clear a straggler from a previous crash; if that fails, so does the
+    // `create_new` below, which never writes through a planted link.
     let _ = std::fs::remove_file(&tmp_path);
 
     // fsync before the rename: otherwise a crash can leave the renamed
     // file empty, and an empty quota file loads as a full bucket.
     let written = (|| {
         use std::io::Write;
-        let mut tmp = std::fs::File::create(&tmp_path)?;
+        let mut tmp = std::fs::File::create_new(&tmp_path)?;
         tmp.write_all(&bytes)?;
         tmp.sync_all()?;
         std::fs::rename(&tmp_path, path)
