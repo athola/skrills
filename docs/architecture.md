@@ -112,5 +112,5 @@ Command handlers are in `crates/cli/src/commands/`, one submodule per command gr
 - [ADR 0008: Plugin-Asset Mirroring and the Shared Skills Directory](adr/0008-plugin-asset-mirroring-and-shared-skills-dir.md)
 - [ADR 0009: One Sync Engine and Server Crate Boundaries](adr/0009-one-sync-engine-and-crate-boundaries.md)
 - [ADR 0010: Token Analysis Without the Intelligence Crate](adr/0010-analyze-independent-of-intelligence.md)
-- [ADR 0011: Community Skill Registry](adr/0011-community-skill-registry.md)
+- [ADR 0011: Skill Marketplaces](adr/0011-community-skill-registry.md)
 - [Book: Overview](../book/src/overview.md)

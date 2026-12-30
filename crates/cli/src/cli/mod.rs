@@ -1,14 +1,16 @@
 use clap::{ArgAction, Parser, Subcommand};
 use std::path::PathBuf;
 
+mod args;
 mod enums;
 mod registry;
 
+pub use args::{CreateSkillArgs, OutdatedArgs, RecommendSkillsSmartArgs, SetupArgs};
 pub use enums::{
     AgentBackend, CertAction, CreateSkillMethod, DependencyDirection, OutputFormat, Platform,
     SyncEndpoint, ValidationTarget,
 };
-pub use registry::{InstallArgs, PublishArgs, SearchMarketplaceArgs};
+pub use registry::{InstallArgs, MarketplaceAction, PinArgs, PublishArgs, SearchMarketplaceArgs};
 
 /// Command-line interface for the `skrills` application.
 #[derive(Debug, Parser)]
@@ -39,6 +41,9 @@ fn parse_unit_interval(raw: &str) -> Result<f64, String> {
 }
 
 /// Available `skrills` commands.
+// Give a command with more than a few arguments a struct of its own. clap
+// builds the arguments written here in one function, and in a debug build
+// its stack frame is near the 2 MiB that a test thread has.
 #[derive(Debug, Subcommand)]
 pub enum Commands {
     /// Runs as an MCP server over stdio (default) or HTTP.
@@ -413,36 +418,7 @@ pub enum Commands {
         format: OutputFormat,
     },
     /// Smart skill recommendations using dependencies, usage patterns, and project context.
-    RecommendSkillsSmart {
-        /// Optional skill URI for relationship-based recommendations.
-        #[arg(long)]
-        uri: Option<String>,
-        /// Optional prompt text for semantic matching.
-        #[arg(long)]
-        prompt: Option<String>,
-        /// Project directory for context analysis.
-        #[arg(long)]
-        project_dir: Option<PathBuf>,
-        /// Maximum recommendations to return.
-        #[arg(long, default_value = "10")]
-        limit: usize,
-        /// Include usage pattern analysis.
-        #[arg(long, default_value_t = true, value_parser = clap::builder::BoolishValueParser::new(), action = ArgAction::Set)]
-        include_usage: bool,
-        /// Include project context analysis.
-        #[arg(long, default_value_t = true, value_parser = clap::builder::BoolishValueParser::new(), action = ArgAction::Set)]
-        include_context: bool,
-        /// Auto-persist analytics to cache after building.
-        /// Can also be enabled via SKRILLS_AUTO_PERSIST=1 environment variable.
-        #[arg(long)]
-        auto_persist: bool,
-        /// Output format: text or json.
-        #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
-        format: OutputFormat,
-        /// Skills directory to include (default: all discovered skills).
-        #[arg(long = "skill-dir", value_name = "DIR")]
-        skill_dirs: Vec<PathBuf>,
-    },
+    RecommendSkillsSmart(RecommendSkillsSmartArgs),
     /// Analyze project context for recommendations.
     AnalyzeProjectContext {
         /// Project directory to analyze (defaults to cwd).
@@ -475,37 +451,7 @@ pub enum Commands {
         skill_dirs: Vec<PathBuf>,
     },
     /// Create a new skill via GitHub search, LLM generation, or both.
-    CreateSkill {
-        /// Name or topic for the skill.
-        #[arg(required_unless_present = "template")]
-        name: Option<String>,
-        /// Detailed description of what the skill should do (optional with --template).
-        #[arg(long, required_unless_present = "template")]
-        description: Option<String>,
-        /// Creation method: github, llm, or both (empirical is not implemented yet).
-        #[arg(long, default_value = "both", value_enum, conflicts_with = "template")]
-        method: CreateSkillMethod,
-        /// Scaffold from a built-in template without network or LLM access; `list` prints them.
-        #[arg(long, value_name = "NAME")]
-        template: Option<String>,
-        /// CLI the skill is written and validated for (with --template).
-        #[arg(long, value_enum, default_value_t = Platform::Claude, requires = "template")]
-        target: Platform,
-        /// Directory to create the skill in. Defaults to the --target CLI's
-        /// skill root with --template, otherwise to the installed client's
-        /// (Claude preferred).
-        #[arg(long)]
-        target_dir: Option<PathBuf>,
-        /// Project directory for context analysis.
-        #[arg(long, conflicts_with = "template")]
-        project_dir: Option<PathBuf>,
-        /// Preview without creating files.
-        #[arg(long)]
-        dry_run: bool,
-        /// Output format: text or json.
-        #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
-        format: OutputFormat,
-    },
+    CreateSkill(CreateSkillArgs),
     /// Search GitHub for existing SKILL.md files.
     SearchSkillsGithub {
         /// Search query for skills.
@@ -587,35 +533,7 @@ pub enum Commands {
         context: usize,
     },
     /// Sets up skrills for Claude Code, Codex, Copilot, or Cursor (binary, MCP registration, directories).
-    Setup {
-        /// Client to set up for (claude, codex, copilot, cursor, both for claude and codex, or all). If not specified, prompts interactively.
-        #[arg(long)]
-        client: Option<String>,
-        /// Binary installation directory. If not specified, uses default or prompts.
-        #[arg(long)]
-        bin_dir: Option<PathBuf>,
-        /// Reinstall/reconfigure existing setup.
-        #[arg(long)]
-        reinstall: bool,
-        /// Uninstall skrills configuration (removes the MCP registration).
-        #[arg(long)]
-        uninstall: bool,
-        /// Add installation for an additional client (preserves existing setup).
-        #[arg(long)]
-        add: bool,
-        /// Skip confirmation prompts (non-interactive mode).
-        #[arg(long, short = 'y')]
-        yes: bool,
-        /// Also sync skills to universal ~/.agents/skills directory for cross-agent reuse.
-        #[arg(long)]
-        universal: bool,
-        /// Source directory for mirroring skills (default: ~/.claude).
-        #[arg(long)]
-        mirror_source: Option<PathBuf>,
-        /// With --universal, also copy marketplace skills (uninstalled plugins).
-        #[arg(long, env = "SKRILLS_INCLUDE_MARKETPLACE", default_value_t = false)]
-        include_marketplace: bool,
-    },
+    Setup(SetupArgs),
     /// Mark a skill as deprecated with optional migration guidance.
     SkillDeprecate {
         /// Skill name to mark as deprecated.
@@ -733,27 +651,31 @@ pub enum Commands {
         #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
         format: OutputFormat,
     },
-    /// Search a community skill registry.
+    /// Manage the marketplaces skills are installed from.
     ///
-    /// A registry is an `index.json` that pins each skill to a commit and a
-    /// content hash. A listing is not a safety check.
-    SearchMarketplace(SearchMarketplaceArgs),
-    /// Install or update a skill from a community registry.
-    ///
-    /// Shows every file first and asks. The files must match the registry's
-    /// hash and pass validation. A folder that was edited, or did not come
-    /// from the registry, is never replaced.
-    Install(InstallArgs),
-    /// List registry skills that have an update or were withdrawn.
-    Outdated {
-        /// Output format: text or json.
-        #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
-        format: OutputFormat,
+    /// A marketplace is a `skills.toml` in a GitHub repository or on this
+    /// machine. It organizes skills and pins each to a commit and a content
+    /// hash. It works for every tool skrills can write to.
+    Marketplace {
+        #[command(subcommand)]
+        action: MarketplaceAction,
     },
-    /// Add a skill to a community registry's index.
+    /// Search the skill marketplaces you added.
+    ///
+    /// A listing is not a safety check.
+    SearchMarketplace(SearchMarketplaceArgs),
+    /// Install or update a skill from a marketplace, for any tool.
+    ///
+    /// Shows every file first and asks. The files must match the
+    /// marketplace's hash and pass validation. A folder that was edited, or
+    /// did not come from the marketplace, is never replaced.
+    Install(InstallArgs),
+    /// List marketplace skills that have an update or were withdrawn.
+    Outdated(OutdatedArgs),
+    /// Add a skill to a marketplace's index.
     ///
     /// The skill must be pushed to a public GitHub repository. Writes the
-    /// index file given by `--registry`; sharing it is a pull request.
+    /// index file given by `--marketplace`; sharing it is a pull request.
     Publish(PublishArgs),
     /// Generate detailed usage reports for skills.
     ///
@@ -1199,7 +1121,7 @@ mod tests {
         .expect("recommend-skills-smart args should parse");
 
         match cli.command {
-            Some(Commands::RecommendSkillsSmart {
+            Some(Commands::RecommendSkillsSmart(RecommendSkillsSmartArgs {
                 uri,
                 prompt,
                 project_dir,
@@ -1209,7 +1131,7 @@ mod tests {
                 auto_persist,
                 format,
                 skill_dirs,
-            }) => {
+            })) => {
                 assert_eq!(uri.as_deref(), Some("skill://skrills/codex/test-skill"));
                 assert_eq!(prompt.as_deref(), Some("testing workflow"));
                 assert_eq!(project_dir, Some(PathBuf::from("/tmp/project")));
@@ -1236,7 +1158,9 @@ mod tests {
         .expect("recommend-skills-smart with --auto-persist should parse");
 
         match cli.command {
-            Some(Commands::RecommendSkillsSmart { auto_persist, .. }) => {
+            Some(Commands::RecommendSkillsSmart(RecommendSkillsSmartArgs {
+                auto_persist, ..
+            })) => {
                 assert!(auto_persist, "--auto-persist flag should be true");
             }
             _ => unreachable!("expected RecommendSkillsSmart command"),
@@ -1333,7 +1257,7 @@ mod tests {
         .expect("create-skill args should parse");
 
         match cli.command {
-            Some(Commands::CreateSkill {
+            Some(Commands::CreateSkill(CreateSkillArgs {
                 name,
                 description,
                 method,
@@ -1343,7 +1267,7 @@ mod tests {
                 project_dir,
                 dry_run,
                 format,
-            }) => {
+            })) => {
                 assert_eq!(name.as_deref(), Some("audit-skill"));
                 assert_eq!(description.as_deref(), Some("Audit build outputs"));
                 assert!(matches!(method, CreateSkillMethod::Github));
@@ -1370,12 +1294,12 @@ mod tests {
         .expect("template parses without --description");
 
         match cli.command {
-            Some(Commands::CreateSkill {
+            Some(Commands::CreateSkill(CreateSkillArgs {
                 template,
                 target,
                 description,
                 ..
-            }) => {
+            })) => {
                 assert_eq!(template.as_deref(), Some("testing"));
                 assert_eq!(target, Platform::Cursor);
                 assert_eq!(description, None);
@@ -1740,7 +1664,7 @@ mod tests {
         .expect("setup args should parse");
 
         match cli.command {
-            Some(Commands::Setup {
+            Some(Commands::Setup(SetupArgs {
                 client,
                 bin_dir,
                 reinstall,
@@ -1750,7 +1674,7 @@ mod tests {
                 universal,
                 mirror_source,
                 include_marketplace: _,
-            }) => {
+            })) => {
                 assert_eq!(client.as_deref(), Some("claude"));
                 assert_eq!(bin_dir, Some(PathBuf::from("/usr/local/bin")));
                 assert!(reinstall);
@@ -1774,10 +1698,10 @@ mod tests {
             .expect("setup args should parse")
             .command
         {
-            Some(Commands::Setup {
+            Some(Commands::Setup(SetupArgs {
                 include_marketplace,
                 ..
-            }) => include_marketplace,
+            })) => include_marketplace,
             _ => unreachable!("expected Setup command"),
         };
 

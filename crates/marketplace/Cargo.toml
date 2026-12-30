@@ -16,6 +16,9 @@ anyhow.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 shellexpand = "3"
+toml.workspace = true
+# Changes the hand-edited list of marketplaces in place.
+toml_edit.workspace = true
 tracing.workspace = true
 walkdir.workspace = true
 skrills-intelligence = { path = "../intelligence", version = "0.10.0" }

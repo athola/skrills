@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **Community registry**: `search-marketplace`, `install`, `outdated` and `publish` share skills through an index in a GitHub repository, which pins each release to a commit and a content hash. `install` shows the files and asks. See [Community registry](cli.md#community-registry).
+- **Skill marketplaces**: a `skills.toml` organizes skills in categories and pins each release to a commit and a content hash. `marketplace add` takes one from GitHub or a folder; `search-marketplace`, `install`, `outdated` and `publish` work with it, for any tool with an adapter. `install` shows the files and asks. See [Skill marketplaces](cli.md#skill-marketplaces).
 - **Skill usage in the dashboard**: `serve --http` imports skill loads from Claude Code and Codex transcripts and shows loads and sessions per skill and CLI. The page is redesigned, fits a phone, and suggests skills to clean up. See [CLI Reference](cli.md).
 
 ## 0.10.0 (2026-12-04)

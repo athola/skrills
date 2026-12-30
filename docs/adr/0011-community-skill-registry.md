@@ -1,4 +1,4 @@
-# ADR 0011: Community Skill Registry
+# ADR 0011: Skill Marketplaces
 
 - Status: Accepted
 - Date: 2026-12-30
@@ -8,31 +8,50 @@
 Skrills finds, checks and syncs skills but had no way to share one
 (issue #206). A skill is text an agent obeys, often with scripts it may run. Public
 skill collections already hold malicious ones, and static scanners miss many
-of them, so a registry must not suggest that a listed skill is safe.
+of them, so a marketplace must not suggest that a listed skill is safe.
+
+Claude Code has plugin marketplaces: a `marketplace.json` that a user adds by
+source and installs from as `plugin@marketplace`. They hold plugins, for one
+tool, and pinning is optional.
 
 ## Decision
 
-A registry is a GitHub repository with an `index.json`. The skills stay in
-their authors' repositories.
+A marketplace is a `skills.toml`, in a GitHub repository or a local folder. The
+skills stay in their authors' repositories.
 
+- **The index is written by hand.** It is TOML, with categories, tags, a
+  default repository and comments. Commands add releases in place and leave
+  the rest of the file as it was. An unknown key is an error, so a typo is
+  noticed.
 - **The index pins.** Each release names a full commit SHA and a SHA-256 over
   the skill's files. The hash is needed as well as the commit, because GitHub
-  serves commits of a fork under the parent repository's name.
+  serves commits of a fork under the parent repository's name. A skill with no
+  release is listed and not installable; nothing falls back to a branch.
+- **The user chooses marketplaces.** They are added under the name in their
+  index, and a name does not move to another source by itself. None is built
+  in. An install remembers the source as well as the name.
 - **A name keeps its source.** Repository and folder belong to the skill, not
   to a release, so an update cannot come from somewhere else. A release never
   changes; a bad one gets a `yanked` reason.
 - **Names are exact.** `install` suggests no near match, and names are
   lowercase ASCII, so a look-alike cannot be offered or registered by case or
-  script.
+  script. A bare name that two marketplaces have is an error.
+- **Any tool is a target.** Installs go to a built-in tool, to one described by
+  a custom adapter, or to a folder.
 - **A person decides.** `install` lists every file, marks scripts, links to
-  the pinned source and asks. The commands are not MCP tools, so no
-  connected agent is offered one. An agent with a shell can still pass `--yes`. Nothing updates by itself; `outdated` reports.
-- **Nobody's work is replaced.** A folder that was edited, or that no registry
-  install created, is refused. There is no option to override that.
+  the pinned source and asks. Nothing updates by itself; `outdated` reports.
+- **Nobody's work is replaced.** A folder that was edited, or that no
+  marketplace install created, is refused. There is no option to override that.
 - **Publishing is a pull request.** `publish` checks the skill against what
   GitHub serves and edits a local checkout of the index. It pushes nothing.
 
-No registry is built in. `--registry` or `SKRILLS_REGISTRY` names one.
+## Differences from Claude Code marketplaces
+
+- `remove` keeps installed skills, which may have been edited since.
+- There is no `update`. Indexes are read when needed and not cached, so a
+  withdrawal is seen at once.
+- `marketplace.json` is not read. Its entries are plugins, which carry hooks
+  and servers as well as skills, and need no pin.
 
 ## Alternatives Considered
 
@@ -46,6 +65,9 @@ No registry is built in. `--registry` or `SKRILLS_REGISTRY` names one.
 4. Signatures.
    - Deferred. The hash already ties an install to the reviewed files;
      signing would add who wrote them.
+5. A JSON index.
+   - Rejected because people organize the index by hand, and JSON has no
+     comments.
 
 ## Consequences
 
@@ -54,9 +76,9 @@ No registry is built in. `--registry` or `SKRILLS_REGISTRY` names one.
 - An index that breaks a rule is refused whole, so its repository should check
   it before merging.
 - Ratings, download counts, the dashboard and `recommend-skills-smart` do not
-  use the registry yet.
+  use marketplaces yet.
 
 ## Metadata
 
-- Related: `crates/intelligence/src/registry/`,
-  `crates/marketplace/`, book/src/cli.md
+- Related: `crates/intelligence/src/registry/`, `crates/marketplace/`,
+  book/src/cli.md

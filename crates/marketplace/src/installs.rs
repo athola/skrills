@@ -1,4 +1,4 @@
-//! The record of what was installed from a registry, and from which commit.
+//! The record of what was installed from a marketplace, and from which commit.
 
 use std::path::{Path, PathBuf};
 
@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 const FORMAT: u32 = 1;
 
-/// Every registry install on this machine.
+/// Every marketplace install on this machine.
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct Installs {
     format: u32,
@@ -19,7 +19,12 @@ pub(super) struct Installs {
 pub(super) struct Install {
     pub name: String,
     pub dir: PathBuf,
-    pub registry: String,
+    /// The marketplace's name when it was installed.
+    pub marketplace: String,
+    /// Where that marketplace was, since a name can be given to another.
+    pub marketplace_source: String,
+    /// The CLI it was installed for; absent for a folder given by path.
+    pub target: Option<String>,
     pub repo: String,
     pub path: String,
     pub version: String,

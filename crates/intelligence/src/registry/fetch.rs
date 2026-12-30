@@ -6,7 +6,7 @@ use anyhow::{bail, Context, Result};
 use serde::Deserialize;
 
 use super::content::{check_listing, is_hidden, SkillContent, SkillFile, MAX_FILE_BYTES};
-use super::index::{is_valid_repo, RegistryIndex, INDEX_FILE};
+use super::index::{is_valid_repo, INDEX_FILE};
 use crate::github::{
     apply_github_auth, build_client, github_api_base, raw_content_base, read_body_capped,
     read_bytes_capped, HTTP_TIMEOUT, MAX_BODY_BYTES,
@@ -29,20 +29,42 @@ struct TreeEntry {
     size: usize,
 }
 
-/// Reads the index of the registry in GitHub repository `repo`
+/// The index file of the marketplace in GitHub repository `repo`
 /// (`owner/name`), from its default branch.
 ///
 /// # Errors
-/// The repository has no index, GitHub cannot be reached, or the index
-/// breaks a rule.
-pub async fn fetch_index(repo: &str) -> Result<RegistryIndex> {
+/// The repository has no index, or GitHub cannot be reached.
+pub async fn fetch_index_text(repo: &str) -> Result<String> {
     check_repo(repo)?;
     let client = build_client(HTTP_TIMEOUT)?;
     let response = get(&client, raw_url(repo, "HEAD", INDEX_FILE)?)
         .await
-        .with_context(|| format!("could not read {INDEX_FILE} of the registry {repo}"))?;
-    let json = read_body_capped(response, MAX_BODY_BYTES).await?;
-    Ok(RegistryIndex::parse(&json)?)
+        .with_context(|| format!("could not read {INDEX_FILE} of the marketplace {repo}"))?;
+    read_body_capped(response, MAX_BODY_BYTES).await
+}
+
+/// The full SHA of the newest commit on `repo`'s default branch.
+///
+/// # Errors
+/// The repository does not exist or is empty, or GitHub cannot be reached.
+pub async fn fetch_commit(repo: &str) -> Result<String> {
+    #[derive(Deserialize)]
+    struct Commit {
+        sha: String,
+    }
+    check_repo(repo)?;
+    let client = build_client(HTTP_TIMEOUT)?;
+    // One commit from the list: a commit asked for by name comes with its
+    // whole diff.
+    let url = format!("{}/repos/{repo}/commits?per_page=1", github_api_base());
+    let response = get(&client, reqwest::Url::parse(&url)?)
+        .await
+        .with_context(|| format!("could not read the newest commit of {repo}"))?;
+    let commits: Vec<Commit> =
+        serde_json::from_str(&read_body_capped(response, MAX_BODY_BYTES).await?)
+            .context("GitHub sent a commit list that could not be read")?;
+    let commit = commits.into_iter().next();
+    Ok(commit.with_context(|| format!("{repo} has no commit"))?.sha)
 }
 
 /// Downloads the skill in folder `path` of `repo` at the full SHA `commit`.
@@ -161,7 +183,6 @@ async fn get(client: &reqwest::Client, url: reqwest::Url) -> Result<reqwest::Res
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::registry::Release;
     use serde_json::json;
     use serial_test::serial;
     use wiremock::matchers::{method, path};
@@ -328,7 +349,7 @@ mod tests {
         let (server, _guards) = github().await;
         assert!(fetch_skill("o/r", "main", "a").await.is_err());
         assert!(fetch_skill("o/../r", SHA, "a").await.is_err());
-        assert!(fetch_index("https://example.com").await.is_err());
+        assert!(fetch_index_text("https://example.com").await.is_err());
         assert!(server.received_requests().await.unwrap().is_empty());
     }
 
@@ -336,20 +357,26 @@ mod tests {
     #[serial]
     async fn the_index_comes_from_the_default_branch() {
         let (server, _guards) = github().await;
-        let mut index = RegistryIndex::default();
-        let release = Release {
-            version: "1".into(),
-            commit: SHA.into(),
-            sha256: "b".repeat(64),
-            yanked: None,
-        };
-        index
-            .add_release("alpha", "First", "o/r", "a", release)
-            .unwrap();
-        serve(&server, "/o/index/HEAD/index.json", index.to_json()).await;
+        let text = "name = \"team\"\n";
+        serve(&server, "/o/index/HEAD/skills.toml", text).await;
 
-        assert_eq!(fetch_index("o/index").await.unwrap(), index);
-        let missing = fetch_index("o/other").await.unwrap_err();
+        assert_eq!(fetch_index_text("o/index").await.unwrap(), text);
+        let missing = fetch_index_text("o/other").await.unwrap_err();
         assert!(format!("{missing:#}").contains("o/other"), "{missing:#}");
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn the_newest_commit_is_the_first_listed() {
+        let (server, _guards) = github().await;
+        serve(
+            &server,
+            "/repos/o/r/commits",
+            json!([{"sha": SHA, "commit": {}}]).to_string(),
+        )
+        .await;
+        serve(&server, "/repos/o/empty/commits", "[]").await;
+        assert_eq!(fetch_commit("o/r").await.unwrap(), SHA);
+        assert!(fetch_commit("o/empty").await.is_err());
     }
 }

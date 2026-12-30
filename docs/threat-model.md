@@ -85,7 +85,7 @@ flowchart TD
 - **Threat**: Malicious skill files inject harmful prompts or code.
 - **Scenarios**: An attacker places a malicious `SKILL.md` (with prompt injection payloads) in a skill directory (e.g., [`~/.codex/skills/`](~/.codex/skills/)). The client executes the injected instructions upon loading.
 - **Impact**: High. Unauthorized command execution, data exfiltration, or system compromise.
-- **Mitigations**: Treat skill content as untrusted input. Do not execute skill content server-side. Validate client-side. Recommend skill signing/verification and allowlisting. For skills from a [community registry](adr/0011-community-skill-registry.md), `skrills install` shows the files and asks, and checks them against the hash the registry's owner reviewed; it does not judge what they say.
+- **Mitigations**: Treat skill content as untrusted input. Do not execute skill content server-side. Validate client-side. Recommend skill signing/verification and allowlisting. For skills from a [marketplace](adr/0011-community-skill-registry.md), `skrills install` shows the files and asks, and checks them against the hash the marketplace's owner reviewed; it does not judge what they say.
 - **Residual Risk**: Medium.
 
 ### 2. Path Traversal Attacks

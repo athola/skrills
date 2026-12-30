@@ -4528,6 +4528,7 @@ dependencies = [
  "time",
  "tokio",
  "toml",
+ "toml_edit",
  "tracing",
  "trigram",
  "walkdir 3.1.1",
@@ -4548,6 +4549,8 @@ dependencies = [
  "skrills_sync",
  "tempfile",
  "tokio",
+ "toml",
+ "toml_edit",
  "tracing",
  "walkdir 3.1.1",
 ]

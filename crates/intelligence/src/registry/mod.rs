@@ -1,4 +1,4 @@
-//! Community skill registry: an index file on GitHub that names skills and
+//! Skill marketplaces: a hand-editable TOML index that organizes skills and
 //! pins each release to a commit and a content hash.
 //!
 //! The index is reviewed by whoever owns its repository; the skills live in
@@ -9,14 +9,16 @@
 //! Nothing here writes to disk or runs what it downloads.
 
 mod content;
+mod document;
 mod fetch;
 mod index;
 
 pub use content::{
     is_hidden, ContentError, SkillContent, SkillFile, MAX_FILES, MAX_FILE_BYTES, MAX_SKILL_BYTES,
 };
-pub use fetch::{fetch_index, fetch_skill};
+pub use document::IndexDocument;
+pub use fetch::{fetch_commit, fetch_index_text, fetch_skill};
 pub use index::{
-    is_valid_repo, is_valid_skill_name, IndexError, RegistryIndex, Release, SkillEntry, INDEX_FILE,
-    INDEX_FORMAT,
+    is_valid_repo, is_valid_skill_name, Category, IndexError, Owner, RegistryIndex, Release,
+    SkillEntry, INDEX_FILE, INDEX_FORMAT,
 };

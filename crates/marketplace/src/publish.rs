@@ -5,8 +5,10 @@ use std::process::Command;
 
 use anyhow::{bail, Context, Result};
 use serde::Serialize;
-use skrills_intelligence::registry::{is_valid_repo, RegistryIndex, Release, SkillContent};
-use skrills_validate::{validate_skill, ValidationTarget};
+use skrills_intelligence::registry::{
+    fetch_commit, is_valid_repo, IndexDocument, IndexError, Release, SkillContent,
+};
+use skrills_validate::{validate_skill, Severity, ValidationTarget};
 
 use super::local::{check_identity, read_source};
 use super::Source;
@@ -20,7 +22,10 @@ pub struct PublishReport {
     pub path: String,
     pub commit: String,
     pub sha256: String,
-    pub registry: String,
+    /// The marketplace the index is for.
+    pub marketplace: String,
+    /// GitHub `owner/name`, or the path of the index.
+    pub index: String,
     /// Whether the index file was changed.
     pub written: bool,
 }
@@ -40,7 +45,7 @@ pub struct PublishRequest {
     /// The skill's folder, inside a git checkout.
     pub skill_dir: PathBuf,
     /// The index. One on GitHub is only checked against.
-    pub registry: Source,
+    pub index: Source,
     /// The skill's GitHub `owner/name`; the `origin` remote when absent.
     pub repo: Option<String>,
     /// The version; from the frontmatter, else the short commit, when absent.
@@ -55,12 +60,7 @@ pub struct PublishRequest {
 /// The skill is not valid, not on GitHub as it is here, or clashes with the
 /// index.
 pub async fn publish(request: PublishRequest) -> Result<PublishReport> {
-    let source = request.registry;
-    let mut index = match &source {
-        // The first release starts the index.
-        Source::File(path) if !path.exists() => RegistryIndex::default(),
-        source => source.load().await?,
-    };
+    let mut file = IndexFile::open(request.index).await?;
     let place = locate(&request.skill_dir)?;
     let repo = match request.repo.or(place.repo) {
         Some(repo) if is_valid_repo(&repo) => repo,
@@ -69,7 +69,7 @@ pub async fn publish(request: PublishRequest) -> Result<PublishReport> {
     };
     let dir = std::path::absolute(&request.skill_dir)?;
     let (name, release) = add(
-        &mut index,
+        &mut file.document,
         &dir,
         &repo,
         &place.path,
@@ -79,24 +79,159 @@ pub async fn publish(request: PublishRequest) -> Result<PublishReport> {
     )
     .await?;
 
-    let written = match &source {
-        Source::File(path) if !request.dry_run => {
-            skrills_validate::autofix::write_atomically(path, &index.to_json())
-                .with_context(|| format!("could not write {}", path.display()))?;
-            true
-        }
-        _ => false,
+    file.finish(name, repo, place.path, release, request.dry_run)
+}
+
+/// Which listed skill to pin, and where.
+#[derive(Debug, Clone)]
+pub struct PinRequest {
+    /// The skill's name in the index.
+    pub skill: String,
+    /// The index. One on GitHub is only checked against.
+    pub index: Source,
+    /// The full commit SHA; the newest on the default branch when absent.
+    pub commit: Option<String>,
+    /// The version; from the frontmatter, else the short commit, when absent.
+    pub version: Option<String>,
+    /// Check without changing the index.
+    pub dry_run: bool,
+}
+
+/// Adds a release to a skill the index lists, from what GitHub has. For
+/// skills whose keeper has no checkout of them.
+///
+/// # Errors
+/// The skill is not listed, is not valid, or is already pinned as it is.
+pub async fn pin(request: PinRequest) -> Result<PublishReport> {
+    let mut file = IndexFile::open(request.index).await?;
+    let name = request.skill;
+    let entry = file
+        .document
+        .index()
+        .get(&name)
+        .ok_or_else(|| IndexError::UnknownSkill(name.escape_debug().to_string()))?
+        .clone();
+    super::refuse_offline(&format!("read {}", entry.repo))?;
+    let commit = match request.commit {
+        Some(commit) => commit,
+        None => fetch_commit(&entry.repo).await?,
     };
-    Ok(PublishReport {
-        name,
-        version: release.version,
-        repo,
-        path: place.path,
-        commit: release.commit,
-        sha256: release.sha256,
-        registry: source.spec(),
-        written,
-    })
+    let content = super::download(entry.repo.clone(), commit.clone(), entry.path.clone()).await?;
+    let (_, release) = check_release(&name, &content, &commit, request.version)?;
+    if let Some(same) = entry.latest().filter(|r| r.sha256 == release.sha256) {
+        bail!(
+            "'{name}' is already pinned to these files, as {}",
+            same.version
+        );
+    }
+    file.document.add_release(
+        &name,
+        &entry.description,
+        &entry.repo,
+        &entry.path,
+        release.clone(),
+    )?;
+    file.finish(name, entry.repo, entry.path, release, request.dry_run)
+}
+
+/// An index that a release is being added to.
+struct IndexFile {
+    source: Source,
+    /// The file as it was read; `None` for one on GitHub.
+    before: Option<String>,
+    document: IndexDocument,
+}
+
+impl IndexFile {
+    async fn open(source: Source) -> Result<Self> {
+        let before = match &source {
+            Source::GitHub(_) => None,
+            Source::File(path) if !path.exists() => bail!(
+                "there is no {}. An index starts with one line: name = \"my-skills\"",
+                path.display()
+            ),
+            Source::File(_) => Some(source.text().await?),
+        };
+        let text = match &before {
+            Some(text) => text.clone(),
+            None => source.text().await?,
+        };
+        let document = IndexDocument::parse(&text).with_context(|| source.spec())?;
+        Ok(Self {
+            source,
+            before,
+            document,
+        })
+    }
+
+    /// Writes the index when it is a file here, and reports.
+    fn finish(
+        self,
+        name: String,
+        repo: String,
+        path: String,
+        release: Release,
+        dry_run: bool,
+    ) -> Result<PublishReport> {
+        let mut written = false;
+        if let (Source::File(file), false) = (&self.source, dry_run) {
+            // The checks took a download or two, and this file is edited by
+            // hand.
+            if std::fs::read_to_string(file).ok() != self.before {
+                bail!("{} changed in the meantime; try again", file.display());
+            }
+            skrills_validate::autofix::write_atomically(file, &self.document.to_string())
+                .with_context(|| format!("could not write {}", file.display()))?;
+            written = true;
+        }
+        Ok(PublishReport {
+            name,
+            version: release.version,
+            repo,
+            path,
+            commit: release.commit,
+            sha256: release.sha256,
+            marketplace: self.document.index().name().to_string(),
+            index: self.source.spec(),
+            written,
+        })
+    }
+}
+
+/// Checks a skill's files and names their release. Returns the description
+/// too.
+fn check_release(
+    name: &str,
+    content: &SkillContent,
+    commit: &str,
+    version: Option<String>,
+) -> Result<(Option<String>, Release)> {
+    let (description, own_version) = check_identity(name, content)?;
+    let text = content.skill_md().context("SKILL.md is not UTF-8")?;
+    let result = validate_skill(
+        &Path::new(name).join("SKILL.md"),
+        text,
+        ValidationTarget::All,
+    );
+    if result.has_errors() {
+        let errors = result
+            .issues
+            .iter()
+            .filter(|i| i.severity == Severity::Error);
+        let errors: Vec<String> = errors
+            .map(|i| i.message.escape_debug().to_string())
+            .collect();
+        bail!("the skill does not validate: {}", errors.join("; "));
+    }
+    let release = Release {
+        version: version
+            .or(own_version)
+            .unwrap_or_else(|| commit.chars().take(12).collect()),
+        commit: commit.to_string(),
+        sha256: content.digest(),
+        yanked: None,
+    };
+    Ok((description, release))
 }
 
 /// Checks the skill in `dir` and adds it to `index`.
@@ -104,7 +239,7 @@ pub async fn publish(request: PublishRequest) -> Result<PublishReport> {
 /// The files are downloaded from the commit and compared with `dir`, so an
 /// edit that was not committed or not pushed cannot be published.
 async fn add<D, F>(
-    index: &mut RegistryIndex,
+    index: &mut IndexDocument,
     dir: &Path,
     repo: &str,
     path: &str,
@@ -121,20 +256,7 @@ where
         .file_name()
         .and_then(|n| n.to_str())
         .context("the skill's folder has no usable name")?;
-    let (description, own_version) = check_identity(name, &local)?;
-    let text = local.skill_md().context("SKILL.md is not UTF-8")?;
-    let result = validate_skill(&dir.join("SKILL.md"), text, ValidationTarget::All);
-    if result.has_errors() {
-        bail!("the skill does not validate; run `skrills validate --skill-dir` on it for details");
-    }
-    let release = Release {
-        version: version
-            .or(own_version)
-            .unwrap_or_else(|| commit.chars().take(12).collect()),
-        commit: commit.to_string(),
-        sha256: local.digest(),
-        yanked: None,
-    };
+    let (description, release) = check_release(name, &local, commit, version)?;
     // Before the download, which is the slow part.
     index.add_release(
         name,
@@ -244,6 +366,44 @@ mod tests {
         }
     }
 
+    fn empty() -> IndexDocument {
+        IndexDocument::parse("name = \"team\"").unwrap()
+    }
+
+    #[test]
+    fn a_file_edited_during_the_checks_is_not_overwritten() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("skills.toml");
+        std::fs::write(&path, "name = \"team\"\n").unwrap();
+        let open = || block_on(IndexFile::open(Source::File(path.clone()))).unwrap();
+        let release = || Release {
+            version: "1".into(),
+            commit: COMMIT.into(),
+            sha256: "b".repeat(64),
+            yanked: None,
+        };
+        let add = |mut file: IndexFile| {
+            file.document
+                .add_release("alpha", "x", "o/r", "a", release())
+                .unwrap();
+            file.finish("alpha".into(), "o/r".into(), "a".into(), release(), false)
+        };
+        let stale = open();
+        assert!(add(open()).unwrap().written);
+        let error = add(stale).unwrap_err();
+        assert!(
+            error.to_string().contains("changed in the meantime"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_missing_index_says_how_to_start_one() {
+        let source = Source::File("/nowhere/skills.toml".into());
+        let error = block_on(IndexFile::open(source)).err().unwrap();
+        assert!(error.to_string().contains("name = "), "{error}");
+    }
+
     fn skill(frontmatter: &str) -> (tempfile::TempDir, PathBuf) {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("alpha");
@@ -256,7 +416,7 @@ mod tests {
         (tmp, dir)
     }
 
-    fn publish(index: &mut RegistryIndex, dir: &Path, version: Option<&str>) -> Result<Release> {
+    fn publish(index: &mut IndexDocument, dir: &Path, version: Option<&str>) -> Result<Release> {
         let served = read_source(dir)?;
         block_on(add(
             index,
@@ -273,15 +433,15 @@ mod tests {
     #[test]
     fn a_release_is_named_by_the_flag_then_the_skill_then_the_commit() {
         let (_tmp, dir) = skill("description: Reviews code\nversion: 1.2.0\n");
-        let mut index = RegistryIndex::default();
+        let mut index = empty();
         assert_eq!(publish(&mut index, &dir, None).unwrap().version, "1.2.0");
         assert_eq!(publish(&mut index, &dir, Some("2")).unwrap().version, "2");
         assert!(publish(&mut index, &dir, None).is_err(), "1.2.0 exists");
-        let (_, release) = index.resolve("alpha", None).unwrap();
+        let (_, release) = index.index().resolve("alpha", None).unwrap();
         assert_eq!(release.sha256, read_source(&dir).unwrap().digest());
 
         let (_tmp, dir) = skill("description: Reviews code\n");
-        let mut index = RegistryIndex::default();
+        let mut index = empty();
         assert_eq!(
             publish(&mut index, &dir, None).unwrap().version,
             "0123456789ab"
@@ -293,7 +453,7 @@ mod tests {
         let (_tmp, dir) = skill("description: Reviews code\n");
         let served = read_source(&dir).unwrap();
         std::fs::write(dir.join("extra.md"), "not pushed").unwrap();
-        let mut index = RegistryIndex::default();
+        let mut index = empty();
         let error = block_on(add(
             &mut index,
             &dir,
@@ -310,6 +470,6 @@ mod tests {
     #[test]
     fn a_skill_without_a_description_is_refused() {
         let (_tmp, dir) = skill("");
-        assert!(publish(&mut RegistryIndex::default(), &dir, None).is_err());
+        assert!(publish(&mut empty(), &dir, None).is_err());
     }
 }

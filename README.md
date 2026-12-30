@@ -101,10 +101,16 @@ walkthrough and the [CLI reference](book/src/cli.md) for every command,
 including skill lifecycle tools (`skill-deprecate`, `skill-rollback`,
 `skill-import`, `skill-score`, `skill-catalog`).
 
-**Share skills.** `search-marketplace`, `install`, `outdated` and
-`publish` work with a community registry: a GitHub repository whose
-index pins each skill to a commit and a content hash. See the
-[CLI reference](book/src/cli.md#community-registry).
+**Share skills.** Organize skills in a `skills.toml`, on GitHub or in a
+folder, and install them by name into any of your tools:
+
+```bash
+skrills marketplace add our-org/skills-index
+skrills install code-review --target claude,codex
+```
+
+Each release is pinned to a commit and a content hash. See
+[skill marketplaces](book/src/cli.md#skill-marketplaces).
 
 ![Skrills Demo](assets/gifs/quickstart.gif)
 

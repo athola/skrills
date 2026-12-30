@@ -678,71 +678,147 @@ A Codex import goes to `~/.agents/skills`, where Codex loads skills.
 `--force` overwrites an existing skill; `--dry-run` writes nothing. Importing a
 skill from the directory it is already installed in is an error.
 
-### Community registry
+### Skill marketplaces
 
-A registry is a GitHub repository with an `index.json` that lists skills and
-pins each release to a commit and a SHA-256 of its files. None is built in:
-pass `--registry`, or set `SKRILLS_REGISTRY`, to an `owner/name` or to the path
-of an index.
+A marketplace is a `skills.toml` that organizes skills and pins each release to
+a commit and a SHA-256 of its files. It is kept in a GitHub repository, or in a
+folder of yours. The skills stay in their own repositories. Marketplaces work
+like Claude Code's: add one by its source, then install `skill@marketplace`.
+They differ in that one marketplace serves every tool skrills can write to, and
+that they hold skills, not plugins. None is built in.
 
 A listing is not a safety check. An agent follows the skills you install and
 may run their scripts, so read them first.
 
+#### The index: skills.toml
+
+```toml
+name = "team-skills"                  # what people type after the @
+description = "Skills we review and use"
+
+[owner]                               # optional; also takes email and url
+name = "Platform team"
+
+[defaults]
+repo = "our-org/skills"               # for skills that name no repo
+
+[categories.review]
+description = "Reading and checking code"
+
+[skills.code-review]
+description = "Finds bugs in a diff"
+category = "review"                   # one of the categories above
+tags = ["rust", "python"]
+path = "skills/code-review"           # its folder; "." for the whole repository
+
+[skills.changelog]
+description = "Writes release notes"
+repo = "someone/changelog-skill"
+path = "."
+```
+
+Only `name` is required, and each skill needs `description`, `path` and a
+`repo` of its own or by default. Names, categories and tags are lowercase
+letters, digits and single hyphens. A key or category that is not known is an
+error, with its line.
+
+As written above, the skills can be found and not installed: nothing says yet
+which files were meant. `marketplace pin` adds that, and leaves your comments,
+order and descriptions alone:
+
+```toml
+[[skills.code-review.releases]]       # oldest first
+version = "1.2.0"
+commit = "<full commit SHA>"
+sha256 = "<hash of the files>"
+```
+
+A release never changes. To withdraw one, add `yanked = "<reason>"` to it.
+
+#### marketplace
+
+```bash
+skrills marketplace add our-org/skills-index   # a GitHub repository
+skrills marketplace add ~/my-skills            # a folder with a skills.toml
+skrills marketplace list
+skrills marketplace remove team-skills
+skrills marketplace pin code-review --marketplace team-skills
+```
+
+`add` uses the name in the index, and refuses a name that belongs to another
+source. The list is in `~/.skrills/marketplaces.toml`, which you can edit:
+
+```toml
+[marketplaces.team-skills]
+source = "our-org/skills-index"       # or an absolute or ~ path
+```
+
+`remove` leaves installed skills in place. There is no `update`: the index is
+read again each time, so a withdrawn release shows at once.
+
+`pin` downloads the skill, checks it and adds a release: the newest commit of
+the default branch, or `--commit <SHA>`. `--marketplace` is a marketplace you
+added or a path. One on GitHub is only checked against; to change it, pin in a
+checkout and open a pull request.
+
 #### search-marketplace
 
 ```bash
-skrills search-marketplace "code review" --registry owner/index
+skrills search-marketplace "code review"
+skrills search-marketplace --category review --marketplace team-skills
 skrills search-marketplace            # every skill
 ```
 
-Shows skills whose name or description has every word. `--limit <N>` (default:
-`50`) and `--format text|json`.
+Shows skills whose name, description, category or tags have every word.
+`--limit <N>` (default: `50`) and `--format text|json`.
 
 #### install
 
 ```bash
-skrills install git-workflow
-skrills install git-workflow@1.0.0 --target codex
-skrills install git-workflow --dry-run
+skrills install code-review
+skrills install code-review@team-skills --target codex,cursor
+skrills install code-review --target windsurf       # a custom adapter
+skrills install code-review --dir ./agent/skills    # any other folder
+skrills install code-review --release-version 1.0.0 --dry-run
 ```
 
 Lists the files, marks those an agent could run, links to the pinned source and
-asks before it writes. The name must be exact. The files must match the
-registry's hash and pass validation for `--target` (`claude`, `codex`,
-`copilot` or `cursor`; default: `claude`). `--yes` skips the question and is
-required without a terminal and with `--format json`; `--dry-run` writes
-nothing.
+asks before it writes. The name must be exact, and `@marketplace` is needed
+when more than one has it. The files must match the marketplace's hash and pass
+validation.
 
-Run it again to update, with the same `--target`: it shows which files change.
-A folder you edited, one that no registry install created, and an update that
-comes from another repository are refused; move the folder away first. Files may
-not be links or larger than 1 MiB; a skill has at most 200 files and 5 MiB.
-Hidden files, such as `.gitignore`, are left out.
+`--target` is `claude` (the default), `codex`, `copilot`, `cursor`, or any tool
+described by a [custom adapter](custom-adapters.md) with a `skills_dir`; name
+several with commas. `--dir` takes a folder of skills instead. `--yes` skips
+the question and is required without a terminal and with `--format json`;
+`--dry-run` writes nothing.
+
+Run it again to update, with the same target: it shows which files change. A
+folder you edited, one that no marketplace install created, and an update that
+comes from another repository or marketplace are refused; move the folder away
+first. Files may not be links or larger than 1 MiB; a skill has at most 200
+files and 5 MiB. Hidden files, such as `.gitignore`, are left out.
 
 #### outdated
 
-`skrills outdated` compares what you installed with its registry: an update is
-available, the release was withdrawn, the skill left the registry or changed
-its source, or the folder was edited. It changes nothing. `--format json` for
-scripts. Installs are recorded in `~/.skrills/registry-installs.json`.
+`skrills outdated` compares what you installed with its marketplace: an update
+is available, the release was withdrawn, the skill left the marketplace or
+changed its source, or the folder was edited. It changes nothing. `--format
+json` for scripts. Installs are recorded in `~/.skrills/registry-installs.json`.
 
 #### publish
 
 ```bash
-git clone https://github.com/owner/index
-skrills publish ./my-skill --registry ./index
+git clone https://github.com/our-org/skills-index
+skrills publish ./my-skill --marketplace ./skills-index
 ```
 
-Adds a release to the index in that checkout, for you to commit and open as a
-pull request. The skill must be in a public GitHub repository, committed and
-pushed: the files are downloaded and compared with yours. Its folder name must
-be the `name` in `SKILL.md`, in lowercase letters, digits and hyphens. The
-version is `--release-version`, else `version` from the frontmatter, else the
-short commit. `--repo` replaces the `origin` remote, and `--dry-run` changes
-nothing. With an `owner/name` registry the release is only checked.
-
-A release never changes. To withdraw one, add `"yanked": "<reason>"` to it in
-the index.
+Adds a release of your own skill to the index in that checkout, for you to
+commit and open as a pull request. The skill must be in a public GitHub
+repository, committed and pushed: the files are downloaded and compared with
+yours. Its folder name must be the `name` in `SKILL.md`. The version is
+`--release-version`, else `version` from the frontmatter, else the short
+commit. `--repo` replaces the `origin` remote, and `--dry-run` changes nothing.
 
 ### sync-pull
 

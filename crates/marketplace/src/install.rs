@@ -1,4 +1,4 @@
-//! Installing a registry skill, in two steps: a [`Plan`] to look at, then
+//! Installing a marketplace skill, in two steps: a [`Plan`] to look at, then
 //! [`Plan::apply`].
 
 use std::path::{Path, PathBuf};
@@ -15,6 +15,9 @@ use super::local::{check_identity, read_skill};
 #[derive(Debug, Serialize)]
 pub struct InstallReport {
     pub name: String,
+    pub marketplace: String,
+    /// The CLI it is for; absent for a folder given by path.
+    pub target: Option<String>,
     pub version: String,
     pub source: String,
     pub commit: String,
@@ -54,13 +57,15 @@ pub enum Change {
     Removed,
 }
 
-/// Where things are, apart from the registry.
+/// Where an install goes.
 #[derive(Debug, Clone)]
 pub struct Place {
     /// The folder that holds the CLI's skills.
     pub skills_dir: PathBuf,
     /// The record of installs.
     pub installs_file: PathBuf,
+    /// The CLI that reads the folder; absent when it was given by path.
+    pub label: Option<String>,
     /// The rules the skill must pass.
     pub target: ValidationTarget,
 }
@@ -107,43 +112,98 @@ impl Plan {
     }
 }
 
-/// Downloads and checks `skill` (`name` or `name@version`), and says what
-/// installing it would do. It writes nothing.
+/// Applies each plan in turn.
+///
+/// # Errors
+/// As [`Plan::apply`]. The error says which installs were already made.
+pub fn apply_all(plans: Vec<Plan>) -> Result<Vec<InstallReport>> {
+    let mut done: Vec<InstallReport> = Vec::new();
+    for plan in plans {
+        let dir = plan.report.dir.clone();
+        match plan.apply() {
+            Ok(report) => done.push(report),
+            Err(e) if done.is_empty() => return Err(e),
+            Err(e) => {
+                let dirs: Vec<String> = done.iter().map(|r| r.dir.display().to_string()).collect();
+                return Err(e.context(format!(
+                    "installed in {}, but not in {}",
+                    dirs.join(", "),
+                    dir.display()
+                )));
+            }
+        }
+    }
+    Ok(done)
+}
+
+/// A skill in a marketplace, found and not yet downloaded.
+#[derive(Debug)]
+pub struct Found {
+    pub(super) skill: String,
+    pub(super) marketplace: String,
+    pub(super) source: String,
+    pub(super) index: RegistryIndex,
+}
+
+/// Downloads and checks a release, and says what installing it in each place
+/// would do. It writes nothing.
 ///
 /// # Errors
 /// There is no such release, the files do not match it or do not validate, or
-/// the folder holds something an install may not replace.
+/// a folder holds something an install may not replace.
 pub async fn plan_install(
-    skill: &str,
-    registry: &str,
-    index: &RegistryIndex,
-    place: &Place,
-) -> Result<Plan> {
-    plan_with(skill, registry, index, place, super::download).await
+    found: &Found,
+    version: Option<&str>,
+    places: &[Place],
+) -> Result<Vec<Plan>> {
+    plan_with(found, version, places, super::download).await
 }
 
 async fn plan_with<D, F>(
-    skill: &str,
-    registry: &str,
-    index: &RegistryIndex,
-    place: &Place,
+    found: &Found,
+    version: Option<&str>,
+    places: &[Place],
     download: D,
-) -> Result<Plan>
+) -> Result<Vec<Plan>>
 where
-    D: FnOnce(String, String, String) -> F,
+    D: Fn(String, String, String) -> F,
     F: std::future::Future<Output = Result<SkillContent>>,
 {
-    let (name, version) = match skill.split_once('@') {
-        Some((name, version)) => (name, Some(version)),
-        None => (skill, None),
-    };
-    let (entry, release) = index.resolve(name, version)?;
+    let mut downloaded = None;
+    let mut plans: Vec<Plan> = Vec::new();
+    for place in places {
+        // Two CLIs can share a folder.
+        if plans
+            .iter()
+            .all(|p| p.new.dir != place.skills_dir.join(&found.skill))
+        {
+            plans.push(plan_one(found, version, place, &download, &mut downloaded).await?);
+        }
+    }
+    Ok(plans)
+}
+
+async fn plan_one<D, F>(
+    found: &Found,
+    version: Option<&str>,
+    place: &Place,
+    download: &D,
+    downloaded: &mut Option<SkillContent>,
+) -> Result<Plan>
+where
+    D: Fn(String, String, String) -> F,
+    F: std::future::Future<Output = Result<SkillContent>>,
+{
+    let name = found.skill.as_str();
+    let (entry, release) = found.index.resolve(name, version)?;
     let dir = place.skills_dir.join(name);
     let installs = Installs::load(&place.installs_file)?;
     let new = Install {
         name: name.to_string(),
         dir: dir.clone(),
-        registry: registry.to_string(),
+        marketplace: found.marketplace.clone(),
+        marketplace_source: found.source.clone(),
+        target: place.label.clone(),
         repo: entry.repo.clone(),
         path: entry.path.clone(),
         version: release.version.clone(),
@@ -154,6 +214,8 @@ where
     let mut plan = Plan {
         report: InstallReport {
             name: new.name.clone(),
+            marketplace: new.marketplace.clone(),
+            target: new.target.clone(),
             version: new.version.clone(),
             source: format!(
                 "https://github.com/{}/tree/{}/{}",
@@ -179,12 +241,18 @@ where
         return Ok(plan);
     }
 
-    let content = download(new.repo.clone(), new.commit.clone(), new.path.clone()).await?;
+    let content = match downloaded {
+        Some(content) => content.clone(),
+        None => {
+            let files = download(new.repo.clone(), new.commit.clone(), new.path.clone()).await?;
+            downloaded.insert(files).clone()
+        }
+    };
     let digest = content.digest();
     if digest != new.sha256 {
         bail!(
-            "the files at {} do not match the registry: it lists {}, and they hash to {digest}. \
-             Nothing was installed; tell the registry's owner",
+            "the files at {} do not match the marketplace: it lists {}, and they hash to {digest}. \
+             Nothing was installed; tell the marketplace's owner",
             plan.report.source,
             new.sha256
         );
@@ -201,7 +269,7 @@ where
 /// there.
 ///
 /// # Errors
-/// What is there did not come from a registry, was edited, or came from
+/// What is there did not come from a marketplace, was edited, or came from
 /// another source. Replacing it could lose work or swap one author for
 /// another, so the user moves it away first.
 fn replaceable(
@@ -214,21 +282,21 @@ fn replaceable(
     }
     let shown = dir.display();
     let Some(old) = installs.at(dir) else {
-        bail!("{shown} exists and was not installed from a registry. Move it away first");
+        bail!("{shown} exists and was not installed from a marketplace. Move it away first");
     };
     if old.state() != State::Unchanged {
         bail!("{shown} was edited after it was installed. Move it away first");
     }
-    if old.registry != new.registry || !old.is_from(&new.repo, &new.path) {
+    if old.marketplace_source != new.marketplace_source || !old.is_from(&new.repo, &new.path) {
         bail!(
             "{shown} came from {} ({}) through {}, and this is {} ({}) through {}. If you trust \
              the new source, move the folder away first",
             old.repo,
             old.path,
-            old.registry,
+            old.marketplace_source,
             new.repo,
             new.path,
-            new.registry
+            new.marketplace_source
         );
     }
     Ok(Some((old.clone(), read_skill(dir)?)))
@@ -286,11 +354,15 @@ fn compare(old: Option<&SkillContent>, new: &SkillContent) -> Vec<FileReport> {
 /// The preview a person decides on.
 pub fn render(report: &InstallReport) -> String {
     use std::fmt::Write;
-    let mut text = format!("{} {}\n", report.name, report.version);
+    let mut text = format!(
+        "{}@{} {}\n",
+        report.name, report.marketplace, report.version
+    );
     if let Some(replaces) = &report.replaces {
         let _ = writeln!(text, "  replaces {replaces}");
     }
     let _ = writeln!(text, "  from {}", report.source);
+    let _ = writeln!(text, "  sha256 {}", report.sha256);
     let _ = writeln!(text, "  into {}", report.dir.display());
     for file in &report.files {
         let mark = match file.change {
@@ -310,7 +382,7 @@ pub fn render(report: &InstallReport) -> String {
         let _ = writeln!(text, "  warning: {warning}");
     }
     text.push_str(
-        "An agent will follow this skill, and may run its scripts. The registry pins the files; \
+        "An agent will follow this skill, and may run its scripts. The marketplace pins the files; \
          it does not vouch for them. Read them at the address above.\n",
     );
     text
@@ -384,7 +456,7 @@ fn write_files(dir: &Path, content: &SkillContent) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use skrills_intelligence::registry::{Release, SkillFile};
+    use skrills_intelligence::registry::{IndexDocument, Release, SkillFile};
 
     const MD: &str = "---\nname: alpha\ndescription: Reviews code\n---\n# Alpha\n";
 
@@ -400,7 +472,7 @@ mod tests {
     }
 
     fn index_of(repo: &str, releases: &[(&str, &SkillContent)]) -> RegistryIndex {
-        let mut index = RegistryIndex::default();
+        let mut index = IndexDocument::parse("name = \"team\"").unwrap();
         for (version, content) in releases {
             let release = Release {
                 version: version.to_string(),
@@ -412,7 +484,7 @@ mod tests {
                 .add_release("alpha", "Reviews code", repo, "alpha", release)
                 .unwrap();
         }
-        index
+        index.index().clone()
     }
 
     struct Home(tempfile::TempDir);
@@ -439,22 +511,44 @@ mod tests {
             }
         }
         fn plan(&self, skill: &str, index: &RegistryIndex, served: &SkillContent) -> Result<Plan> {
-            let place = Place {
-                skills_dir: self.0.path().join("skills"),
-                installs_file: self.0.path().join("state/installs.json"),
-                target: ValidationTarget::All,
-            };
             let served = served.clone();
+            let plans =
+                self.plan_in(skill, index, "o/index", &["skills"], || Ok(served.clone()))?;
+            Ok(plans.into_iter().next().unwrap())
+        }
+        fn plan_in(
+            &self,
+            skill: &str,
+            index: &RegistryIndex,
+            source: &str,
+            folders: &[&str],
+            serve: impl Fn() -> Result<SkillContent>,
+        ) -> Result<Vec<Plan>> {
+            let places: Vec<Place> = folders
+                .iter()
+                .map(|folder| Place {
+                    skills_dir: self.0.path().join(folder),
+                    installs_file: self.0.path().join("state/installs.json"),
+                    label: None,
+                    target: ValidationTarget::All,
+                })
+                .collect();
+            let (skill, version) = match skill.split_once(' ') {
+                Some((skill, version)) => (skill, Some(version)),
+                None => (skill, None),
+            };
+            let found = Found {
+                skill: skill.to_string(),
+                marketplace: "team".to_string(),
+                source: source.to_string(),
+                index: index.clone(),
+            };
             tokio::runtime::Builder::new_current_thread()
                 .build()
                 .unwrap()
-                .block_on(plan_with(
-                    skill,
-                    "o/index",
-                    index,
-                    &place,
-                    |_, _, _| async { Ok(served) },
-                ))
+                .block_on(plan_with(&found, version, &places, |_, _, _| async {
+                    serve()
+                }))
         }
         /// Names in the skills folder, hidden ones too.
         fn listing(&self) -> Vec<String> {
@@ -486,7 +580,7 @@ mod tests {
         assert_eq!(read_skill(&home.skill()).unwrap(), v1);
 
         let both = index_of("o/r", &[("1", &v1), ("2", &v2)]);
-        let again = home.run("alpha@1", &both, &v1, Outcome::Installed).unwrap();
+        let again = home.run("alpha 1", &both, &v1, Outcome::Installed).unwrap();
         assert_eq!(again.outcome, Outcome::AlreadyInstalled);
 
         let update = home.run("alpha", &both, &v2, Outcome::Installed).unwrap();
@@ -508,7 +602,7 @@ mod tests {
         assert_eq!(read_skill(&home.skill()).unwrap(), v2);
         assert_eq!(home.listing(), ["alpha"], "no staging folder is left");
 
-        let back = home.run("alpha@1", &both, &v1, Outcome::Installed).unwrap();
+        let back = home.run("alpha 1", &both, &v1, Outcome::Installed).unwrap();
         assert_eq!(
             back.replaces.as_deref(),
             Some("2"),
@@ -610,7 +704,7 @@ mod tests {
 
         let edited = Home::new();
         edited
-            .run("alpha@1", &both, &v1, Outcome::Installed)
+            .run("alpha 1", &both, &v1, Outcome::Installed)
             .unwrap();
         std::fs::write(edited.skill().join("notes.md"), "mine").unwrap();
         let error = edited
@@ -642,6 +736,57 @@ mod tests {
             .unwrap_err();
         assert!(error.to_string().contains("evil/r"), "{error}");
         assert_eq!(read_skill(&home.skill()).unwrap(), v1);
+    }
+
+    /// The same skill, served through a marketplace that took the name over.
+    #[test]
+    fn an_update_does_not_switch_to_another_marketplace() {
+        let home = Home::new();
+        let v1 = content(&[("SKILL.md", MD)]);
+        let v2 = content(&[("SKILL.md", MD), ("b.md", "x")]);
+        let both = index_of("o/r", &[("1", &v1), ("2", &v2)]);
+        home.run("alpha 1", &both, &v1, Outcome::Installed).unwrap();
+        let error = home
+            .plan_in("alpha", &both, "evil/index", &["skills"], || Ok(v2.clone()))
+            .unwrap_err();
+        assert!(error.to_string().contains("evil/index"), "{error}");
+    }
+
+    #[test]
+    fn one_download_serves_every_place_once() {
+        let home = Home::new();
+        let v1 = content(&[("SKILL.md", MD)]);
+        let index = index_of("o/r", &[("1", &v1)]);
+        let downloads = std::cell::Cell::new(0);
+        let plans = home
+            .plan_in("alpha", &index, "o/index", &["a", "b", "a"], || {
+                downloads.set(downloads.get() + 1);
+                Ok(v1.clone())
+            })
+            .unwrap();
+        assert_eq!((plans.len(), downloads.get()), (2, 1));
+        assert_eq!(apply_all(plans).unwrap().len(), 2);
+        for folder in ["a", "b"] {
+            let dir = home.0.path().join(folder).join("alpha");
+            assert_eq!(read_skill(&dir).unwrap(), v1);
+        }
+    }
+
+    #[test]
+    fn a_failure_halfway_says_what_was_installed() {
+        let home = Home::new();
+        let v1 = content(&[("SKILL.md", MD)]);
+        let index = index_of("o/r", &[("1", &v1)]);
+        let plans = home
+            .plan_in("alpha", &index, "o/index", &["a", "b"], || Ok(v1.clone()))
+            .unwrap();
+        std::fs::create_dir_all(home.0.path().join("b/alpha")).unwrap();
+        let error = apply_all(plans).unwrap_err().to_string();
+        assert!(
+            error.contains("installed in") && error.contains("but not in"),
+            "{error}"
+        );
+        assert!(home.0.path().join("a/alpha/SKILL.md").exists());
     }
 
     #[cfg(unix)]

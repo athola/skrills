@@ -23,6 +23,8 @@ tokio = { workspace = true, features = ["process", "fs", "time"] }
 reqwest = { workspace = true, features = ["json"] }
 walkdir.workspace = true
 toml.workspace = true
+# Adds to an index without losing its comments.
+toml_edit.workspace = true
 dirs.workspace = true
 tracing.workspace = true
 skrills-snapshot = { path = "../snapshot", version = "0.10.0" }

@@ -11,20 +11,23 @@
 //! line, the logic belongs in `crate::commands::foo` (or a new
 //! handler under `crate::commands`).
 
-use crate::cli::{CertAction, Cli, Commands};
+use crate::cli::{
+    CertAction, Cli, Commands, CreateSkillArgs, OutdatedArgs, RecommendSkillsSmartArgs, SetupArgs,
+};
 use crate::commands::{
     check_phases, handle_agent_command, handle_analyze_command,
     handle_analyze_project_context_command, handle_cert_install_command, handle_cert_renew_command,
     handle_cert_status_command, handle_create_skill_command, handle_create_skill_template_command,
     handle_export_analytics_command, handle_import_analytics_command, handle_install_command,
-    handle_metrics_command, handle_mirror_command, handle_multi_cli_agent_command,
-    handle_outdated_command, handle_pre_commit_validate_command, handle_prune_command,
-    handle_publish_command, handle_recommend_command, handle_recommend_skills_smart_command,
-    handle_resolve_dependencies_command, handle_search_marketplace_command,
-    handle_search_skills_command, handle_search_skills_github_command, handle_serve_command,
-    handle_setup_command, handle_skill_catalog_command, handle_skill_deprecate_command,
-    handle_skill_diff_command, handle_skill_import_command, handle_skill_profile_command,
-    handle_skill_rollback_command, handle_skill_score_command, handle_skill_usage_report_command,
+    handle_marketplace_command, handle_metrics_command, handle_mirror_command,
+    handle_multi_cli_agent_command, handle_outdated_command, handle_pre_commit_validate_command,
+    handle_prune_command, handle_publish_command, handle_recommend_command,
+    handle_recommend_skills_smart_command, handle_resolve_dependencies_command,
+    handle_search_marketplace_command, handle_search_skills_command,
+    handle_search_skills_github_command, handle_serve_command, handle_setup_command,
+    handle_skill_catalog_command, handle_skill_deprecate_command, handle_skill_diff_command,
+    handle_skill_import_command, handle_skill_profile_command, handle_skill_rollback_command,
+    handle_skill_score_command, handle_skill_usage_report_command,
     handle_suggest_new_skills_command, handle_sync_agents_command, handle_sync_all_command,
     handle_sync_command, handle_sync_pull_command, handle_sync_rollback_command,
     handle_sync_status_command, handle_validate_command, run_sync_with_adapters,
@@ -90,7 +93,7 @@ pub fn run() -> Result<()> {
             "Failed to parse config file (~/.skrills/config.toml); continuing without its settings"
         );
     }
-    let is_setup = matches!(command_ref, Some(Commands::Setup { .. }));
+    let is_setup = matches!(command_ref, Some(Commands::Setup(_)));
     let is_batch = matches!(command_ref, Some(Commands::SyncAll { .. }));
 
     // The first-run prompt asks a question, so it needs a person at both
@@ -288,7 +291,7 @@ pub fn run() -> Result<()> {
         Commands::Dashboard { .. } => {
             anyhow::bail!("dashboard feature not enabled; rebuild with --features dashboard")
         }
-        Commands::Setup {
+        Commands::Setup(SetupArgs {
             client,
             bin_dir,
             reinstall,
@@ -298,7 +301,7 @@ pub fn run() -> Result<()> {
             universal,
             mirror_source,
             include_marketplace,
-        } => handle_setup_command(SetupOptions {
+        }) => handle_setup_command(SetupOptions {
             client,
             bin_dir,
             reinstall,
@@ -364,7 +367,7 @@ pub fn run() -> Result<()> {
             transitive,
             format,
         } => handle_resolve_dependencies_command(uri, skill_dirs, direction, transitive, format),
-        Commands::RecommendSkillsSmart {
+        Commands::RecommendSkillsSmart(RecommendSkillsSmartArgs {
             uri,
             prompt,
             project_dir,
@@ -374,7 +377,7 @@ pub fn run() -> Result<()> {
             auto_persist,
             format,
             skill_dirs,
-        } => handle_recommend_skills_smart_command(SmartRecommendOptions {
+        }) => handle_recommend_skills_smart_command(SmartRecommendOptions {
             uri,
             prompt,
             project_dir,
@@ -397,7 +400,7 @@ pub fn run() -> Result<()> {
             format,
             skill_dirs,
         } => handle_suggest_new_skills_command(project_dir, focus_areas, format, skill_dirs),
-        Commands::CreateSkill {
+        Commands::CreateSkill(CreateSkillArgs {
             name,
             description,
             method,
@@ -407,7 +410,7 @@ pub fn run() -> Result<()> {
             project_dir,
             dry_run,
             format,
-        } => match template {
+        }) => match template {
             Some(template) => handle_create_skill_template_command(
                 template,
                 name,
@@ -507,9 +510,10 @@ pub fn run() -> Result<()> {
             dry_run,
             format,
         } => handle_skill_import_command(source, target, force, dry_run, format),
+        Commands::Marketplace { action } => handle_marketplace_command(action),
         Commands::SearchMarketplace(args) => handle_search_marketplace_command(args),
         Commands::Install(args) => handle_install_command(args),
-        Commands::Outdated { format } => handle_outdated_command(format),
+        Commands::Outdated(OutdatedArgs { format }) => handle_outdated_command(format),
         Commands::Publish(args) => handle_publish_command(args),
         Commands::SkillUsageReport {
             period,

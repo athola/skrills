@@ -8,7 +8,7 @@ use super::SyncPullResult;
 const ALTERNATIVES: [(&str, &str); 4] = [
     (
         "skrills install <name>",
-        "Install a skill from a community registry",
+        "Install a skill from a marketplace",
     ),
     (
         "skrills skill-import <path>",
