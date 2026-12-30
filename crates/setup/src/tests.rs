@@ -484,8 +484,12 @@ mod is_setup_detection_tests {
         fs::create_dir_all(temp.path().join(".codex"))?;
         fs::write(temp.path().join(".codex/config.toml"), "[unclosed\n")?;
 
-        let err = is_first_run().unwrap_err();
+        let err = check_first_run().unwrap_err();
         assert!(err.to_string().contains("Codex"), "{err}");
+        assert!(
+            is_first_run()?,
+            "callers of the older function see no change"
+        );
         assert_eq!(
             clients_to_add(setup_state())?,
             ["Claude Code", "Copilot", "Cursor"]
@@ -503,6 +507,7 @@ mod is_setup_detection_tests {
             temp.path().join(".claude.json"),
             r#"{"mcpServers": {"skrills": {"command": "skrills"}}}"#,
         )?;
+        assert!(!check_first_run()?);
         assert!(!is_first_run()?);
         Ok(())
     }

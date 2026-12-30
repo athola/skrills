@@ -12,8 +12,21 @@ use tracing::{debug, warn};
 
 /// Parse Codex CLI skills-history.json
 ///
-/// A missing or empty file holds no events; one that is not JSON is an error.
+/// A file that is not JSON is logged and holds no events. Use
+/// [`read_codex_skills_history`] to be told about it instead.
 pub fn parse_codex_skills_history(path: &Path) -> Result<Vec<SkillUsageEvent>> {
+    read_codex_skills_history(path).or_else(|e| {
+        if !e.is::<serde_json::Error>() {
+            return Err(e);
+        }
+        warn!(error = %format!("{e:#}"), "Ignoring Codex's skills history");
+        Ok(Vec::new())
+    })
+}
+
+/// [`parse_codex_skills_history`], but a file that is not JSON is an error.
+/// A missing or empty file holds no events.
+pub fn read_codex_skills_history(path: &Path) -> Result<Vec<SkillUsageEvent>> {
     let mut events = Vec::new();
 
     if !path.exists() {
@@ -372,9 +385,13 @@ mod tests {
         let path = tmp.path().join("skills-history.json");
         fs::write(&path, r#"[{"ts": 1, "skill": "a"}, {"ts""#).unwrap();
 
-        let err = parse_codex_skills_history(&path).unwrap_err();
-
+        let err = read_codex_skills_history(&path).unwrap_err();
         assert!(err.to_string().contains("skills-history.json"), "{err}");
+
+        // Callers of the older function see no change, for this or for a file
+        // that cannot be read at all.
+        assert!(parse_codex_skills_history(&path).unwrap().is_empty());
+        assert!(parse_codex_skills_history(tmp.path()).is_err());
     }
 
     #[test]

@@ -1048,7 +1048,7 @@ pub(crate) fn usage_events_cached_in(
 /// Parses Claude and Codex session history under `home` into usage events.
 fn load_usage_events(home: &Path) -> Vec<skrills_intelligence::usage::SkillUsageEvent> {
     use skrills_intelligence::usage::{
-        parse_claude_sessions, parse_codex_sessions, parse_codex_skills_history,
+        parse_claude_sessions, parse_codex_sessions, read_codex_skills_history,
     };
     let dirs = skrills_intelligence::CliDirs::from_env(home);
     let mut events = Vec::new();
@@ -1071,7 +1071,7 @@ fn load_usage_events(home: &Path) -> Vec<skrills_intelligence::usage::SkillUsage
     let codex_skills_history = dirs.codex.join("skills-history.json");
     let mut codex_events = Vec::new();
 
-    match parse_codex_skills_history(&codex_skills_history) {
+    match read_codex_skills_history(&codex_skills_history) {
         Ok(history_events) => codex_events = history_events,
         Err(e) => {
             tracing::warn!(
