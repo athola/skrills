@@ -12,6 +12,7 @@ Customize skrills behavior through environment variables and configuration files
 | `SKRILLS_EXCLUDE_PLUGINS` | Comma-separated plugins that no sync copies | None |
 | `SKRILLS_CURSOR_COPY_CLAUDE_PLUGINS` | `1`/`true` makes sync copy every plugin to Cursor, also those Cursor loads from Claude Code itself; for a Cursor with Claude plugin import off | Off |
 | `SKRILLS_INCLUDE_CLAUDE` | Discover skills in `~/.claude/skills` and the Claude plugin cache (MCP server, dashboard, `/api/skills` and CLI alike) | Off |
+| `SKRILLS_REGISTRY` | [Community registry](cli.md#community-registry) for `search-marketplace`, `install` and `publish`: a GitHub `owner/name` or the path of an index | None |
 | `SKRILLS_OFFLINE` | `1`/`true`/`yes`/`on` turns on offline mode (see [Offline Mode](#offline-mode) for what it covers); `0`/`false`/`no`/`off` skips the connectivity probe | Probed when a network feature runs |
 
 ## Environment Variables
@@ -75,7 +76,7 @@ offline — using cached data (cached 2 hours ago): Found 3 papers
 
 With nothing stored for that query they fail with `offline mode (<reason>): no cached data for ...`, where the reason names `SKRILLS_OFFLINE`/`--offline` or the connectivity probe. `fetch-pdf` serves a PDF already on disk and otherwise refuses to download. When a live request fails while online, the same tools serve the stored answer with a `live request failed (...)` notice, or return the error when nothing is stored.
 
-Offline mode also covers requests that have nothing to replay. `create-skill --method llm` (and the LLM half of `both`) is refused with an offline error. The subagent HTTP backends refuse a run only when `SKRILLS_OFFLINE` or `--offline` is set, not on the probe's word, since their base URL may be a local server. The subagent CLI backends start `claude` or `codex`, which make their own requests.
+Offline mode also covers requests that have nothing to replay. `install`, `publish`, `outdated` and `search-marketplace` do not read a registry on GitHub or download a skill; a local index can still be searched. `create-skill --method llm` (and the LLM half of `both`) is refused with an offline error. The subagent HTTP backends refuse a run only when `SKRILLS_OFFLINE` or `--offline` is set, not on the probe's word, since their base URL may be a local server. The subagent CLI backends start `claude` or `codex`, which make their own requests.
 
 - Truthy values (`1`, `true`, `yes`, `on`) force offline mode without probing. `skrills --offline <command>` does the same.
 - Falsy values (`0`, `false`, `no`, `off`) assert the network is reachable and skip the probe, for hosts that block the probe targets (`1.1.1.1:443`, `8.8.8.8:443`). Any other value is ignored with a warning.

@@ -5,7 +5,11 @@ use crate::cli::{OutputFormat, Platform};
 use super::SyncPullResult;
 
 /// Commands that do what `sync-pull` cannot yet, with what each does.
-const ALTERNATIVES: [(&str, &str); 3] = [
+const ALTERNATIVES: [(&str, &str); 4] = [
+    (
+        "skrills install <name>",
+        "Install a skill from a community registry",
+    ),
     (
         "skrills skill-import <path>",
         "Import a skill from local path",
@@ -19,7 +23,7 @@ const ALTERNATIVES: [(&str, &str); 3] = [
 
 /// Handle the sync-pull command.
 ///
-/// Remote registries are not implemented, so a pull from `--source` is an
+/// Pulling a whole source is not implemented, so a pull from `--source` is an
 /// error: exiting 0 with `skills_pulled: 0` told scripts the pull worked.
 pub(crate) fn handle_sync_pull_command(
     source: Option<String>,
@@ -31,7 +35,7 @@ pub(crate) fn handle_sync_pull_command(
     if let Some(source) = source {
         let alternatives: Vec<&str> = ALTERNATIVES.iter().map(|(c, _)| *c).collect();
         bail!(
-            "sync-pull from {source}: remote skill registries are not implemented. Use one of: {}",
+            "sync-pull from {source}: pulling from a remote source is not implemented. Use one of: {}",
             alternatives.join(", ")
         );
     }

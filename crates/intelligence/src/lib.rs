@@ -51,7 +51,9 @@ pub mod cold_window_hints;
 pub mod context;
 pub mod create;
 mod error;
+mod github;
 pub mod recommend;
+pub mod registry;
 #[cfg(test)]
 pub(crate) mod test_support;
 pub mod types;

@@ -32,6 +32,10 @@ skrills-subagents = { path = "../subagents", version = "0.10.0" }
 time.workspace = true
 trigram = "0.4"
 
+# Registry content hashes
+sha2.workspace = true
+hex = "0.4.3"
+
 [dev-dependencies]
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }

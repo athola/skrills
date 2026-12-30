@@ -678,10 +678,76 @@ A Codex import goes to `~/.agents/skills`, where Codex loads skills.
 `--force` overwrites an existing skill; `--dry-run` writes nothing. Importing a
 skill from the directory it is already installed in is an error.
 
+### Community registry
+
+A registry is a GitHub repository with an `index.json` that lists skills and
+pins each release to a commit and a SHA-256 of its files. None is built in:
+pass `--registry`, or set `SKRILLS_REGISTRY`, to an `owner/name` or to the path
+of an index.
+
+A listing is not a safety check. An agent follows the skills you install and
+may run their scripts, so read them first.
+
+#### search-marketplace
+
+```bash
+skrills search-marketplace "code review" --registry owner/index
+skrills search-marketplace            # every skill
+```
+
+Shows skills whose name or description has every word. `--limit <N>` (default:
+`50`) and `--format text|json`.
+
+#### install
+
+```bash
+skrills install git-workflow
+skrills install git-workflow@1.0.0 --target codex
+skrills install git-workflow --dry-run
+```
+
+Lists the files, marks those an agent could run, links to the pinned source and
+asks before it writes. The name must be exact. The files must match the
+registry's hash and pass validation for `--target` (`claude`, `codex`,
+`copilot` or `cursor`; default: `claude`). `--yes` skips the question and is
+required without a terminal and with `--format json`; `--dry-run` writes
+nothing.
+
+Run it again to update, with the same `--target`: it shows which files change.
+A folder you edited, one that no registry install created, and an update that
+comes from another repository are refused; move the folder away first. Files may
+not be links, hidden, or larger than 1 MiB; a skill has at most 200 files and
+5 MiB.
+
+#### outdated
+
+`skrills outdated` compares what you installed with its registry: an update is
+available, the release was withdrawn, the skill left the registry or changed
+its source, or the folder was edited. It changes nothing. `--format json` for
+scripts. Installs are recorded in `~/.skrills/registry-installs.json`.
+
+#### publish
+
+```bash
+git clone https://github.com/owner/index
+skrills publish ./my-skill --registry ./index
+```
+
+Adds a release to the index in that checkout, for you to commit and open as a
+pull request. The skill must be in a public GitHub repository, committed and
+pushed: the files are downloaded and compared with yours. Its folder name must
+be the `name` in `SKILL.md`, in lowercase letters, digits and hyphens. The
+version is `--release-version`, else `version` from the frontmatter, else the
+short commit. `--repo` replaces the `origin` remote, and `--dry-run` changes
+nothing. With an `owner/name` registry the release is only checked.
+
+A release never changes. To withdraw one, add `"yanked": "<reason>"` to it in
+the index.
+
 ### sync-pull
 
-Not implemented. There is no remote skill registry to pull from. `skrills sync-pull` without
-`--source` prints the alternatives (`skill-import`, `sync`, `sync-all`); with
+Not implemented. `skrills sync-pull` without `--source` prints the alternatives
+(`install`, `skill-import`, `sync`, `sync-all`); with
 `--source` it exits with an error.
 
 ### skill-deprecate

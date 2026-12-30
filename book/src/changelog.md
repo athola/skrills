@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Community registry**: `search-marketplace`, `install`, `outdated` and `publish` share skills through an index in a GitHub repository, which pins each release to a commit and a content hash. `install` shows the files and asks. See [Community registry](cli.md#community-registry).
 - **Skill usage in the dashboard**: `serve --http` imports skill loads from Claude Code and Codex transcripts and shows loads and sessions per skill and CLI. The page is redesigned, fits a phone, and suggests skills to clean up. See [CLI Reference](cli.md).
 
 ## 0.10.0 (2026-12-04)

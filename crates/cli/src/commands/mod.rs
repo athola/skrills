@@ -8,6 +8,7 @@ mod intelligence;
 mod metrics;
 mod multi_cli_agent;
 mod recommend;
+mod registry;
 mod resolve;
 mod serve;
 mod setup;
@@ -36,6 +37,10 @@ pub(crate) use metrics::handle_metrics_command;
 pub(crate) use multi_cli_agent::handle_multi_cli_agent_command;
 pub(crate) use multi_cli_agent::is_available as is_on_path;
 pub(crate) use recommend::handle_recommend_command;
+pub(crate) use registry::{
+    handle_install_command, handle_outdated_command, handle_publish_command,
+    handle_search_marketplace_command,
+};
 pub(crate) use resolve::handle_resolve_dependencies_command;
 pub(crate) use serve::{handle_serve_command, ServeOptions};
 pub(crate) use setup::{handle_setup_command, SetupOptions};

@@ -451,7 +451,7 @@ fn mirror_refreshes_codex_agents_md_inside_its_own_snapshot() {
     assert!(!agents_md.exists());
 }
 
-/// `sync-pull` only prints guidance until remote registries exist, so it has
+/// `sync-pull` only prints guidance of other commands, so it has
 /// nothing to snapshot; this pins that it writes nothing at all.
 #[test]
 fn sync_pull_takes_no_snapshot_and_writes_nothing_under_home() {

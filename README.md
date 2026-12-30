@@ -101,6 +101,11 @@ walkthrough and the [CLI reference](book/src/cli.md) for every command,
 including skill lifecycle tools (`skill-deprecate`, `skill-rollback`,
 `skill-import`, `skill-score`, `skill-catalog`).
 
+**Share skills.** `search-marketplace`, `install`, `outdated` and
+`publish` work with a community registry: a GitHub repository whose
+index pins each skill to a commit and a content hash. See the
+[CLI reference](book/src/cli.md#community-registry).
+
 ![Skrills Demo](assets/gifs/quickstart.gif)
 
 ## Supported environments

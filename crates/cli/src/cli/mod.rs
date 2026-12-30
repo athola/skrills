@@ -2,11 +2,13 @@ use clap::{ArgAction, Parser, Subcommand};
 use std::path::PathBuf;
 
 mod enums;
+mod registry;
 
 pub use enums::{
     AgentBackend, CertAction, CreateSkillMethod, DependencyDirection, OutputFormat, Platform,
     SyncEndpoint, ValidationTarget,
 };
+pub use registry::{InstallArgs, PublishArgs, SearchMarketplaceArgs};
 
 /// Command-line interface for the `skrills` application.
 #[derive(Debug, Parser)]
@@ -731,6 +733,28 @@ pub enum Commands {
         #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
         format: OutputFormat,
     },
+    /// Search a community skill registry.
+    ///
+    /// A registry is an `index.json` that pins each skill to a commit and a
+    /// content hash. A listing is not a safety check.
+    SearchMarketplace(SearchMarketplaceArgs),
+    /// Install or update a skill from a community registry.
+    ///
+    /// Shows every file first and asks. The files must match the registry's
+    /// hash and pass validation. A folder that was edited, or did not come
+    /// from the registry, is never replaced.
+    Install(InstallArgs),
+    /// List registry skills that have an update or were withdrawn.
+    Outdated {
+        /// Output format: text or json.
+        #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
+        format: OutputFormat,
+    },
+    /// Add a skill to a community registry's index.
+    ///
+    /// The skill must be pushed to a public GitHub repository. Writes the
+    /// index file given by `--registry`; sharing it is a pull request.
+    Publish(PublishArgs),
     /// Generate detailed usage reports for skills.
     ///
     /// Counts skill calls in the analytics cache. Slash commands and skills
