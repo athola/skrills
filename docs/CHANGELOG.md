@@ -6,7 +6,7 @@
 
 - **validate-skills action (#213)**: `targets` takes a comma-separated list, such as `codex,copilot`, and an unknown name fails the job. The book documents the inputs and outputs.
 
-- **Security: validate-skills action**: text from a skill is escaped before it becomes an annotation. A pull request could put a line break in a skill and have the rest of the line obeyed as a workflow command.
+- **Security: validate-skills action**: text from a skill is escaped before it becomes an annotation. A pull request could put a line break in a skill and have the rest of the line obeyed as a workflow command. A skill that cannot be read fails the job; it used to pass.
 
 - **Cold-window: types that keep their own rules (#221)**: Breaking for library users. `skrills_snapshot`: `Alert` and `Hint` are built with `Alert::new` and `Hint::new`, which refuse an empty fingerprint and out-of-range signals, as does reading them from JSON; `AlertCounts` and the CSS class names of `Severity` and `ResearchChannel` live here now. `skrills_analyze`: the fields of `TickInput`, `AlertState` and `AlertHistory` are private behind methods, and the panicking `with_*` threshold builders are gone in favour of `try_with_*`. `skrills_dashboard`: `ColdWindowState` fields are private and `category_label_pub` is gone. `skrills_server`: `ColdWindowDashboardState` fields are private; use its constructors. `skrills_discovery`: `DiscoveryError::Io` and `InvalidYaml` carry the `path` of the agent file, and their messages name it. Error matching on `parse_agent_config`, which has no path, no longer finds a `DiscoveryError`.
 

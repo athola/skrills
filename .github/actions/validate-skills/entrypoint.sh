@@ -73,10 +73,14 @@ if [ ! -d "$skill_path" ]; then
 fi
 
 # ---- run validation (JSON output) ------------------------------------------
-# Print a file for debugging, indented so that no line can be a command.
+# Print a file for debugging, with nothing the runner obeys. It ends a line at
+# a carriage return too, and takes the older `##[command]` form anywhere in one.
 show_raw() {
-  head -n 20 "$1" | sed 's/^/| /' >&2 || true
+  head -n 20 "$1" | tr '\r' ' ' | sed -e 's/##\[/## [/g' -e 's/^/| /' >&2 || true
 }
+
+# Set when a run failed without an error-level issue to show for it.
+unexplained_failure=0
 
 # validate_target TARGET: append the JSON array for one target to $json_out.
 validate_target() {
@@ -115,6 +119,14 @@ validate_target() {
     echo "----- raw validate output (first 20 lines) -----" >&2
     show_raw "$raw_out"
     exit 1
+  fi
+  # A skill that cannot be read is reported on stderr only, so without this
+  # check it would pass as valid.
+  if [ "$validate_exit" -ne 0 ] &&
+    ! jq -e 'any(.[].issues[]; .severity == "Error")' "$one_out" >/dev/null; then
+    unexplained_failure=1
+    echo "::error::skrills validate failed (exit ${validate_exit}) for a reason other than an issue below. See the log."
+    show_raw "$err_out"
   fi
   cat "$one_out" >>"$json_out"
 }
@@ -159,6 +171,10 @@ echo "--- Validation Summary ---"
 echo "Skills validated: ${total}"
 echo "Errors:           ${error_count}"
 echo "Warnings:         ${warning_count}"
+
+if [ "$unexplained_failure" = 1 ] && [ "$strict" = "true" ]; then
+  exit 1
+fi
 
 if [ "$error_count" -gt 0 ] && [ "$strict" = "true" ]; then
   echo "::error::Validation failed with ${error_count} error(s) in strict mode."

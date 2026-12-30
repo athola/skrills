@@ -72,19 +72,25 @@ def _run_entrypoint(
     stdout: str,
     extra_tools: tuple[Path, ...] = (),
     targets: str | None = None,
+    strict: str = "true",
+    stderr: str = "",
+    exit_code: int = 0,
 ) -> tuple[subprocess.CompletedProcess, str]:
     """Run entrypoint.sh against a `skrills` that prints `stdout`, with
-    TARGET replaced by the target it was asked for, and exits 0. The targets
+    TARGET replaced by the target it was asked for, and `stderr`, then exits with `exit_code`. The targets
     are logged to `tmp_path/targets`. `extra_tools` are put first on PATH."""
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
-    (tmp_path / "stdout").write_text(stdout)
+    (tmp_path / "stdout").write_text(stdout, newline="")
+    (tmp_path / "stderr").write_text(stderr, newline="")
     skrills = fake_bin / "skrills"
     skrills.write_text(
         "#!/bin/sh\n"
         'while [ "$1" != --target ]; do shift; done\n'
         f'echo "$2" >> "{tmp_path}/targets"\n'
         f'sed "s/TARGET/$2/g" "{tmp_path}/stdout"\n'
+        f'cat "{tmp_path}/stderr" >&2\n'
+        f"exit {exit_code}\n"
     )
     skrills.chmod(0o755)
     for tool in extra_tools:
@@ -97,6 +103,7 @@ def _run_entrypoint(
         "INPUT_PATH": str(tmp_path / "skills"),
         "RUNNER_TEMP": str(tmp_path),
         "GITHUB_OUTPUT": str(output),
+        "INPUT_STRICT": strict,
     }
     if targets is not None:
         env["INPUT_TARGETS"] = targets
@@ -177,11 +184,44 @@ def test_skill_text_cannot_add_a_workflow_command(tmp_path: Path) -> None:
     assert "warnings=1" in output
 
 
-def test_output_that_is_not_json_cannot_add_a_workflow_command(tmp_path: Path) -> None:
-    completed, _ = _run_entrypoint(tmp_path, "::add-mask::x\n")
+@pytest.mark.parametrize("raw", ["::add-mask::x\n", "x\r::add-mask::y\n", "x ##[add-mask]y\n"])
+def test_raw_output_cannot_add_a_workflow_command(tmp_path: Path, raw: str) -> None:
+    """The runner also ends a line at a carriage return, and finds the older
+    `##[command]` form anywhere in one."""
+    completed, _ = _run_entrypoint(tmp_path, raw)
     assert completed.returncode == 1
+    assert "add-mask" in completed.stderr
+    assert "##[" not in completed.stderr
+    # `splitlines` ends a line at a carriage return as the runner does.
     printed = (completed.stdout + completed.stderr).splitlines()
     assert not any(line.lstrip().startswith("::add-mask") for line in printed)
+
+
+@pytest.mark.parametrize(("strict", "code"), [("true", 1), ("false", 0)])
+def test_a_skill_that_cannot_be_read_is_not_a_pass(
+    tmp_path: Path, strict: str, code: int
+) -> None:
+    """`skrills validate` leaves it out of the JSON and exits 1, so a skill
+    that is not UTF-8 went through the strict check."""
+    report = [{"path": "a/SKILL.md", "name": "a", "issues": []}]
+    completed, _ = _run_entrypoint(
+        tmp_path,
+        json.dumps(report),
+        strict=strict,
+        stderr="b/SKILL.md: could not be read\n",
+        exit_code=1,
+    )
+    assert completed.returncode == code, completed.stdout
+    assert "::error::skrills validate failed (exit 1)" in completed.stdout
+    assert "b/SKILL.md: could not be read" in completed.stderr
+
+
+def test_a_failure_the_annotations_explain_is_reported_once(tmp_path: Path) -> None:
+    completed, _ = _run_entrypoint(
+        tmp_path, ONE_ISSUE_PER_TARGET, targets="codex", exit_code=1
+    )
+    assert completed.returncode == 1
+    assert "for a reason other than" not in completed.stdout
 
 
 ONE_ISSUE_PER_TARGET = json.dumps(
