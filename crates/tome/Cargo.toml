@@ -24,4 +24,5 @@ rusqlite = { version = "0.44", features = ["bundled"] }
 strum = { version = "0.28", features = ["derive"] }
 
 [dev-dependencies]
+skrills-test-utils = { path = "../test-utils" }
 tempfile.workspace = true

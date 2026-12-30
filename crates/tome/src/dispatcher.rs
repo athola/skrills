@@ -629,22 +629,13 @@ fn bootstrap_ms(now_ms_opt: Option<u64>) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use skrills_snapshot::{LoadSample, TokenLedger};
+
+    use skrills_test_utils::cold_window_fixtures::WindowSnapshotBuilder;
     use std::sync::atomic::{AtomicBool, Ordering};
     use tempfile::TempDir;
 
     fn empty_snapshot() -> WindowSnapshot {
-        WindowSnapshot {
-            version: 0,
-            timestamp_ms: 0,
-            token_ledger: TokenLedger::default(),
-            alerts: vec![],
-            hints: vec![],
-            research_findings: vec![],
-            plugin_health: vec![],
-            load_sample: LoadSample::default(),
-            next_tick_ms: 2_000,
-        }
+        WindowSnapshotBuilder::empty().build()
     }
 
     #[test]

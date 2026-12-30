@@ -219,9 +219,8 @@ mod tests {
     use ratatui::backend::TestBackend;
     use std::sync::Arc;
 
-    use skrills_snapshot::{
-        Alert, AlertBand, LoadSample, ResearchQuota, Severity, TokenLedger, WindowSnapshot,
-    };
+    use skrills_snapshot::{Alert, AlertBand, LoadSample, ResearchQuota, Severity, WindowSnapshot};
+    use skrills_test_utils::cold_window_fixtures::WindowSnapshotBuilder;
 
     fn snap_with(
         load: f64,
@@ -229,23 +228,16 @@ mod tests {
         tokens: u64,
         next_tick_ms: u64,
     ) -> Arc<WindowSnapshot> {
-        Arc::new(WindowSnapshot {
-            version: 1,
-            timestamp_ms: 0,
-            token_ledger: TokenLedger {
-                total: tokens,
-                ..Default::default()
-            },
-            alerts: vec![],
-            hints: vec![],
-            research_findings: vec![],
-            plugin_health: vec![],
-            load_sample: LoadSample {
-                loadavg_1min: load,
-                last_edit_age_ms: last_edit_ms,
-            },
-            next_tick_ms,
-        })
+        Arc::new(
+            WindowSnapshotBuilder::empty()
+                .with_total(tokens)
+                .with_load(LoadSample {
+                    loadavg_1min: load,
+                    last_edit_age_ms: last_edit_ms,
+                })
+                .with_next_tick_ms(next_tick_ms)
+                .build(),
+        )
     }
 
     #[test]
@@ -310,17 +302,11 @@ mod tests {
             fired_at_ms: 0,
             dwell_ticks: 1,
         };
-        let snap = Arc::new(WindowSnapshot {
-            version: 1,
-            timestamp_ms: 0,
-            token_ledger: TokenLedger::default(),
-            alerts: vec![alert],
-            hints: vec![],
-            research_findings: vec![],
-            plugin_health: vec![],
-            load_sample: LoadSample::default(),
-            next_tick_ms: 2_000,
-        });
+        let snap = Arc::new(
+            WindowSnapshotBuilder::empty()
+                .with_alerts(vec![alert])
+                .build(),
+        );
         state.ingest(snap);
         let s = StatusBar::render_to_string(&state, None, 100_000);
         assert!(s.contains("W:1"), "got: {s}");

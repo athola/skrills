@@ -548,25 +548,13 @@ impl AlertPolicy for LayeredAlertPolicy {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use skrills_snapshot::{LoadSample, TokenLedger};
+
+    use skrills_test_utils::cold_window_fixtures::WindowSnapshotBuilder;
 
     use crate::cold_window::traits::AlertState;
 
     fn snapshot_with_tokens(total: u64) -> WindowSnapshot {
-        WindowSnapshot {
-            version: 0,
-            timestamp_ms: 1_700_000_000_000,
-            token_ledger: TokenLedger {
-                total,
-                ..Default::default()
-            },
-            alerts: vec![],
-            hints: vec![],
-            research_findings: vec![],
-            plugin_health: vec![],
-            load_sample: LoadSample::default(),
-            next_tick_ms: 2_000,
-        }
+        WindowSnapshotBuilder::empty().with_total(total).build()
     }
 
     fn history_with_dwell(fingerprint: &str, dwell: u32) -> AlertHistory {

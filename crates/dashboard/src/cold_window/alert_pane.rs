@@ -171,7 +171,8 @@ mod tests {
     use ratatui::backend::TestBackend;
     use std::sync::Arc;
 
-    use skrills_snapshot::{AlertBand, LoadSample, TokenLedger, WindowSnapshot};
+    use skrills_snapshot::{AlertBand, WindowSnapshot};
+    use skrills_test_utils::cold_window_fixtures::WindowSnapshotBuilder;
 
     fn alert(fingerprint: &str, severity: Severity) -> Alert {
         Alert {
@@ -186,17 +187,7 @@ mod tests {
     }
 
     fn snap(alerts: Vec<Alert>) -> Arc<WindowSnapshot> {
-        Arc::new(WindowSnapshot {
-            version: 1,
-            timestamp_ms: 0,
-            token_ledger: TokenLedger::default(),
-            alerts,
-            hints: vec![],
-            research_findings: vec![],
-            plugin_health: vec![],
-            load_sample: LoadSample::default(),
-            next_tick_ms: 2_000,
-        })
+        Arc::new(WindowSnapshotBuilder::empty().with_alerts(alerts).build())
     }
 
     #[test]

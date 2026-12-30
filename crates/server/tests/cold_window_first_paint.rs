@@ -24,7 +24,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use skrills_server::api::{cold_window_routes, ColdWindowDashboardState};
-use skrills_snapshot::{LoadSample, TokenLedger, WindowSnapshot};
+use skrills_snapshot::WindowSnapshot;
+use skrills_test_utils::cold_window_fixtures::WindowSnapshotBuilder;
 use tokio::sync::broadcast;
 
 /// Checks a measured duration against a spec budget.
@@ -45,17 +46,7 @@ fn assert_within_budget(label: &str, elapsed: Duration, spec: Duration) {
 }
 
 fn empty_snap() -> WindowSnapshot {
-    WindowSnapshot {
-        version: 1,
-        timestamp_ms: 0,
-        token_ledger: TokenLedger::default(),
-        alerts: vec![],
-        hints: vec![],
-        research_findings: vec![],
-        plugin_health: vec![],
-        load_sample: LoadSample::default(),
-        next_tick_ms: 2_000,
-    }
+    WindowSnapshotBuilder::empty().build()
 }
 
 #[tokio::test]

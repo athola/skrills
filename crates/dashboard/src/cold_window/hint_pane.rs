@@ -374,7 +374,8 @@ mod tests {
     use std::sync::Arc;
 
     use ratatui::backend::TestBackend;
-    use skrills_snapshot::{Hint, LoadSample, TokenLedger, WindowSnapshot};
+    use skrills_snapshot::{Hint, WindowSnapshot};
+    use skrills_test_utils::cold_window_fixtures::WindowSnapshotBuilder;
     use tempfile::TempDir;
 
     fn hint(uri: &str, category: HintCategory, score: f64) -> ScoredHint {
@@ -394,17 +395,7 @@ mod tests {
     }
 
     fn snap(hints: Vec<ScoredHint>) -> Arc<WindowSnapshot> {
-        Arc::new(WindowSnapshot {
-            version: 1,
-            timestamp_ms: 0,
-            token_ledger: TokenLedger::default(),
-            alerts: vec![],
-            hints,
-            research_findings: vec![],
-            plugin_health: vec![],
-            load_sample: LoadSample::default(),
-            next_tick_ms: 2_000,
-        })
+        Arc::new(WindowSnapshotBuilder::empty().with_hints(hints).build())
     }
 
     #[test]

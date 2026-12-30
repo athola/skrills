@@ -477,22 +477,12 @@ fn html_escape(s: &str) -> String {
 mod tests {
     use super::*;
     use skrills_snapshot::{
-        Alert, AlertBand, Hint, HintCategory, LoadSample, ResearchChannel, ResearchFinding,
-        ScoredHint, TokenLedger,
+        Alert, AlertBand, Hint, HintCategory, ResearchChannel, ResearchFinding, ScoredHint,
     };
+    use skrills_test_utils::cold_window_fixtures::WindowSnapshotBuilder;
 
     fn empty_snap() -> WindowSnapshot {
-        WindowSnapshot {
-            version: 1,
-            timestamp_ms: 0,
-            token_ledger: TokenLedger::default(),
-            alerts: vec![],
-            hints: vec![],
-            research_findings: vec![],
-            plugin_health: vec![],
-            load_sample: LoadSample::default(),
-            next_tick_ms: 2_000,
-        }
+        WindowSnapshotBuilder::empty().build()
     }
 
     #[test]

@@ -197,7 +197,8 @@ impl AlertCounts {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use skrills_snapshot::{AlertBand, LoadSample, TokenLedger};
+    use skrills_snapshot::AlertBand;
+    use skrills_test_utils::cold_window_fixtures::WindowSnapshotBuilder;
 
     fn alert(fingerprint: &str, severity: Severity, fired_at_ms: u64) -> Alert {
         Alert {
@@ -212,20 +213,14 @@ mod tests {
     }
 
     fn snapshot(version: u64, alerts: Vec<Alert>) -> Arc<WindowSnapshot> {
-        Arc::new(WindowSnapshot {
-            version,
-            timestamp_ms: 1_700_000_000_000 + version * 2_000,
-            token_ledger: TokenLedger {
-                total: 25_000,
-                ..Default::default()
-            },
-            alerts,
-            hints: vec![],
-            research_findings: vec![],
-            plugin_health: vec![],
-            load_sample: LoadSample::default(),
-            next_tick_ms: 2_000,
-        })
+        Arc::new(
+            WindowSnapshotBuilder::empty()
+                .with_version(version)
+                .with_timestamp_ms(1_700_000_000_000 + version * 2_000)
+                .with_total(25_000)
+                .with_alerts(alerts)
+                .build(),
+        )
     }
 
     #[test]

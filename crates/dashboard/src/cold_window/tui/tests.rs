@@ -12,9 +12,10 @@ use ratatui::backend::TestBackend;
 use ratatui::layout::Rect;
 use ratatui::Terminal;
 use skrills_snapshot::{
-    Alert, AlertBand, Hint, HintCategory, LoadSample, ResearchChannel, ResearchFinding,
-    ResearchQuota, ScoredHint, Severity, TokenEntry, TokenLedger, WindowSnapshot,
+    Alert, AlertBand, Hint, HintCategory, ResearchChannel, ResearchFinding, ResearchQuota,
+    ScoredHint, Severity, TokenEntry, TokenLedger, WindowSnapshot,
 };
+use skrills_test_utils::cold_window_fixtures::WindowSnapshotBuilder;
 
 use super::input::{handle_key, KeyOutcome};
 use super::layout::{layout_mode, plan_for, plan_layout, plan_layout_with, LayoutMode};
@@ -23,47 +24,44 @@ use super::UiState;
 use crate::cold_window::{ColdWindowState, FocusTarget, HintPaneState, Overlay, ResearchPaneState};
 
 fn rich_snapshot() -> Arc<WindowSnapshot> {
-    Arc::new(WindowSnapshot {
-        version: 7,
-        timestamp_ms: 1_700_000_000_000,
-        token_ledger: TokenLedger {
-            per_skill: vec![TokenEntry {
-                source: "skill://demo".into(),
-                tokens: 42_000,
-            }],
-            per_plugin: vec![],
-            per_mcp: vec![],
-            conversation_cache_reads: 0,
-            conversation_cache_writes: 0,
-            total: 42_000,
-        },
-        alerts: vec![Alert {
-            fingerprint: "w1".into(),
-            severity: Severity::Warning,
-            title: "budget pressure".into(),
-            message: "token total climbing".into(),
-            band: Some(AlertBand::new(0.0, 0.0, 1.0, 0.95).expect("band")),
-            fired_at_ms: 1_700_000_000_000,
-            dwell_ticks: 2,
-        }],
-        hints: vec![ScoredHint {
-            hint: Hint {
-                uri: "skill://refactor".into(),
-                category: HintCategory::Token,
-                message: "split large skill".into(),
-                frequency: 3,
-                impact: 8.5,
-                ease_score: 6.0,
-                age_days: 1.0,
-            },
-            score: 0.9,
-            pinned: false,
-        }],
-        research_findings: vec![],
-        plugin_health: vec![],
-        load_sample: LoadSample::default(),
-        next_tick_ms: 2_000,
-    })
+    Arc::new(
+        WindowSnapshotBuilder::empty()
+            .with_version(7)
+            .with_token_ledger(TokenLedger {
+                per_skill: vec![TokenEntry {
+                    source: "skill://demo".into(),
+                    tokens: 42_000,
+                }],
+                per_plugin: vec![],
+                per_mcp: vec![],
+                conversation_cache_reads: 0,
+                conversation_cache_writes: 0,
+                total: 42_000,
+            })
+            .with_alerts(vec![Alert {
+                fingerprint: "w1".into(),
+                severity: Severity::Warning,
+                title: "budget pressure".into(),
+                message: "token total climbing".into(),
+                band: Some(AlertBand::new(0.0, 0.0, 1.0, 0.95).expect("band")),
+                fired_at_ms: 1_700_000_000_000,
+                dwell_ticks: 2,
+            }])
+            .with_hints(vec![ScoredHint {
+                hint: Hint {
+                    uri: "skill://refactor".into(),
+                    category: HintCategory::Token,
+                    message: "split large skill".into(),
+                    frequency: 3,
+                    impact: 8.5,
+                    ease_score: 6.0,
+                    age_days: 1.0,
+                },
+                score: 0.9,
+                pinned: false,
+            }])
+            .build(),
+    )
 }
 
 #[test]
@@ -1199,25 +1197,19 @@ fn focused_pane_marker_follows_focus() {
 fn master_ack_key_clears_non_warning_alerts() {
     // 'A' must reach the alert pane and clear caution/advisory.
     let mut s = ColdWindowState::new();
-    s.ingest(Arc::new(WindowSnapshot {
-        version: 1,
-        timestamp_ms: 1,
-        token_ledger: TokenLedger::default(),
-        alerts: vec![Alert {
-            fingerprint: "c1".into(),
-            severity: Severity::Caution,
-            title: "t".into(),
-            message: "m".into(),
-            band: None,
-            fired_at_ms: 1,
-            dwell_ticks: 1,
-        }],
-        hints: vec![],
-        research_findings: vec![],
-        plugin_health: vec![],
-        load_sample: LoadSample::default(),
-        next_tick_ms: 2_000,
-    }));
+    s.ingest(Arc::new(
+        WindowSnapshotBuilder::empty()
+            .with_alerts(vec![Alert {
+                fingerprint: "c1".into(),
+                severity: Severity::Caution,
+                title: "t".into(),
+                message: "m".into(),
+                band: None,
+                fired_at_ms: 1,
+                dwell_ticks: 1,
+            }])
+            .build(),
+    ));
     assert_eq!(s.visible_alerts().len(), 1);
     let mut ui = UiState::new();
     let mut h = HintPaneState::new();

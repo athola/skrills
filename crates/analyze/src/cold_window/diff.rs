@@ -145,22 +145,11 @@ impl SnapshotDiff for FieldwiseDiff {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use skrills_snapshot::{
-        HealthCheck, HealthStatus, LoadSample, PluginHealth, TokenEntry, TokenLedger,
-    };
+    use skrills_snapshot::{HealthCheck, HealthStatus, PluginHealth, TokenEntry};
+    use skrills_test_utils::cold_window_fixtures::WindowSnapshotBuilder;
 
     fn empty_snapshot() -> WindowSnapshot {
-        WindowSnapshot {
-            version: 0,
-            timestamp_ms: 0,
-            token_ledger: TokenLedger::default(),
-            alerts: vec![],
-            hints: vec![],
-            research_findings: vec![],
-            plugin_health: vec![],
-            load_sample: LoadSample::default(),
-            next_tick_ms: 2_000,
-        }
+        WindowSnapshotBuilder::empty().build()
     }
 
     fn snap_with_total(total: u64) -> WindowSnapshot {

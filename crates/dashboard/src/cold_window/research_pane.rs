@@ -284,7 +284,8 @@ mod tests {
     use std::sync::Arc;
 
     use ratatui::backend::TestBackend;
-    use skrills_snapshot::{LoadSample, TokenLedger, WindowSnapshot};
+    use skrills_snapshot::WindowSnapshot;
+    use skrills_test_utils::cold_window_fixtures::WindowSnapshotBuilder;
 
     fn finding(fp: &str, channel: ResearchChannel) -> ResearchFinding {
         ResearchFinding {
@@ -298,17 +299,11 @@ mod tests {
     }
 
     fn snap(findings: Vec<ResearchFinding>) -> Arc<WindowSnapshot> {
-        Arc::new(WindowSnapshot {
-            version: 1,
-            timestamp_ms: 0,
-            token_ledger: TokenLedger::default(),
-            alerts: vec![],
-            hints: vec![],
-            research_findings: findings,
-            plugin_health: vec![],
-            load_sample: LoadSample::default(),
-            next_tick_ms: 2_000,
-        })
+        Arc::new(
+            WindowSnapshotBuilder::empty()
+                .with_research_findings(findings)
+                .build(),
+        )
     }
 
     #[test]

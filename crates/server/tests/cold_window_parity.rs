@@ -52,6 +52,7 @@ use skrills_snapshot::{
     Alert, AlertBand, HealthStatus, Hint, HintCategory, LoadSample, PluginHealth, ResearchChannel,
     ResearchFinding, ResearchQuota, ScoredHint, Severity, TokenEntry, TokenLedger, WindowSnapshot,
 };
+use skrills_test_utils::cold_window_fixtures::WindowSnapshotBuilder;
 use tokio::sync::broadcast;
 
 /// Token-budget ceiling shared by both surfaces. The "Caution"
@@ -66,10 +67,9 @@ const BUDGET: u64 = 50_000;
 /// would give us a parity test that vacuously passes. We need at least
 /// one of every user-visible record type to exercise SC4.
 fn parity_snapshot() -> WindowSnapshot {
-    WindowSnapshot {
-        version: 7,
-        timestamp_ms: 1_700_000_000_000,
-        token_ledger: TokenLedger {
+    WindowSnapshotBuilder::empty()
+        .with_version(7)
+        .with_token_ledger(TokenLedger {
             per_skill: vec![],
             per_plugin: vec![],
             per_mcp: vec![TokenEntry {
@@ -79,8 +79,8 @@ fn parity_snapshot() -> WindowSnapshot {
             conversation_cache_reads: 0,
             conversation_cache_writes: 0,
             total: 25_000,
-        },
-        alerts: vec![
+        })
+        .with_alerts(vec![
             Alert {
                 fingerprint: "alert-token-budget".into(),
                 severity: Severity::Caution,
@@ -102,8 +102,8 @@ fn parity_snapshot() -> WindowSnapshot {
                 fired_at_ms: 1_700_000_000_001,
                 dwell_ticks: 1,
             },
-        ],
-        hints: vec![ScoredHint {
+        ])
+        .with_hints(vec![ScoredHint {
             hint: Hint {
                 uri: "skill://demo-redundant".into(),
                 category: HintCategory::Redundancy,
@@ -115,15 +115,15 @@ fn parity_snapshot() -> WindowSnapshot {
             },
             score: 12.5,
             pinned: false,
-        }],
-        research_findings: vec![ResearchFinding {
+        }])
+        .with_research_findings(vec![ResearchFinding {
             fingerprint: "rf-1".into(),
             channel: ResearchChannel::HackerNews,
             title: "SkillManifestPatternsHN".into(),
             url: "https://news.ycombinator.com/item?id=42000000".into(),
             score: 142.0,
             fetched_at_ms: 1_700_000_000_000,
-        }],
+        }])
         // N9: non-empty plugin_health so the parity test exercises
         // the field instead of vacuously passing on `vec![]`. Note:
         // neither surface currently surfaces plugin_health to the user
@@ -132,17 +132,17 @@ fn parity_snapshot() -> WindowSnapshot {
         // assertions below to compare its output. For now this just
         // ensures the snapshot type round-trips through both render
         // paths without panicking.
-        plugin_health: vec![PluginHealth {
+        .with_plugin_health(vec![PluginHealth {
             plugin_name: "test-plugin".into(),
             overall: HealthStatus::Warn,
             checks: vec![],
-        }],
-        load_sample: LoadSample {
+        }])
+        .with_load(LoadSample {
             loadavg_1min: 0.42,
             last_edit_age_ms: None,
-        },
-        next_tick_ms: 4_000,
-    }
+        })
+        .with_next_tick_ms(4_000)
+        .build()
 }
 
 /// Render every TUI pane into a single `TestBackend` buffer and

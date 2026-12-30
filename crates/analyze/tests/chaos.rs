@@ -24,8 +24,8 @@ use skrills_analyze::cold_window::alert::LayeredAlertPolicy;
 use skrills_analyze::cold_window::cadence::LoadAwareCadence;
 use skrills_analyze::cold_window::diff::FieldwiseDiff;
 use skrills_analyze::cold_window::engine::{default_hint_scorer, ColdWindowEngine, TickInput};
-use skrills_snapshot::{LoadSample, TokenEntry, TokenLedger, WindowSnapshot};
-use skrills_test_utils::cold_window_fixtures::chaos_sequence;
+use skrills_snapshot::{TokenEntry, TokenLedger, WindowSnapshot};
+use skrills_test_utils::cold_window_fixtures::{chaos_sequence, WindowSnapshotBuilder};
 
 /// 10-minute window at base 2 s tick = 300 ticks.
 const TEN_MIN_TICKS: usize = 300;
@@ -37,10 +37,10 @@ fn oscillating_chaos(n_ticks: usize, low: u64) -> Vec<WindowSnapshot> {
     (0..n_ticks)
         .map(|t| {
             let total = if t % 2 == 0 { 22_000 } else { low };
-            WindowSnapshot {
-                version: t as u64,
-                timestamp_ms: 1_700_000_000_000 + (t as u64) * 2_000,
-                token_ledger: TokenLedger {
+            WindowSnapshotBuilder::empty()
+                .with_version(t as u64)
+                .with_timestamp_ms(1_700_000_000_000 + (t as u64) * 2_000)
+                .with_token_ledger(TokenLedger {
                     per_skill: vec![],
                     per_plugin: vec![],
                     per_mcp: vec![TokenEntry {
@@ -50,14 +50,8 @@ fn oscillating_chaos(n_ticks: usize, low: u64) -> Vec<WindowSnapshot> {
                     conversation_cache_reads: 0,
                     conversation_cache_writes: 0,
                     total,
-                },
-                alerts: vec![],
-                hints: vec![],
-                research_findings: vec![],
-                plugin_health: vec![],
-                load_sample: LoadSample::default(),
-                next_tick_ms: 2_000,
-            }
+                })
+                .build()
         })
         .collect()
 }
