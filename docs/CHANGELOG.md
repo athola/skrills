@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Cold-window: distinct types for look-alike values (#220)**: Breaking for library users. `skrills_snapshot` adds `BudgetCeiling`, `TokenTotal`, `Fingerprint`, `Score` and `LoadRatio`, so a token total passed where a budget belongs no longer compiles. They replace the bare `u64`, `String` and `f64` in `Alert.fingerprint`, `ResearchFinding.fingerprint`, `ScoredHint.score`, `TokenLedger.total`, `ResearchBudget::should_query`, `LayeredAlertPolicy`, `AlertPolicy::budget_ceiling`, `ColdWindowEngine::with_defaults` and `with_budget_ceiling`, `AlertHistory.fingerprints`, `DiffField::TokenTotal`, `MultiSignalScorer::score_one`, `BucketedBudget::try_dispatch` and the cadence load thresholds. Each serializes as the bare value, so the JSON is unchanged. The browser's hint list now orders a hint whose score is not a number as the terminal's does.
+
 - **Security: plugin README links**: when sync writes a manifest for a plugin that has none, it no longer takes the description from a `README.md` that links outside the plugin or is not a regular file.
 
 - **Manifests synthesized for Cursor** (#223, #224, #226, #227): a README that cannot be read, or is not UTF-8, is now a warning; the second still gives a description. At most 64 KiB of a README is read. A plugin directory name with a quote, a backslash or a control character, or a name or version over 256 characters, gets no manifest and a warning. A version such as `HEAD` is a warning. The `_synthesized: true` key is gone: nothing read it, and `claude plugin validate` warns about unknown keys. The next sync rewrites manifests that have it.

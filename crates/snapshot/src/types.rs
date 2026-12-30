@@ -13,6 +13,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::newtypes::{Fingerprint, Score, TokenTotal};
+
 /// A single immutable snapshot of the cold-window's view of the
 /// skrills ecosystem at one tick.
 ///
@@ -286,7 +288,7 @@ impl AlertBand {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Alert {
     /// Stable identifier for grouping and dedup.
-    pub fingerprint: String,
+    pub fingerprint: Fingerprint,
     /// Severity tier.
     pub severity: Severity,
     /// Short headline.
@@ -360,7 +362,7 @@ pub struct ScoredHint {
     /// The original hint.
     pub hint: Hint,
     /// Combined score from the active `HintScorer`.
-    pub score: f64,
+    pub score: Score,
     /// User-pinned (sticks to top regardless of score).
     pub pinned: bool,
 }
@@ -405,7 +407,7 @@ impl ResearchChannel {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ResearchFinding {
     /// Topic fingerprint that triggered this fetch.
-    pub fingerprint: String,
+    pub fingerprint: Fingerprint,
     /// Source channel.
     pub channel: ResearchChannel,
     /// Result title.
@@ -450,7 +452,7 @@ pub struct TokenLedger {
     /// Cumulative cache writes in active conversations.
     pub conversation_cache_writes: u64,
     /// Total tokens across all sources.
-    pub total: u64,
+    pub total: TokenTotal,
 }
 
 /// Aggregate health status for a plugin.
@@ -522,7 +524,7 @@ pub trait ResearchBudget: Send + Sync {
     fn should_query(
         &self,
         snapshot: &WindowSnapshot,
-        topic_fingerprint: &str,
+        topic_fingerprint: &Fingerprint,
         last_query: Option<std::time::Instant>,
     ) -> bool;
 }

@@ -19,7 +19,7 @@
 
 use std::time::Duration;
 
-use skrills_snapshot::LoadSample;
+use skrills_snapshot::{LoadRatio, LoadSample};
 
 /// Strategy for deciding the duration until the next tick.
 ///
@@ -38,11 +38,11 @@ pub const RECENT_EDIT_THRESHOLD_MS: u64 = 10_000;
 
 /// Heavy-load ratio (loadavg / cores). Above this, cadence
 /// quadruples (capped at `max`).
-pub const HEAVY_LOAD_THRESHOLD: f64 = 0.9;
+pub const HEAVY_LOAD_THRESHOLD: LoadRatio = LoadRatio::new(0.9);
 
 /// Moderate-load ratio (loadavg / cores). Above this, cadence
 /// doubles (capped at `max`).
-pub const MODERATE_LOAD_THRESHOLD: f64 = 0.7;
+pub const MODERATE_LOAD_THRESHOLD: LoadRatio = LoadRatio::new(0.7);
 
 /// Default load-aware adaptive cadence.
 ///
@@ -130,7 +130,7 @@ impl CadenceStrategy for LoadAwareCadence {
         }
 
         let cores = self.cores.max(1) as f64;
-        let load_ratio = sample.loadavg_1min / cores;
+        let load_ratio = LoadRatio::new(sample.loadavg_1min / cores);
 
         // Every branch goes through the same bounds, including the
         // idle one, which used to return `base` unclamped.

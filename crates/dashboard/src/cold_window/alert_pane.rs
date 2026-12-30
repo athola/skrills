@@ -17,7 +17,7 @@ use ratatui::layout::Rect;
 use ratatui::prelude::*;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::widgets::{List, ListItem};
-use skrills_snapshot::{Alert, Severity};
+use skrills_snapshot::{Alert, Fingerprint, Severity};
 
 use super::focus::{
     clamped_selection, pane_block, render_list, select_row, truncate_with_ellipsis,
@@ -37,7 +37,7 @@ pub enum AlertAction {
     /// User dismissed a single WARNING-tier alert by fingerprint.
     WarningAcked {
         /// Fingerprint of the dismissed warning.
-        fingerprint: String,
+        fingerprint: Fingerprint,
     },
 }
 
@@ -143,7 +143,7 @@ impl AlertPane {
                     .filter(|a| matches!(a.severity, Severity::Warning))
                     .map(|a| a.fingerprint.clone());
                 if let Some(fingerprint) = fingerprint {
-                    state.ack_warning(&fingerprint);
+                    state.ack_warning(fingerprint.as_str());
                     AlertAction::WarningAcked { fingerprint }
                 } else {
                     AlertAction::NoOp
@@ -176,7 +176,7 @@ mod tests {
 
     fn alert(fingerprint: &str, severity: Severity) -> Alert {
         Alert {
-            fingerprint: fingerprint.to_string(),
+            fingerprint: fingerprint.into(),
             severity,
             title: format!("title-{fingerprint}"),
             message: format!("message-{fingerprint}"),

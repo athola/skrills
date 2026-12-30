@@ -69,7 +69,7 @@ impl CollectorOutput {
         self.malformed
             .iter()
             .map(|m| Alert {
-                fingerprint: format!("plugin-health-malformed::{}", m.plugin_name),
+                fingerprint: format!("plugin-health-malformed::{}", m.plugin_name).into(),
                 severity: Severity::Caution,
                 title: format!("Plugin '{}' health.toml malformed", m.plugin_name),
                 message: m.error_message.clone(),

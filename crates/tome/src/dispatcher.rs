@@ -51,7 +51,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
-use skrills_snapshot::{ResearchBudget, ResearchChannel, WindowSnapshot};
+use skrills_snapshot::{Fingerprint, ResearchBudget, ResearchChannel, WindowSnapshot};
 
 use crate::error::TomeResult;
 
@@ -238,7 +238,7 @@ const ALL_CHANNELS: [ResearchChannel; 5] = [
 /// race that violated the SC10 capacity invariant.
 struct DispatcherInner {
     bucket: PersistedBucket,
-    in_flight: HashMap<String, DispatchEntry>,
+    in_flight: HashMap<Fingerprint, DispatchEntry>,
 }
 
 /// Pluggable clock. Returns `Some(now_unix_millis)` on success,
@@ -355,7 +355,11 @@ impl BucketedBudget {
     /// The full dedup-and-bucket sequence runs under one mutex. See
     /// the module docs for why splitting the
     /// critical sections is unsafe.
-    pub fn try_dispatch(&self, fingerprint: &str, channel: ResearchChannel) -> DispatchVerdict {
+    pub fn try_dispatch(
+        &self,
+        fingerprint: &Fingerprint,
+        channel: ResearchChannel,
+    ) -> DispatchVerdict {
         self.try_dispatch_at(fingerprint, channel, Instant::now())
     }
 
@@ -363,7 +367,7 @@ impl BucketedBudget {
     /// tests can step past the fingerprint TTL without sleeping.
     fn try_dispatch_at(
         &self,
-        fingerprint: &str,
+        fingerprint: &Fingerprint,
         channel: ResearchChannel,
         now: Instant,
     ) -> DispatchVerdict {
@@ -399,7 +403,7 @@ impl BucketedBudget {
         // dedup check and the bucket consume.
         let entry = inner
             .in_flight
-            .entry(fingerprint.to_string())
+            .entry(fingerprint.clone())
             .or_insert_with(|| DispatchEntry {
                 last_dispatched: now,
                 channels_seen: HashSet::new(),
@@ -517,7 +521,7 @@ impl ResearchBudget for BucketedBudget {
     fn should_query(
         &self,
         _snapshot: &WindowSnapshot,
-        topic_fingerprint: &str,
+        topic_fingerprint: &Fingerprint,
         _last_query: Option<Instant>,
     ) -> bool {
         let now = Instant::now();
@@ -642,7 +646,7 @@ mod tests {
     fn fresh_bucket_allows_capacity_dispatches() {
         let budget = BucketedBudget::in_memory(5);
         for _ in 0..5 {
-            let v = budget.try_dispatch("fp-unique", ResearchChannel::GitHub);
+            let v = budget.try_dispatch(&"fp-unique".into(), ResearchChannel::GitHub);
             // After the first, subsequent same-fingerprint dispatches
             // are deduped, use distinct fingerprints to test bucket.
             assert!(matches!(
@@ -655,9 +659,9 @@ mod tests {
     #[test]
     fn distinct_fingerprints_consume_capacity_independently() {
         let budget = BucketedBudget::in_memory(3);
-        let v1 = budget.try_dispatch("fp1", ResearchChannel::GitHub);
-        let v2 = budget.try_dispatch("fp2", ResearchChannel::GitHub);
-        let v3 = budget.try_dispatch("fp3", ResearchChannel::GitHub);
+        let v1 = budget.try_dispatch(&"fp1".into(), ResearchChannel::GitHub);
+        let v2 = budget.try_dispatch(&"fp2".into(), ResearchChannel::GitHub);
+        let v3 = budget.try_dispatch(&"fp3".into(), ResearchChannel::GitHub);
         assert_eq!(v1, DispatchVerdict::Allowed);
         assert_eq!(v2, DispatchVerdict::Allowed);
         assert_eq!(v3, DispatchVerdict::Allowed);
@@ -666,17 +670,17 @@ mod tests {
     #[test]
     fn quota_exhausted_after_capacity_distinct_fingerprints() {
         let budget = BucketedBudget::in_memory(2);
-        let _ = budget.try_dispatch("fp1", ResearchChannel::GitHub);
-        let _ = budget.try_dispatch("fp2", ResearchChannel::GitHub);
-        let v = budget.try_dispatch("fp3", ResearchChannel::GitHub);
+        let _ = budget.try_dispatch(&"fp1".into(), ResearchChannel::GitHub);
+        let _ = budget.try_dispatch(&"fp2".into(), ResearchChannel::GitHub);
+        let v = budget.try_dispatch(&"fp3".into(), ResearchChannel::GitHub);
         assert_eq!(v, DispatchVerdict::QuotaExhausted);
     }
 
     #[test]
     fn duplicate_fingerprint_same_channel_within_ttl_dedupes() {
         let budget = BucketedBudget::in_memory(100);
-        let v1 = budget.try_dispatch("fp", ResearchChannel::GitHub);
-        let v2 = budget.try_dispatch("fp", ResearchChannel::GitHub);
+        let v1 = budget.try_dispatch(&"fp".into(), ResearchChannel::GitHub);
+        let v2 = budget.try_dispatch(&"fp".into(), ResearchChannel::GitHub);
         assert_eq!(v1, DispatchVerdict::Allowed);
         assert_eq!(v2, DispatchVerdict::DuplicateInWindow);
     }
@@ -684,9 +688,9 @@ mod tests {
     #[test]
     fn higher_confidence_channel_inhibits_lower() {
         let budget = BucketedBudget::in_memory(100);
-        let v1 = budget.try_dispatch("fp", ResearchChannel::GitHub);
-        let v2 = budget.try_dispatch("fp", ResearchChannel::HackerNews);
-        let v3 = budget.try_dispatch("fp", ResearchChannel::Triz);
+        let v1 = budget.try_dispatch(&"fp".into(), ResearchChannel::GitHub);
+        let v2 = budget.try_dispatch(&"fp".into(), ResearchChannel::HackerNews);
+        let v3 = budget.try_dispatch(&"fp".into(), ResearchChannel::Triz);
         assert_eq!(v1, DispatchVerdict::Allowed);
         assert_eq!(v2, DispatchVerdict::InhibitedByHigherConfidence);
         assert_eq!(v3, DispatchVerdict::InhibitedByHigherConfidence);
@@ -695,10 +699,10 @@ mod tests {
     #[test]
     fn lower_confidence_channel_does_not_inhibit_higher() {
         let budget = BucketedBudget::in_memory(100);
-        let v1 = budget.try_dispatch("fp", ResearchChannel::Triz);
+        let v1 = budget.try_dispatch(&"fp".into(), ResearchChannel::Triz);
         // Even though Triz fired first, GitHub (higher confidence)
         // is not inhibited, it gets a fresh dispatch.
-        let v2 = budget.try_dispatch("fp", ResearchChannel::GitHub);
+        let v2 = budget.try_dispatch(&"fp".into(), ResearchChannel::GitHub);
         assert_eq!(v1, DispatchVerdict::Allowed);
         assert_eq!(v2, DispatchVerdict::Allowed);
     }
@@ -730,8 +734,8 @@ mod tests {
         {
             let budget = BucketedBudget::persistent(10, path.clone()).unwrap();
             // Consume two tokens.
-            let _ = budget.try_dispatch("fp1", ResearchChannel::GitHub);
-            let _ = budget.try_dispatch("fp2", ResearchChannel::GitHub);
+            let _ = budget.try_dispatch(&"fp1".into(), ResearchChannel::GitHub);
+            let _ = budget.try_dispatch(&"fp2".into(), ResearchChannel::GitHub);
             budget.flush_persistence().unwrap();
         }
         // Reopen, bucket should reflect the consumed tokens.
@@ -750,7 +754,7 @@ mod tests {
         let budget = BucketedBudget::persistent(5, path.clone()).unwrap();
         // Drain the bucket.
         for i in 0..5 {
-            let _ = budget.try_dispatch(&format!("fp{i}"), ResearchChannel::GitHub);
+            let _ = budget.try_dispatch(&format!("fp{i}").into(), ResearchChannel::GitHub);
         }
         let pre_state = budget.current_state();
         budget.flush_persistence().unwrap();
@@ -798,7 +802,7 @@ mod tests {
     fn should_query_implements_research_budget_trait() {
         let budget: Box<dyn ResearchBudget> = Box::new(BucketedBudget::in_memory(5));
         let snap = empty_snapshot();
-        assert!(budget.should_query(&snap, "novel-fp", None));
+        assert!(budget.should_query(&snap, &"novel-fp".into(), None));
     }
 
     #[test]
@@ -808,7 +812,7 @@ mod tests {
         let budget = BucketedBudget::in_memory(2);
         let snap = empty_snapshot();
         for _ in 0..1000 {
-            assert!(budget.should_query(&snap, "novel-fp", None));
+            assert!(budget.should_query(&snap, &"novel-fp".into(), None));
         }
         assert!((budget.current_state().available - 2.0).abs() < 1e-6);
     }
@@ -821,22 +825,22 @@ mod tests {
         let ttl = DEFAULT_FINGERPRINT_TTL;
         let t0 = Instant::now();
         assert_eq!(
-            budget.try_dispatch_at("fp", ResearchChannel::GitHub, t0),
+            budget.try_dispatch_at(&"fp".into(), ResearchChannel::GitHub, t0),
             DispatchVerdict::Allowed
         );
         let t1 = t0 + ttl + Duration::from_secs(60);
         assert_eq!(
-            budget.try_dispatch_at("fp", ResearchChannel::Triz, t1),
+            budget.try_dispatch_at(&"fp".into(), ResearchChannel::Triz, t1),
             DispatchVerdict::Allowed
         );
         let t2 = t1 + Duration::from_secs(60);
         assert_eq!(
-            budget.try_dispatch_at("fp", ResearchChannel::HackerNews, t2),
+            budget.try_dispatch_at(&"fp".into(), ResearchChannel::HackerNews, t2),
             DispatchVerdict::Allowed,
             "GitHub ran in the previous window and must not inhibit HN now"
         );
         assert_eq!(
-            budget.try_dispatch_at("fp", ResearchChannel::GitHub, t2),
+            budget.try_dispatch_at(&"fp".into(), ResearchChannel::GitHub, t2),
             DispatchVerdict::Allowed,
             "GitHub has not run in this window"
         );
@@ -849,17 +853,17 @@ mod tests {
         let budget = BucketedBudget::in_memory(100);
         let snap = empty_snapshot();
         assert_eq!(
-            budget.try_dispatch("fp", ResearchChannel::Triz),
+            budget.try_dispatch(&"fp".into(), ResearchChannel::Triz),
             DispatchVerdict::Allowed
         );
-        assert!(budget.should_query(&snap, "fp", None));
+        assert!(budget.should_query(&snap, &"fp".into(), None));
         assert_eq!(
-            budget.try_dispatch("fp", ResearchChannel::GitHub),
+            budget.try_dispatch(&"fp".into(), ResearchChannel::GitHub),
             DispatchVerdict::Allowed
         );
         // GitHub is the top channel: every other channel is now
         // inhibited and GitHub itself is a duplicate.
-        assert!(!budget.should_query(&snap, "fp", None));
+        assert!(!budget.should_query(&snap, &"fp".into(), None));
     }
 
     #[test]
@@ -885,7 +889,7 @@ mod tests {
 
         // Drain one token under the warp.
         assert_eq!(
-            budget.try_dispatch("fp1", ResearchChannel::GitHub),
+            budget.try_dispatch(&"fp1".into(), ResearchChannel::GitHub),
             DispatchVerdict::Allowed
         );
         let after_warp = budget.current_state();
@@ -897,7 +901,7 @@ mod tests {
         // ~0 and the bucket does NOT jump back to capacity.
         warped.store(false, Ordering::SeqCst);
         assert_eq!(
-            budget.try_dispatch("fp2", ResearchChannel::GitHub),
+            budget.try_dispatch(&"fp2".into(), ResearchChannel::GitHub),
             DispatchVerdict::Allowed
         );
         let after_recover = budget.current_state();
@@ -1055,9 +1059,9 @@ mod tests {
     fn expired_fingerprints_are_pruned_from_the_in_flight_map() {
         let budget = BucketedBudget::in_memory(100);
         let t0 = Instant::now();
-        budget.try_dispatch_at("old", ResearchChannel::GitHub, t0);
+        budget.try_dispatch_at(&"old".into(), ResearchChannel::GitHub, t0);
         let later = t0 + DEFAULT_FINGERPRINT_TTL + Duration::from_secs(1);
-        budget.try_dispatch_at("new", ResearchChannel::GitHub, later);
+        budget.try_dispatch_at(&"new".into(), ResearchChannel::GitHub, later);
         let inner = budget.inner.lock();
         assert!(!inner.in_flight.contains_key("old"));
         assert!(inner.in_flight.contains_key("new"));

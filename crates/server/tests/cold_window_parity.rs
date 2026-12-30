@@ -50,7 +50,8 @@ use skrills_dashboard::cold_window::{
 use skrills_server::api::{cold_window_routes, ColdWindowDashboardState};
 use skrills_snapshot::{
     Alert, AlertBand, HealthStatus, Hint, HintCategory, LoadSample, PluginHealth, ResearchChannel,
-    ResearchFinding, ResearchQuota, ScoredHint, Severity, TokenEntry, TokenLedger, WindowSnapshot,
+    ResearchFinding, ResearchQuota, Score, ScoredHint, Severity, TokenEntry, TokenLedger,
+    TokenTotal, WindowSnapshot,
 };
 use skrills_test_utils::cold_window_fixtures::WindowSnapshotBuilder;
 use tokio::sync::broadcast;
@@ -78,7 +79,7 @@ fn parity_snapshot() -> WindowSnapshot {
             }],
             conversation_cache_reads: 0,
             conversation_cache_writes: 0,
-            total: 25_000,
+            total: TokenTotal::new(25_000),
         })
         .with_alerts(vec![
             Alert {
@@ -113,7 +114,7 @@ fn parity_snapshot() -> WindowSnapshot {
                 ease_score: 4.0,
                 age_days: 2.0,
             },
-            score: 12.5,
+            score: Score::new(12.5),
             pinned: false,
         }])
         .with_research_findings(vec![ResearchFinding {

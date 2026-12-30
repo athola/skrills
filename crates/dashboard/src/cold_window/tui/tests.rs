@@ -12,8 +12,8 @@ use ratatui::backend::TestBackend;
 use ratatui::layout::Rect;
 use ratatui::Terminal;
 use skrills_snapshot::{
-    Alert, AlertBand, Hint, HintCategory, ResearchChannel, ResearchFinding, ResearchQuota,
-    ScoredHint, Severity, TokenEntry, TokenLedger, WindowSnapshot,
+    Alert, AlertBand, Hint, HintCategory, ResearchChannel, ResearchFinding, ResearchQuota, Score,
+    ScoredHint, Severity, TokenEntry, TokenLedger, TokenTotal, WindowSnapshot,
 };
 use skrills_test_utils::cold_window_fixtures::WindowSnapshotBuilder;
 
@@ -36,7 +36,7 @@ fn rich_snapshot() -> Arc<WindowSnapshot> {
                 per_mcp: vec![],
                 conversation_cache_reads: 0,
                 conversation_cache_writes: 0,
-                total: 42_000,
+                total: TokenTotal::new(42_000),
             })
             .with_alerts(vec![Alert {
                 fingerprint: "w1".into(),
@@ -57,7 +57,7 @@ fn rich_snapshot() -> Arc<WindowSnapshot> {
                     ease_score: 6.0,
                     age_days: 1.0,
                 },
-                score: 0.9,
+                score: Score::new(0.9),
                 pinned: false,
             }])
             .build(),
@@ -1288,7 +1288,7 @@ fn p_pins_the_selected_hint_so_two_hints_can_be_pinned() {
     let mut snap = (*rich_snapshot()).clone();
     let mut second = snap.hints[0].clone();
     second.hint.uri = "skill://second".into();
-    second.score = 0.1;
+    second.score = Score::new(0.1);
     snap.hints.push(second);
     let mut ui = UiState::new();
     let mut s = ColdWindowState::new();

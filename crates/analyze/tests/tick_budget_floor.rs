@@ -18,6 +18,7 @@ use std::time::Instant;
 
 use skrills_analyze::cold_window::engine::TickInput;
 use skrills_analyze::cold_window::ColdWindowEngine;
+use skrills_snapshot::BudgetCeiling;
 use skrills_test_utils::cold_window_fixtures::standard_snapshot;
 
 const ITERATIONS: usize = 50;
@@ -26,7 +27,7 @@ const P90_BUDGET_MICROS: u128 = 200_000;
 
 #[test]
 fn standard_fixture_tick_meets_sc1_floor() {
-    let engine = ColdWindowEngine::with_defaults(100_000);
+    let engine = ColdWindowEngine::with_defaults(BudgetCeiling::new(100_000));
     let fixture = standard_snapshot();
 
     // Warmup: one tick to amortize allocator and first-use costs.

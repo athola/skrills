@@ -304,11 +304,10 @@ fn render_hint_fragment(snap: &WindowSnapshot) -> String {
     }
     let mut sorted: Vec<_> = snap.hints.iter().collect();
     sorted.sort_by(|a, b| {
-        b.pinned.cmp(&a.pinned).then_with(|| {
-            b.score
-                .partial_cmp(&a.score)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        })
+        // The same total order as the TUI's hint pane.
+        b.pinned
+            .cmp(&a.pinned)
+            .then_with(|| b.score.total_cmp(&a.score))
     });
     let mut out = String::from("<ul>");
     for h in sorted {
@@ -377,13 +376,13 @@ fn render_status_fragment(
     let cadence = cadence_label(snap);
     let token_label = format!(
         "{} / {}",
-        format_token_count(snap.token_ledger.total),
+        format_token_count(snap.token_ledger.total.get()),
         format_token_count(budget_ceiling)
     );
     let ratio = if budget_ceiling == 0 {
         0.0
     } else {
-        (snap.token_ledger.total as f64) / (budget_ceiling as f64)
+        (snap.token_ledger.total.get() as f64) / (budget_ceiling as f64)
     };
     let bar_class = if ratio >= 1.0 {
         "crit"
@@ -477,7 +476,8 @@ fn html_escape(s: &str) -> String {
 mod tests {
     use super::*;
     use skrills_snapshot::{
-        Alert, AlertBand, Hint, HintCategory, ResearchChannel, ResearchFinding, ScoredHint,
+        Alert, AlertBand, Hint, HintCategory, ResearchChannel, ResearchFinding, Score, ScoredHint,
+        TokenTotal,
     };
     use skrills_test_utils::cold_window_fixtures::WindowSnapshotBuilder;
 
@@ -675,7 +675,7 @@ mod tests {
                     ease_score: 1.0,
                     age_days: 0.0,
                 },
-                score: 0.1,
+                score: Score::new(0.1),
                 pinned: true,
             },
             ScoredHint {
@@ -688,7 +688,7 @@ mod tests {
                     ease_score: 1.0,
                     age_days: 0.0,
                 },
-                score: 99.0,
+                score: Score::new(99.0),
                 pinned: false,
             },
         ];
@@ -724,7 +724,7 @@ mod tests {
     #[test]
     fn status_fragment_includes_cadence_token_alert_quota() {
         let mut snap = empty_snap();
-        snap.token_ledger.total = 25_000;
+        snap.token_ledger.total = TokenTotal::new(25_000);
         snap.next_tick_ms = 4_000;
         snap.load_sample.loadavg_1min = 0.78;
         // 3 used of 10 → "quota: 7/10" matches the prior wire.
@@ -755,7 +755,7 @@ mod tests {
     fn status_fragment_budget_bar_width_is_a_stylesheet_class() {
         let mut snap = empty_snap();
         for (total, step) in [(0, 0), (42_000, 40), (43_000, 45), (250_000, 100)] {
-            snap.token_ledger.total = total;
+            snap.token_ledger.total = TokenTotal::new(total);
             let frag = render_status_fragment(&snap, 100_000, None);
             assert!(
                 !frag.contains("style="),
@@ -772,7 +772,7 @@ mod tests {
     #[test]
     fn status_fragment_budget_bar_has_warn_class_above_eighty_percent() {
         let mut snap = empty_snap();
-        snap.token_ledger.total = 85_000;
+        snap.token_ledger.total = TokenTotal::new(85_000);
         let frag = render_status_fragment(&snap, 100_000, None);
         assert!(frag.contains("budget-fill warn"));
     }
@@ -780,7 +780,7 @@ mod tests {
     #[test]
     fn status_fragment_budget_bar_has_crit_class_at_or_above_one_hundred_percent() {
         let mut snap = empty_snap();
-        snap.token_ledger.total = 110_000;
+        snap.token_ledger.total = TokenTotal::new(110_000);
         let frag = render_status_fragment(&snap, 100_000, None);
         assert!(frag.contains("budget-fill crit"));
     }

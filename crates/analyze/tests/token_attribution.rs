@@ -14,7 +14,7 @@
 
 use skrills_analyze::cold_window::engine::TickInput;
 use skrills_analyze::cold_window::ColdWindowEngine;
-use skrills_snapshot::WindowSnapshot;
+use skrills_snapshot::{BudgetCeiling, TokenEntry, TokenLedger, TokenTotal, WindowSnapshot};
 use skrills_test_utils::cold_window_fixtures::standard_snapshot;
 
 /// Compute the attributed-to-source fraction of a token ledger.
@@ -31,10 +31,10 @@ fn attribution_ratio(snap: &WindowSnapshot) -> f64 {
         .chain(snap.token_ledger.per_mcp.iter())
         .map(|e| e.tokens)
         .sum();
-    if snap.token_ledger.total == 0 {
+    if snap.token_ledger.total.get() == 0 {
         return 1.0;
     }
-    attributed as f64 / snap.token_ledger.total as f64
+    attributed as f64 / snap.token_ledger.total.get() as f64
 }
 
 #[test]
@@ -73,7 +73,7 @@ fn skill_collector_entries_sum_to_the_skills_token_total() {
     snap.token_ledger.per_skill = output.entries;
     snap.token_ledger.per_plugin.clear();
     snap.token_ledger.per_mcp.clear();
-    snap.token_ledger.total = expected;
+    snap.token_ledger.total = TokenTotal::new(expected);
     assert_eq!(snap.token_ledger.per_skill.len(), 2);
     assert_eq!(attribution_ratio(&snap), 1.0);
 }
@@ -82,7 +82,7 @@ fn skill_collector_entries_sum_to_the_skills_token_total() {
 fn tick_preserves_token_attribution() {
     // Engine tick must not drop or rewrite token entries; the
     // ledger flows through unchanged.
-    let engine = ColdWindowEngine::with_defaults(100_000);
+    let engine = ColdWindowEngine::with_defaults(BudgetCeiling::new(100_000));
     let fixture = standard_snapshot();
     let input = TickInput::empty()
         .with_timestamp_ms(fixture.timestamp_ms)
@@ -116,7 +116,7 @@ fn tick_preserves_token_attribution() {
 
 #[test]
 fn empty_ledger_is_vacuously_accurate() {
-    let engine = ColdWindowEngine::with_defaults(100_000);
+    let engine = ColdWindowEngine::with_defaults(BudgetCeiling::new(100_000));
     let snap = engine.tick(TickInput::empty());
     assert_eq!(attribution_ratio(&snap), 1.0);
 }
@@ -145,7 +145,6 @@ fn each_attributed_source_has_nonempty_uri() {
 fn attribution_ratio_handles_partial_attribution() {
     // Synthetic case: attributed sources cover 96 % of total,
     // still passes SC5 even though some tokens are unaccounted.
-    use skrills_snapshot::{TokenEntry, TokenLedger};
     let mut snap = standard_snapshot();
     snap.token_ledger = TokenLedger {
         per_skill: vec![TokenEntry {
@@ -156,7 +155,7 @@ fn attribution_ratio_handles_partial_attribution() {
         per_mcp: vec![],
         conversation_cache_reads: 0,
         conversation_cache_writes: 0,
-        total: 100,
+        total: TokenTotal::new(100),
     };
     let ratio = attribution_ratio(&snap);
     assert!((ratio - 0.96).abs() < 1e-9);
@@ -168,7 +167,6 @@ fn attribution_ratio_below_threshold_is_detectable() {
     // Inverted assertion: a ledger with only 90 % attributed must
     // FAIL the SC5 check. This guards against the test rounding up
     // or otherwise hiding regressions.
-    use skrills_snapshot::{TokenEntry, TokenLedger};
     let mut snap = standard_snapshot();
     snap.token_ledger = TokenLedger {
         per_skill: vec![TokenEntry {
@@ -179,7 +177,7 @@ fn attribution_ratio_below_threshold_is_detectable() {
         per_mcp: vec![],
         conversation_cache_reads: 0,
         conversation_cache_writes: 0,
-        total: 100,
+        total: TokenTotal::new(100),
     };
     let ratio = attribution_ratio(&snap);
     assert!(ratio < 0.95, "0.90 must trip the SC5 floor");

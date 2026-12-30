@@ -374,7 +374,7 @@ mod tests {
     use std::sync::Arc;
 
     use ratatui::backend::TestBackend;
-    use skrills_snapshot::{Hint, WindowSnapshot};
+    use skrills_snapshot::{Hint, Score, WindowSnapshot};
     use skrills_test_utils::cold_window_fixtures::WindowSnapshotBuilder;
     use tempfile::TempDir;
 
@@ -389,7 +389,7 @@ mod tests {
                 ease_score: 1.0,
                 age_days: 0.0,
             },
-            score,
+            score: score.into(),
             pinned: false,
         }
     }
@@ -555,7 +555,7 @@ mod tests {
                 ease_score: 1.0,
                 age_days: 0.0,
             },
-            score: 1.0,
+            score: Score::new(1.0),
             pinned: false,
         }]));
         let pane_state = HintPaneState::new();
@@ -706,7 +706,7 @@ mod tests {
             })
             .collect();
         for h in hints.iter_mut().step_by(3) {
-            h.score = f64::NAN;
+            h.score = Score::new(f64::NAN);
         }
         snap_state.ingest(snap(hints));
         let visible = HintPaneState::new().visible_hints(&snap_state);
@@ -714,7 +714,7 @@ mod tests {
         // A total order puts every NaN together instead of scattering them.
         let finite: Vec<f64> = visible
             .iter()
-            .map(|h| h.score)
+            .map(|h| h.score.get())
             .filter(|s| !s.is_nan())
             .collect();
         assert!(

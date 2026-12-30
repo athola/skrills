@@ -16,7 +16,7 @@
 //! # Example
 //!
 //! ```
-//! use skrills_snapshot::{WindowSnapshot, TokenLedger, LoadSample};
+//! use skrills_snapshot::{BudgetCeiling, Fingerprint, LoadRatio, LoadSample, Score, TokenLedger, TokenTotal, WindowSnapshot};
 //!
 //! let snap = WindowSnapshot {
 //!     version: 1,
@@ -36,10 +36,12 @@
 #![warn(missing_docs)]
 
 mod kill_switch;
+mod newtypes;
 mod serde_impls;
 mod types;
 
 pub use kill_switch::KillSwitch;
+pub use newtypes::{BudgetCeiling, Fingerprint, LoadRatio, Score, TokenTotal};
 pub use types::{
     Alert, AlertBand, BandError, HealthCheck, HealthStatus, Hint, HintCategory, LoadSample,
     PluginHealth, ResearchBudget, ResearchChannel, ResearchFinding, ResearchQuota, ScoredHint,
@@ -66,7 +68,7 @@ mod tests {
                 }],
                 conversation_cache_reads: 1_000_000,
                 conversation_cache_writes: 50_000,
-                total: 1_106_234,
+                total: TokenTotal::new(1_106_234),
             },
             alerts: vec![Alert {
                 fingerprint: "token-budget-80".into(),
@@ -89,7 +91,7 @@ mod tests {
                     ease_score: 6.0,
                     age_days: 2.0,
                 },
-                score: 7.83,
+                score: Score::new(7.83),
                 pinned: false,
             }],
             research_findings: vec![ResearchFinding {
@@ -242,7 +244,7 @@ mod tests {
     #[test]
     fn token_ledger_default_is_empty() {
         let ledger = TokenLedger::default();
-        assert_eq!(ledger.total, 0);
+        assert_eq!(ledger.total.get(), 0);
         assert!(ledger.per_skill.is_empty());
     }
 

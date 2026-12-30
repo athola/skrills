@@ -30,8 +30,8 @@ use parking_lot::Mutex;
 #[cfg(feature = "intelligence-scorer")]
 use skrills_intelligence::cold_window_hints::MultiSignalScorer;
 use skrills_snapshot::{
-    Alert, AlertBand, Hint, KillSwitch, LoadSample, PluginHealth, ResearchFinding, ScoredHint,
-    Severity, TokenLedger, WindowSnapshot,
+    Alert, AlertBand, BudgetCeiling, Hint, KillSwitch, LoadSample, PluginHealth, ResearchFinding,
+    Score, ScoredHint, Severity, TokenLedger, WindowSnapshot,
 };
 
 use super::alert::LayeredAlertPolicy;
@@ -183,7 +183,7 @@ impl HintScorer for KeepOrderScorer {
             .into_iter()
             .map(|hint| ScoredHint {
                 hint,
-                score: 0.0,
+                score: Score::default(),
                 pinned: false,
             })
             .collect()
@@ -254,7 +254,7 @@ pub struct ColdWindowEngine {
     /// Token budget ceiling forwarded by the alert policy. Stored so
     /// the engine can engage the kill-switch without re-classifying
     /// the snapshot itself (the policy already did).
-    budget_ceiling: u64,
+    budget_ceiling: BudgetCeiling,
 }
 
 /// Default per-tick wall-clock budget. Matches the SC1 median budget
@@ -270,7 +270,7 @@ impl ColdWindowEngine {
     /// The alert tiers come from [`LayeredAlertPolicy::for_budget`], so
     /// a ceiling at or below the default caution tier scales the lower
     /// tiers under it instead of leaving them unreachable.
-    pub fn with_defaults(budget_ceiling: u64) -> Self {
+    pub fn with_defaults(budget_ceiling: BudgetCeiling) -> Self {
         Self::with_strategies(
             Box::new(LoadAwareCadence::new()),
             Box::new(LayeredAlertPolicy::for_budget(budget_ceiling)),
@@ -292,7 +292,9 @@ impl ColdWindowEngine {
         diff: Box<dyn SnapshotDiff>,
     ) -> Self {
         let (tx, _) = broadcast::channel(SNAPSHOT_CHANNEL_CAPACITY);
-        let budget_ceiling = alert_policy.budget_ceiling().unwrap_or(u64::MAX);
+        let budget_ceiling = alert_policy
+            .budget_ceiling()
+            .unwrap_or(BudgetCeiling::new(u64::MAX));
         Self {
             tx,
             cadence,
@@ -324,7 +326,7 @@ impl ColdWindowEngine {
     /// Set the token budget ceiling that the engine will use to engage
     /// the kill-switch. Should match the ceiling configured on the
     /// alert policy.
-    pub fn with_budget_ceiling(mut self, ceiling: u64) -> Self {
+    pub fn with_budget_ceiling(mut self, ceiling: BudgetCeiling) -> Self {
         self.budget_ceiling = ceiling;
         self
     }
@@ -439,7 +441,10 @@ impl ColdWindowEngine {
         // Engage shared kill-switch when token total breaches the
         // configured budget ceiling. One-way: never released by the
         // engine; only daemon restart clears.
-        if snapshot.token_ledger.total >= self.budget_ceiling {
+        if self
+            .budget_ceiling
+            .is_reached_by(snapshot.token_ledger.total)
+        {
             self.kill_switch.engage();
         }
 
@@ -510,7 +515,7 @@ impl ColdWindowEngine {
 mod tests {
     use super::super::alert::DEFAULT_MIN_DWELL_TICKS;
     use super::*;
-    use skrills_snapshot::{HintCategory, ResearchChannel, Severity, TokenEntry};
+    use skrills_snapshot::{HintCategory, ResearchChannel, Severity, TokenEntry, TokenTotal};
     use skrills_test_utils::cold_window_fixtures::{
         active_edit_sample, chaos_sequence, high_load_sample, sample_hint, standard_snapshot,
     };
@@ -525,14 +530,14 @@ mod tests {
 
     #[test]
     fn first_tick_increments_version_to_one() {
-        let engine = ColdWindowEngine::with_defaults(100_000);
+        let engine = ColdWindowEngine::with_defaults(BudgetCeiling::new(100_000));
         let snap = engine.tick(input_from_snapshot(&standard_snapshot()));
         assert_eq!(snap.version, 1);
     }
 
     #[test]
     fn version_monotonically_increments() {
-        let engine = ColdWindowEngine::with_defaults(100_000);
+        let engine = ColdWindowEngine::with_defaults(BudgetCeiling::new(100_000));
         let s1 = engine.tick(input_from_snapshot(&standard_snapshot()));
         let s2 = engine.tick(input_from_snapshot(&standard_snapshot()));
         let s3 = engine.tick(input_from_snapshot(&standard_snapshot()));
@@ -546,7 +551,7 @@ mod tests {
         // Median tick budget per spec SC1. This is a smoke test on
         // the integration path, not the full benchmark. The median of
         // several ticks, so one scheduler hiccup cannot fail it.
-        let engine = ColdWindowEngine::with_defaults(100_000);
+        let engine = ColdWindowEngine::with_defaults(BudgetCeiling::new(100_000));
         let mut samples: Vec<std::time::Duration> = (0..21)
             .map(|_| {
                 let input = input_from_snapshot(&standard_snapshot());
@@ -565,7 +570,7 @@ mod tests {
 
     #[test]
     fn cadence_speeds_up_on_recent_edit() {
-        let engine = ColdWindowEngine::with_defaults(100_000);
+        let engine = ColdWindowEngine::with_defaults(BudgetCeiling::new(100_000));
         let input = TickInput::empty().with_load_sample(active_edit_sample());
         let snap = engine.tick(input);
         // base 2s, recent edit halves to 1s.
@@ -579,7 +584,7 @@ mod tests {
         // higher core counts than the fixture's load value).
         let engine = ColdWindowEngine::with_strategies(
             Box::new(LoadAwareCadence::new().with_cores(4)),
-            Box::new(LayeredAlertPolicy::new(100_000)),
+            Box::new(LayeredAlertPolicy::new(BudgetCeiling::new(100_000))),
             default_hint_scorer(),
             Box::new(FieldwiseDiff::new()),
         );
@@ -592,7 +597,7 @@ mod tests {
     #[cfg(feature = "intelligence-scorer")]
     #[test]
     fn hints_are_scored_and_ranked() {
-        let engine = ColdWindowEngine::with_defaults(100_000);
+        let engine = ColdWindowEngine::with_defaults(BudgetCeiling::new(100_000));
         let input = TickInput::empty().with_raw_hints(vec![
             sample_hint("a", HintCategory::Token, 1, 1.0, 5.0, 30.0),
             sample_hint("b", HintCategory::Token, 10, 9.0, 1.0, 0.0),
@@ -614,7 +619,7 @@ mod tests {
         // (65K crosses the 64K warning floor).
         let engine = ColdWindowEngine::with_strategies(
             Box::new(LoadAwareCadence::new()),
-            Box::new(LayeredAlertPolicy::new(80_000).with_min_dwell(1)),
+            Box::new(LayeredAlertPolicy::new(BudgetCeiling::new(80_000)).with_min_dwell(1)),
             default_hint_scorer(),
             Box::new(FieldwiseDiff::new()),
         );
@@ -639,7 +644,7 @@ mod tests {
     fn alert_history_persists_across_ticks() {
         let engine = ColdWindowEngine::with_strategies(
             Box::new(LoadAwareCadence::new()),
-            Box::new(LayeredAlertPolicy::new(100_000).with_min_dwell(2)),
+            Box::new(LayeredAlertPolicy::new(BudgetCeiling::new(100_000)).with_min_dwell(2)),
             default_hint_scorer(),
             Box::new(FieldwiseDiff::new()),
         );
@@ -648,7 +653,7 @@ mod tests {
         // dwell becomes 1, < min_dwell 2, no alert fires yet.
         let mut input = TickInput::empty();
         input.token_ledger = TokenLedger {
-            total: 25_000,
+            total: TokenTotal::new(25_000),
             ..Default::default()
         };
         let s1 = engine.tick(input.clone());
@@ -665,7 +670,7 @@ mod tests {
 
     #[test]
     fn research_findings_passed_through_to_snapshot() {
-        let engine = ColdWindowEngine::with_defaults(100_000);
+        let engine = ColdWindowEngine::with_defaults(BudgetCeiling::new(100_000));
         use skrills_test_utils::cold_window_fixtures::sample_research_finding;
         let findings = vec![sample_research_finding(
             "fp",
@@ -681,7 +686,7 @@ mod tests {
 
     #[tokio::test]
     async fn subscriber_receives_each_tick() {
-        let engine = ColdWindowEngine::with_defaults(100_000);
+        let engine = ColdWindowEngine::with_defaults(BudgetCeiling::new(100_000));
         let mut rx = engine.subscribe();
         let _ = engine.tick(input_from_snapshot(&standard_snapshot()));
         let received = rx.recv().await.expect("recv");
@@ -690,7 +695,7 @@ mod tests {
 
     #[test]
     fn last_snapshot_returns_most_recent() {
-        let engine = ColdWindowEngine::with_defaults(100_000);
+        let engine = ColdWindowEngine::with_defaults(BudgetCeiling::new(100_000));
         assert!(engine.last_snapshot().is_none());
         let _ = engine.tick(input_from_snapshot(&standard_snapshot()));
         let last = engine.last_snapshot().expect("last set");
@@ -728,7 +733,7 @@ mod tests {
     fn malformed_plugin_yields_caution_alert_in_snapshot() {
         // FR11 EC5: malformed plugin health.toml → CAUTION alert
         // with stable fingerprint, deterministic (no min-dwell).
-        let engine = ColdWindowEngine::with_defaults(100_000);
+        let engine = ColdWindowEngine::with_defaults(BudgetCeiling::new(100_000));
         let malformed = vec![MalformedPlugin {
             plugin_name: "broken-plugin".into(),
             error_message: "expected `=` at line 2".into(),
@@ -741,7 +746,11 @@ mod tests {
             .alerts
             .iter()
             .filter(|a| matches!(a.severity, Severity::Caution))
-            .filter(|a| a.fingerprint.starts_with("plugin-health-malformed::"))
+            .filter(|a| {
+                a.fingerprint
+                    .as_str()
+                    .starts_with("plugin-health-malformed::")
+            })
             .collect();
         assert_eq!(
             cautions.len(),
@@ -765,7 +774,7 @@ mod tests {
         // streams are disjoint, a malformed plugin never appears in
         // plugin_health.
         use skrills_snapshot::HealthStatus;
-        let engine = ColdWindowEngine::with_defaults(100_000);
+        let engine = ColdWindowEngine::with_defaults(BudgetCeiling::new(100_000));
         let collector_output = super::super::plugin_health::CollectorOutput {
             healths: vec![PluginHealth {
                 plugin_name: "good".into(),
@@ -792,9 +801,9 @@ mod tests {
 
     #[test]
     fn empty_input_produces_empty_snapshot_with_defaults() {
-        let engine = ColdWindowEngine::with_defaults(100_000);
+        let engine = ColdWindowEngine::with_defaults(BudgetCeiling::new(100_000));
         let snap = engine.tick(TickInput::empty());
-        assert_eq!(snap.token_ledger.total, 0);
+        assert_eq!(snap.token_ledger.total.get(), 0);
         assert!(snap.hints.is_empty());
         assert!(snap.alerts.is_empty());
         assert!(snap.research_findings.is_empty());
@@ -807,9 +816,9 @@ mod tests {
         // advisory and 50K caution tiers, both above the ceiling, so
         // they could never fire before the kill-switch. The lower
         // tiers now scale from the ceiling (20% and 50%).
-        let engine = ColdWindowEngine::with_defaults(10_000);
+        let engine = ColdWindowEngine::with_defaults(BudgetCeiling::new(10_000));
         let ledger = TokenLedger {
-            total: 6_000,
+            total: TokenTotal::new(6_000),
             ..Default::default()
         };
         let mut snap = engine.tick(TickInput::empty().with_token_ledger(ledger.clone()));
@@ -826,18 +835,18 @@ mod tests {
 
     #[test]
     fn token_ledger_passed_through_unchanged() {
-        let engine = ColdWindowEngine::with_defaults(100_000);
+        let engine = ColdWindowEngine::with_defaults(BudgetCeiling::new(100_000));
         let ledger = TokenLedger {
             per_skill: vec![TokenEntry {
                 source: "x".into(),
                 tokens: 42,
             }],
-            total: 42,
+            total: TokenTotal::new(42),
             ..Default::default()
         };
         let input = TickInput::empty().with_token_ledger(ledger.clone());
         let snap = engine.tick(input);
-        assert_eq!(snap.token_ledger.total, 42);
+        assert_eq!(snap.token_ledger.total.get(), 42);
         assert_eq!(snap.token_ledger.per_skill.len(), 1);
     }
 
@@ -856,7 +865,7 @@ mod tests {
         let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let engine = ColdWindowEngine::with_strategies(
             Box::new(LoadAwareCadence::new()),
-            Box::new(LayeredAlertPolicy::new(100_000)),
+            Box::new(LayeredAlertPolicy::new(BudgetCeiling::new(100_000))),
             default_hint_scorer(),
             Box::new(CountingDiff(Arc::clone(&calls))),
         );
@@ -948,8 +957,8 @@ mod tests {
     fn nb1_under_budget_resets_overrun_counter() {
         // Use the no-sleep default policy with a generous tick budget;
         // counter must remain zero, no overrun alert appears.
-        let engine =
-            ColdWindowEngine::with_defaults(100_000).with_tick_budget(Duration::from_secs(10));
+        let engine = ColdWindowEngine::with_defaults(BudgetCeiling::new(100_000))
+            .with_tick_budget(Duration::from_secs(10));
         let snap = engine.tick(TickInput::empty());
         let overrun = snap
             .alerts
@@ -965,11 +974,11 @@ mod tests {
 
     #[test]
     fn b4_kill_switch_engages_on_budget_breach() {
-        let engine = ColdWindowEngine::with_defaults(50_000);
+        let engine = ColdWindowEngine::with_defaults(BudgetCeiling::new(50_000));
         let switch = engine.kill_switch();
         assert!(!switch.is_engaged(), "switch starts disengaged");
         let input = TickInput::empty().with_token_ledger(TokenLedger {
-            total: 50_000,
+            total: TokenTotal::new(50_000),
             ..Default::default()
         });
         let _ = engine.tick(input);
@@ -983,13 +992,13 @@ mod tests {
     fn with_strategies_takes_kill_switch_ceiling_from_alert_policy() {
         let engine = ColdWindowEngine::with_strategies(
             Box::new(LoadAwareCadence::new()),
-            Box::new(LayeredAlertPolicy::new(80_000)),
+            Box::new(LayeredAlertPolicy::new(BudgetCeiling::new(80_000))),
             default_hint_scorer(),
             Box::new(FieldwiseDiff::new()),
         );
         let switch = engine.kill_switch();
         let _ = engine.tick(TickInput::empty().with_token_ledger(TokenLedger {
-            total: 80_000,
+            total: TokenTotal::new(80_000),
             ..Default::default()
         }));
         assert!(
@@ -1000,10 +1009,10 @@ mod tests {
 
     #[test]
     fn b4_kill_switch_stays_disengaged_below_ceiling() {
-        let engine = ColdWindowEngine::with_defaults(100_000);
+        let engine = ColdWindowEngine::with_defaults(BudgetCeiling::new(100_000));
         let switch = engine.kill_switch();
         let input = TickInput::empty().with_token_ledger(TokenLedger {
-            total: 50_000,
+            total: TokenTotal::new(50_000),
             ..Default::default()
         });
         let _ = engine.tick(input);
@@ -1013,9 +1022,10 @@ mod tests {
     #[test]
     fn b4_with_kill_switch_replaces_engine_switch() {
         let external = KillSwitch::new();
-        let engine = ColdWindowEngine::with_defaults(50_000).with_kill_switch(external.clone());
+        let engine = ColdWindowEngine::with_defaults(BudgetCeiling::new(50_000))
+            .with_kill_switch(external.clone());
         let input = TickInput::empty().with_token_ledger(TokenLedger {
-            total: 60_000,
+            total: TokenTotal::new(60_000),
             ..Default::default()
         });
         let _ = engine.tick(input);
@@ -1033,7 +1043,7 @@ mod tests {
         // panic. The engine throttles its `tracing::debug!` to once
         // per SUBSCRIBERLESS_LOG_INTERVAL ticks (100). We validate
         // robustness by running >2x the interval.
-        let engine = ColdWindowEngine::with_defaults(100_000);
+        let engine = ColdWindowEngine::with_defaults(BudgetCeiling::new(100_000));
         for _ in 0..(SUBSCRIBERLESS_LOG_INTERVAL * 2 + 5) {
             let _ = engine.tick(TickInput::empty());
         }
@@ -1047,7 +1057,7 @@ mod tests {
     async fn ni14_attached_subscriber_keeps_send_succeeding() {
         // Sanity check: with a subscriber attached, broadcast send
         // succeeds and the engine never increments its counter.
-        let engine = ColdWindowEngine::with_defaults(100_000);
+        let engine = ColdWindowEngine::with_defaults(BudgetCeiling::new(100_000));
         let mut rx = engine.subscribe();
         for _ in 0..10 {
             let _ = engine.tick(TickInput::empty());
@@ -1061,15 +1071,15 @@ mod tests {
     fn b4_kill_switch_engagement_is_one_way() {
         // Once engaged, dropping back below the ceiling must NOT
         // release the switch (FR12: only daemon restart clears).
-        let engine = ColdWindowEngine::with_defaults(50_000);
+        let engine = ColdWindowEngine::with_defaults(BudgetCeiling::new(50_000));
         let switch = engine.kill_switch();
         let _ = engine.tick(TickInput::empty().with_token_ledger(TokenLedger {
-            total: 60_000,
+            total: TokenTotal::new(60_000),
             ..Default::default()
         }));
         assert!(switch.is_engaged());
         let _ = engine.tick(TickInput::empty().with_token_ledger(TokenLedger {
-            total: 0,
+            total: TokenTotal::new(0),
             ..Default::default()
         }));
         assert!(switch.is_engaged(), "engagement must be one-way");

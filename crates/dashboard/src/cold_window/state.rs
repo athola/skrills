@@ -16,7 +16,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use skrills_snapshot::{Alert, Severity, WindowSnapshot};
+use skrills_snapshot::{Alert, Fingerprint, Severity, WindowSnapshot};
 
 /// View-side state used by the cold-window TUI panes.
 #[derive(Debug, Default, Clone)]
@@ -26,11 +26,11 @@ pub struct ColdWindowState {
     /// Fingerprints of WARNING-tier alerts the user has dismissed.
     /// Stays sticky across ticks (re-firing a warning needs an
     /// alert-history clear from the policy side).
-    pub acked_warnings: HashSet<String>,
+    pub acked_warnings: HashSet<Fingerprint>,
     /// Fingerprints of non-warning alerts hidden by master-ack. A
     /// fingerprint is dropped when a snapshot no longer carries it as
     /// a non-warning alert, so the alert shows again if it recurs.
-    pub acked_non_warnings: HashSet<String>,
+    pub acked_non_warnings: HashSet<Fingerprint>,
     /// Whether to ring the terminal bell when a new WARNING fires.
     /// Maps to the `--no-bell` CLI flag.
     pub bell_enabled: bool,
@@ -38,7 +38,7 @@ pub struct ColdWindowState {
     /// been rung, so a standing warning rings once rather than on every
     /// tick. A fingerprint that drops out of a snapshot is forgotten, so
     /// the warning rings again if it re-fires later.
-    rung_warnings: HashSet<String>,
+    rung_warnings: HashSet<Fingerprint>,
 }
 
 impl ColdWindowState {
@@ -68,7 +68,7 @@ impl ColdWindowState {
         {
             return false;
         }
-        let warnings: HashSet<String> = snapshot
+        let warnings: HashSet<Fingerprint> = snapshot
             .alerts
             .iter()
             .filter(|alert| matches!(alert.severity, Severity::Warning))
@@ -117,7 +117,7 @@ impl ColdWindowState {
     /// Acknowledge a single WARNING-tier alert by fingerprint.
     /// Returns true if the alert was newly acknowledged.
     pub fn ack_warning(&mut self, fingerprint: &str) -> bool {
-        self.acked_warnings.insert(fingerprint.to_string())
+        self.acked_warnings.insert(fingerprint.into())
     }
 
     /// Re-arm a warning fingerprint so a future re-trigger surfaces
@@ -169,7 +169,7 @@ impl ColdWindowState {
     pub fn token_total(&self) -> u64 {
         self.current
             .as_deref()
-            .map(|s| s.token_ledger.total)
+            .map(|s| s.token_ledger.total.get())
             .unwrap_or(0)
     }
 }
@@ -202,7 +202,7 @@ mod tests {
 
     fn alert(fingerprint: &str, severity: Severity, fired_at_ms: u64) -> Alert {
         Alert {
-            fingerprint: fingerprint.to_string(),
+            fingerprint: fingerprint.into(),
             severity,
             title: format!("title-{fingerprint}"),
             message: format!("message-{fingerprint}"),

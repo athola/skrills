@@ -289,7 +289,7 @@ mod tests {
 
     fn finding(fp: &str, channel: ResearchChannel) -> ResearchFinding {
         ResearchFinding {
-            fingerprint: fp.to_string(),
+            fingerprint: fp.into(),
             channel,
             title: format!("title-{fp}"),
             url: format!("https://example.com/{fp}"),

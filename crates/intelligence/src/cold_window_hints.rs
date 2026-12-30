@@ -28,7 +28,7 @@
 //! adapter that wraps [`MultiSignalScorer`] for the engine, see its
 //! definition for the boundary contract.
 
-use skrills_snapshot::{Hint, ScoredHint};
+use skrills_snapshot::{Hint, Score, ScoredHint};
 
 /// Weight applied to the `frequency` signal in the default formula.
 pub const FREQUENCY_WEIGHT: f64 = 2.0;
@@ -197,7 +197,7 @@ impl MultiSignalScorer {
     /// Inputs are clamped to their documented ranges first (`ease_score` to
     /// 0-10, `impact` and `age_days` to non-negative, NaN to 0), so a malformed
     /// hint cannot score infinite or NaN and pin itself to either end.
-    pub fn score_one(&self, hint: &Hint) -> f64 {
+    pub fn score_one(&self, hint: &Hint) -> Score {
         let impact = finite_non_negative(hint.impact);
         let ease = finite_non_negative(hint.ease_score).min(MAX_EASE_SCORE);
         let age_days = finite_non_negative(hint.age_days);
@@ -209,11 +209,7 @@ impl MultiSignalScorer {
             (-std::f64::consts::LN_2 * age_days / self.half_life_days.max(f64::MIN_POSITIVE)).exp();
         let score = (numerator / denominator) * recency;
         // A non-finite score would sort first under `total_cmp`.
-        if score.is_finite() {
-            score
-        } else {
-            0.0
-        }
+        Score::new(if score.is_finite() { score } else { 0.0 })
     }
 
     /// Rank `hints` by computed score, highest first. Pinned hints
@@ -459,8 +455,8 @@ mod tests {
             .with_impact_weight(0.0)
             .with_frequency_weight(FREQUENCY_WEIGHT * 2.0);
         let h = hint("h", 5, 0.0, 5.0, 0.0);
-        let s_base = base.score_one(&h);
-        let s_doubled = doubled.score_one(&h);
+        let s_base = base.score_one(&h).get();
+        let s_doubled = doubled.score_one(&h).get();
         assert!((s_doubled - 2.0 * s_base).abs() < 1e-9);
     }
 
@@ -473,8 +469,8 @@ mod tests {
             .with_frequency_weight(0.0)
             .with_impact_weight(IMPACT_WEIGHT * 2.0);
         let h = hint("h", 0, 4.0, 5.0, 0.0);
-        let s_base = base.score_one(&h);
-        let s_doubled = doubled.score_one(&h);
+        let s_base = base.score_one(&h).get();
+        let s_doubled = doubled.score_one(&h).get();
         assert!((s_doubled - 2.0 * s_base).abs() < 1e-9);
     }
 
@@ -483,8 +479,8 @@ mod tests {
         let s = MultiSignalScorer::new();
         let h_now = hint("now", 5, 5.0, 5.0, 0.0);
         let h_one_halflife = hint("h1", 5, 5.0, 5.0, 14.0);
-        let s_now = s.score_one(&h_now);
-        let s_decayed = s.score_one(&h_one_halflife);
+        let s_now = s.score_one(&h_now).get();
+        let s_decayed = s.score_one(&h_one_halflife).get();
         // IN-27: after one half-life the score is exactly half, not 1/e.
         let ratio = s_decayed / s_now;
         assert!((ratio - 0.5).abs() < 1e-9, "ratio was {ratio}");
@@ -502,7 +498,7 @@ mod tests {
             hint("nan-impact", 5, f64::NAN, 1.0, 0.0),
             hint("inf-ease", 5, 5.0, f64::INFINITY, 0.0),
         ] {
-            let score = s.score_one(&h);
+            let score = s.score_one(&h).get();
             assert!(score.is_finite(), "{} scored {score}", h.uri);
         }
         // ease = -1 used to divide by zero and pin the hint to the top; it now
@@ -559,7 +555,7 @@ mod tests {
             hint("inf-impact-old", 1, f64::INFINITY, 0.0, f64::INFINITY),
             hint("inf-impact-new", 1, f64::INFINITY, 0.0, 0.0),
         ] {
-            let score = s.score_one(&h);
+            let score = s.score_one(&h).get();
             assert!(score.is_finite(), "{} scored {score}", h.uri);
         }
         let ranked = s.rank(vec![

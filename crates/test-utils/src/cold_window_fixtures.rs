@@ -9,7 +9,8 @@
 
 use skrills_snapshot::{
     Alert, HealthCheck, HealthStatus, Hint, HintCategory, LoadSample, PluginHealth,
-    ResearchChannel, ResearchFinding, ScoredHint, TokenEntry, TokenLedger, WindowSnapshot,
+    ResearchChannel, ResearchFinding, ScoredHint, TokenEntry, TokenLedger, TokenTotal,
+    WindowSnapshot,
 };
 
 /// Fluent builder for test `WindowSnapshot`s.
@@ -22,7 +23,7 @@ use skrills_snapshot::{
 /// use skrills_test_utils::cold_window_fixtures::WindowSnapshotBuilder;
 ///
 /// let snapshot = WindowSnapshotBuilder::empty().with_total(42).build();
-/// assert_eq!(snapshot.token_ledger.total, 42);
+/// assert_eq!(snapshot.token_ledger.total.get(), 42);
 /// ```
 #[derive(Clone, Debug)]
 #[must_use]
@@ -52,8 +53,8 @@ impl WindowSnapshotBuilder {
     }
 
     /// Set the ledger's total and leave its breakdown alone.
-    pub fn with_total(mut self, total: u64) -> Self {
-        self.0.token_ledger.total = total;
+    pub fn with_total(mut self, total: impl Into<TokenTotal>) -> Self {
+        self.0.token_ledger.total = total.into();
         self
     }
 
@@ -165,7 +166,7 @@ pub fn standard_snapshot() -> WindowSnapshot {
             }],
             conversation_cache_reads: 100_000,
             conversation_cache_writes: 5_000,
-            total: 41_800,
+            total: TokenTotal::new(41_800),
         },
         alerts: vec![],
         hints: vec![sample_scored_hint(
@@ -268,7 +269,7 @@ pub fn chaos_sequence(n_ticks: usize) -> Vec<WindowSnapshot> {
                     }],
                     conversation_cache_reads: 0,
                     conversation_cache_writes: 0,
-                    total,
+                    total: total.into(),
                 })
                 .build()
         })
@@ -299,7 +300,7 @@ pub fn sample_hint(
 pub fn sample_scored_hint(hint: Hint, score: f64, pinned: bool) -> ScoredHint {
     ScoredHint {
         hint,
-        score,
+        score: score.into(),
         pinned,
     }
 }
@@ -312,7 +313,7 @@ pub fn sample_research_finding(
     score: f64,
 ) -> ResearchFinding {
     ResearchFinding {
-        fingerprint: fingerprint.to_string(),
+        fingerprint: fingerprint.into(),
         channel,
         title: title.to_string(),
         url: "https://example.com/finding".into(),
@@ -331,13 +332,16 @@ mod tests {
         let mcp_total: u64 = s.token_ledger.per_mcp.iter().map(|e| e.tokens).sum();
         let skill_total: u64 = s.token_ledger.per_skill.iter().map(|e| e.tokens).sum();
         let plugin_total: u64 = s.token_ledger.per_plugin.iter().map(|e| e.tokens).sum();
-        assert_eq!(mcp_total + skill_total + plugin_total, s.token_ledger.total);
+        assert_eq!(
+            mcp_total + skill_total + plugin_total,
+            s.token_ledger.total.get()
+        );
     }
 
     #[test]
     fn chaos_sequence_strictly_increases_total() {
         let seq = chaos_sequence(10);
-        let totals: Vec<u64> = seq.iter().map(|s| s.token_ledger.total).collect();
+        let totals: Vec<u64> = seq.iter().map(|s| s.token_ledger.total.get()).collect();
         for w in totals.windows(2) {
             assert!(w[1] > w[0], "totals should strictly increase: {totals:?}");
         }
@@ -346,7 +350,7 @@ mod tests {
     #[test]
     fn chaos_sequence_first_tick_has_zero_tokens() {
         let seq = chaos_sequence(3);
-        assert_eq!(seq[0].token_ledger.total, 0);
+        assert_eq!(seq[0].token_ledger.total.get(), 0);
     }
 
     #[test]
@@ -382,7 +386,7 @@ mod tests {
 
         let mut expected = standard_snapshot();
         expected.version = 9;
-        expected.token_ledger.total = 7;
+        expected.token_ledger.total = TokenTotal::new(7);
         expected.next_tick_ms = 500;
         let json = |s: &WindowSnapshot| serde_json::to_value(s).expect("snapshot serializes");
         assert_eq!(json(&built), json(&expected));
@@ -391,7 +395,7 @@ mod tests {
     #[test]
     fn empty_snapshot_is_alertable_baseline() {
         let s = empty_snapshot();
-        assert_eq!(s.token_ledger.total, 0);
+        assert_eq!(s.token_ledger.total.get(), 0);
         assert!(s.alerts.is_empty());
     }
 
@@ -406,7 +410,7 @@ mod tests {
                 .chain(&ledger.per_mcp)
                 .map(|e| e.tokens)
                 .sum();
-            assert_eq!(parts, ledger.total, "tick {}", s.version);
+            assert_eq!(parts, ledger.total.get(), "tick {}", s.version);
         }
     }
 }

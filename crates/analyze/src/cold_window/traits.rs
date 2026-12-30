@@ -15,7 +15,9 @@
 
 use std::collections::HashMap;
 
-use skrills_snapshot::{Alert, Hint, ScoredHint, WindowSnapshot};
+use skrills_snapshot::{
+    Alert, BudgetCeiling, Fingerprint, Hint, ScoredHint, TokenTotal, WindowSnapshot,
+};
 
 /// Per-alert hysteresis state carried forward across ticks.
 #[derive(Debug, Clone)]
@@ -41,7 +43,7 @@ pub struct AlertState {
 #[derive(Debug, Default, Clone)]
 pub struct AlertHistory {
     /// Per-fingerprint state.
-    pub fingerprints: HashMap<String, AlertState>,
+    pub fingerprints: HashMap<Fingerprint, AlertState>,
 }
 
 impl AlertHistory {
@@ -74,7 +76,7 @@ pub trait AlertPolicy: Send + Sync {
     /// The hard token ceiling this policy alerts on, if it has one. The
     /// engine engages its kill switch at the same ceiling, so the two
     /// cannot disagree.
-    fn budget_ceiling(&self) -> Option<u64> {
+    fn budget_ceiling(&self) -> Option<BudgetCeiling> {
         None
     }
 }
@@ -97,9 +99,9 @@ pub enum DiffField {
     /// Total token count changed beyond the configured tolerance.
     TokenTotal {
         /// Previous total tokens.
-        before: u64,
+        before: TokenTotal,
         /// New total tokens.
-        after: u64,
+        after: TokenTotal,
     },
     /// A skill appeared in the snapshot.
     SkillAdded(String),

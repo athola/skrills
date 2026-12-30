@@ -80,17 +80,15 @@ impl SnapshotDiff for FieldwiseDiff {
         let mut diffs = Vec::new();
 
         // Token total: alert when delta exceeds the configured tolerance.
-        let prev_total = prev.token_ledger.total;
-        let curr_total = curr.token_ledger.total;
+        let before = prev.token_ledger.total;
+        let after = curr.token_ledger.total;
+        let (prev_total, curr_total) = (before.get(), after.get());
         if prev_total != curr_total {
             let denom = prev_total.max(1) as f64;
             let abs_delta = (curr_total as i128 - prev_total as i128).unsigned_abs() as f64;
             let delta_ratio = abs_delta / denom;
             if delta_ratio > self.token_tolerance {
-                diffs.push(DiffField::TokenTotal {
-                    before: prev_total,
-                    after: curr_total,
-                });
+                diffs.push(DiffField::TokenTotal { before, after });
             }
         }
 
@@ -145,7 +143,7 @@ impl SnapshotDiff for FieldwiseDiff {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use skrills_snapshot::{HealthCheck, HealthStatus, PluginHealth, TokenEntry};
+    use skrills_snapshot::{HealthCheck, HealthStatus, PluginHealth, TokenEntry, TokenTotal};
     use skrills_test_utils::cold_window_fixtures::WindowSnapshotBuilder;
 
     fn empty_snapshot() -> WindowSnapshot {
@@ -154,7 +152,7 @@ mod tests {
 
     fn snap_with_total(total: u64) -> WindowSnapshot {
         let mut s = empty_snapshot();
-        s.token_ledger.total = total;
+        s.token_ledger.total = TokenTotal::new(total);
         s
     }
 
@@ -208,13 +206,13 @@ mod tests {
         let curr = snap_with_total(10_500);
         let diffs = FieldwiseDiff::new().is_alertable(&prev, &curr);
         assert_eq!(diffs.len(), 1);
-        assert!(matches!(
+        assert_eq!(
             diffs[0],
             DiffField::TokenTotal {
-                before: 10_000,
-                after: 10_500
+                before: TokenTotal::new(10_000),
+                after: TokenTotal::new(10_500)
             }
-        ));
+        );
     }
 
     #[test]
