@@ -50,8 +50,9 @@ cargo test --workspace --all-features
 workflow (`.github/workflows/ci.yml`) gates on: `fmt-check`, `lint`,
 `lint-md`, `lint-hygiene`, `test`, `test-scripts` and `test-install`. CI
 itself calls cargo and the scripts directly, so keep the two in step.
-Two CI jobs have no `make` target: one builds on the `rust-version` in
-`Cargo.toml`, the other runs `scripts/test-install.ps1` on Windows.
+Three CI checks have no `make` target: one builds on the `rust-version` in
+`Cargo.toml`, and two need Windows, `scripts/test-install.ps1` and
+`scripts/test-network-paths.ps1`.
 `make precommit` adds the dogfood contracts and `verify-publish`.
 
 ### Release-Consistency Checks

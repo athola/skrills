@@ -79,6 +79,14 @@ def test_windows_powershell_runs_the_installer() -> None:
     assert "scripts/**" in _path_filter("scripts")
 
 
+def test_windows_checks_that_planted_network_paths_are_not_followed() -> None:
+    r"""Only Windows signs in to a server when it looks at `\\server\share`."""
+    job = _job("release-build-check")
+    assert "if: matrix.os == 'windows-latest'" in job
+    assert "run: ./scripts/test-network-paths.ps1 target/" in job
+    assert "scripts/**" in _path_filter("rust")
+
+
 @pytest.mark.parametrize("suite", ["server", "subagents", "sync"])
 @pytest.mark.parametrize("chosen", ["all", "server", "subagents", "sync"])
 def test_dispatch_runs_only_the_chosen_suite(suite: str, chosen: str) -> None:

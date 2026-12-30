@@ -23,7 +23,16 @@ const SECRET_MARKERS: &[&str] = &[
     "bearer",
     "cookie",
     "session",
+    "jwt",
+    "signature",
+    "private",
+    "webhook",
+    "dsn",
 ];
+
+/// The same, for fragments that are part of harmless words (`path`, `design`):
+/// they count only as a whole word of the name, as in `GH_PAT`.
+const SECRET_WORDS: &[&str] = &["pat", "pw", "sig", "otp", "sas", "creds"];
 
 /// How well-known services start their tokens.
 const TOKEN_PREFIXES: &[&str] = &[
@@ -58,6 +67,9 @@ const PASSWORD_IN_P: &[&str] = &[
 fn looks_secret(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     SECRET_MARKERS.iter().any(|m| lower.contains(m))
+        || lower
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|word| SECRET_WORDS.contains(&word))
 }
 
 /// What short flags mean depends on the program they are for.
@@ -224,7 +236,42 @@ fn redact_arg(arg: &str, programs: Programs) -> String {
     if holds_user_info(arg) {
         return REDACTED.to_string();
     }
-    arg.to_string()
+    match random_part(arg) {
+        Some(at) => format!("{}{REDACTED}", &arg[..at]),
+        None => arg.to_string(),
+    }
+}
+
+/// Where in `arg` a part starts that reads as generated, not written: a UUID,
+/// 16 or more letters and digits with digits in two places, or 32 or more with
+/// any digit. This finds a token whatever its name or its service. A name such
+/// as `PreToolUseHandlerV2` is not one, and an image digest is not a secret.
+fn random_part(arg: &str) -> Option<usize> {
+    let mut at = 0;
+    for part in arg.split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '-' | '_')) {
+        let is_digest = ["sha256:", "sha512:", "sha512-"]
+            .iter()
+            .any(|name| arg[..at].ends_with(name));
+        if !is_digest && (is_uuid(part) || part.split(['-', '_']).any(looks_random)) {
+            return Some(at);
+        }
+        at += part.len();
+        at += arg[at..].chars().next().map_or(0, char::len_utf8);
+    }
+    None
+}
+
+fn is_uuid(part: &str) -> bool {
+    part.split('-').map(str::len).eq([8, 4, 4, 4, 12])
+        && part.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
+}
+
+fn looks_random(part: &str) -> bool {
+    let digit_runs = part
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|run| !run.is_empty())
+        .count();
+    (part.len() >= 16 && digit_runs >= 2) || (part.len() >= 32 && digit_runs == 1)
 }
 
 /// `arg` with everything after a secret name withheld: `TOKEN=x`,
@@ -457,6 +504,13 @@ mod tests {
             r#"curl -d '{"url":"https://a","token":"hunter2"}' h"#,
             // Known tokens under a harmless name.
             "GH=ghp_hunter2hunter2 run",
+            "GH_PAT=hunter2 run",
+            "SENTRY_DSN=hunter2 run",
+            // Unknown ones, told by how they look.
+            "X=hunter2aB3dE5fG7hJ9 run",
+            "notify -t hunter2aB3dE5fG7hJ9",
+            "notify --to=x-hunter2aB3dE5fG7hJ9_z",
+            "notify x/hunter2b9f8e7d6c5b4a",
         ] {
             let shown = redact_command_line(command);
             assert!(!shown.contains("hunter2"), "{command} -> {shown}");
@@ -476,8 +530,23 @@ mod tests {
             "sort -u names.txt",
             "docker run -p 8080:80 img",
             "ls disk-usage-of-everything",
+            "bash /opt/my-plugin/1.9.20/hooks/PreToolUseHandlerV2.sh",
+            "node ~/.claude/plugins/cache/x/a1b2c3d4e5f6/design_path.js",
+            "tar xf backup20261226214528.tar",
         ] {
             assert_eq!(redact_command_line(command), command);
+        }
+    }
+
+    #[test]
+    fn a_uuid_is_withheld_and_what_only_resembles_one_is_not() {
+        let uuid = "550e8400-e29b-41d4-a716-446655440000";
+        assert_eq!(
+            redact_command_line(&format!("ping --id={uuid}")),
+            "ping --id=[redacted]"
+        );
+        for plain in ["some-name-that-is-hyphenated", "550e8400-e29b"] {
+            assert_eq!(redact_command_line(plain), plain);
         }
     }
 

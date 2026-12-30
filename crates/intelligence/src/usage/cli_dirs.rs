@@ -59,10 +59,11 @@ impl CliDirs {
     }
 }
 
-/// Whether `path` starts with two separators, of either kind: `\\server\share`
-/// or `//server/share`.
+/// Whether `path` can name a file on another machine on Windows: it starts with
+/// two separators of either kind (`\\server\share`, `//server/share`), or with
+/// `\??\`, which Windows takes for the same thing (`\??\UNC\server\share`).
 pub fn is_network_path(path: &str) -> bool {
-    matches!(path.as_bytes(), [b'/' | b'\\', b'/' | b'\\', ..])
+    path.starts_with(r"\??\") || matches!(path.as_bytes(), [b'/' | b'\\', b'/' | b'\\', ..])
 }
 
 #[cfg(test)]
@@ -106,10 +107,12 @@ mod tests {
 
     #[test]
     fn a_network_path_starts_with_two_separators() {
-        for path in [r"\\s\x", "//s/x", r"/\s/x", r"\/s/x", "//"] {
+        for path in [r"\\s\x", "//s/x", r"/\s/x", r"\/s/x", "//", r"\??\UNC\s\x"] {
             assert!(is_network_path(path), "{path}");
         }
-        for path in ["/home/x", "~/x", "~//x", "/", "", "a//b", r"C:\x", "/é/x"] {
+        for path in [
+            "/home/x", "~/x", "~//x", "/", "", "a//b", r"C:\x", "/é/x", r"\?x",
+        ] {
             assert!(!is_network_path(path), "{path}");
         }
     }
