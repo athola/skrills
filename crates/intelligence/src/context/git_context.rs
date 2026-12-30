@@ -323,7 +323,6 @@ mod tests {
     /// either prints one subject or hangs.
     #[cfg(unix)]
     fn fake_git(dir: &Path, hang: bool) -> std::path::PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         let tail = if hang {
             "exec sleep 30"
         } else {
@@ -334,8 +333,7 @@ mod tests {
             dir.join("args").display()
         );
         let git = dir.join(if hang { "git-hang" } else { "git" });
-        std::fs::write(&git, script).unwrap();
-        std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
+        skrills_test_utils::write_executable(&git, &script);
         git
     }
 
@@ -460,17 +458,10 @@ chore: update dependencies"#;
         let _tree = crate::test_support::set_env_var("GIT_WORK_TREE", Some("/elsewhere"));
         let bin = tempfile::tempdir().unwrap();
         let git = bin.path().join("git");
-        // A child shell writes the fake git. Written from this process, the
-        // open write fd can leak into a sibling test's fork and make the exec
-        // below fail with ETXTBSY (seen on Linux CI).
-        let made = Command::new("/bin/sh")
-            .arg("-c")
-            .arg(r#"printf '#!/bin/sh\necho "${GIT_DIR:-unset} ${GIT_WORK_TREE:-unset}"\n' > "$1" && chmod 755 "$1""#)
-            .arg("sh")
-            .arg(&git)
-            .status()
-            .unwrap();
-        assert!(made.success());
+        skrills_test_utils::write_executable(
+            &git,
+            "#!/bin/sh\necho \"${GIT_DIR:-unset} ${GIT_WORK_TREE:-unset}\"\n",
+        );
         let out = run_git_log(git.as_os_str(), bin.path(), 1, Duration::from_secs(10)).unwrap();
         assert_eq!(out.trim(), "unset unset");
     }

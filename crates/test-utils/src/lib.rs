@@ -191,9 +191,47 @@ pub fn skill_md(name: &str, description: &str, body: &str) -> String {
     )
 }
 
+/// Writes an executable script to be exec'd by a test.
+///
+/// Another process does the writing: a file this one held open for
+/// writing can be inherited by a child another test thread forks at that
+/// moment, and exec'ing it then fails with "Text file busy" (ETXTBSY).
+#[cfg(unix)]
+pub fn write_executable(path: &std::path::Path, body: &str) {
+    let status = std::process::Command::new("/bin/sh")
+        .args(["-c", "printf %s \"$2\" > \"$1\" && chmod 755 \"$1\"", "sh"])
+        .arg(path)
+        .arg(body)
+        .status()
+        .unwrap();
+    assert!(status.success(), "writing {}", path.display());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Without another process doing the writing, a few of these runs fail
+    /// with "Text file busy".
+    #[cfg(unix)]
+    #[test]
+    fn a_written_program_runs_while_other_threads_start_programs() {
+        let dir = tempfile::tempdir().unwrap();
+        let run = |name: String| {
+            let program = dir.path().join(name);
+            for _ in 0..50 {
+                write_executable(&program, "#!/bin/sh\nexit 7\n");
+                let status = std::process::Command::new(&program).status().unwrap();
+                assert_eq!(status.code(), Some(7));
+            }
+        };
+        std::thread::scope(|scope| {
+            for thread in 0..8 {
+                let run = &run;
+                scope.spawn(move || run(format!("p{thread}")));
+            }
+        });
+    }
 
     #[test]
     fn test_env_guard_serializes_tests() {

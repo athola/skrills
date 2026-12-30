@@ -1005,16 +1005,13 @@ description: Code block never closed
     #[cfg(unix)]
     #[test]
     fn generate_skill_with_llm_reports_failure_for_a_refusal() {
-        use std::os::unix::fs::PermissionsExt;
         let _guard = env_guard();
         let bin = tempfile::tempdir().unwrap();
         let script = bin.path().join("fake-llm-cli");
-        std::fs::write(
+        skrills_test_utils::write_executable(
             &script,
             "#!/bin/sh\nprintf 'I cannot do that.\\n\\n---\\n\\nSorry.\\n'\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let path = format!(
             "{}:{}",
             bin.path().display(),
