@@ -143,7 +143,7 @@ Validate skills on every pull request with the reusable GitHub Action:
 ```yaml
 - uses: athola/skrills/.github/actions/validate-skills@v0.9.0
   with:
-    targets: all
+    targets: claude,codex,copilot  # or all
     strict: true
     path: skills/
 ```

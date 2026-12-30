@@ -1,18 +1,64 @@
 #!/usr/bin/env bash
 # entrypoint.sh: run skrills validate and emit GitHub annotations.
 # Expected env vars (set by action.yml):
-#   INPUT_TARGETS: validation target (claude, codex, copilot, all, both)
+#   INPUT_TARGETS: comma-separated targets (claude, codex, copilot, all, both)
 #   INPUT_STRICT: "true" to fail on errors, "false" for annotations only
 #   INPUT_PATH: skills directory path
+#
+# A pull request writes the skills being validated, so nothing read from them
+# may reach the log unescaped: the runner obeys any line that starts with `::`.
 set -euo pipefail
 
-targets="${INPUT_TARGETS:-all}"
 strict="${INPUT_STRICT:-true}"
 skill_path="${INPUT_PATH:-skills/}"
+tmp_dir="${RUNNER_TEMP:-/tmp}"
+json_out="${tmp_dir}/skrills-validate.json"
 
 # ---- sanity checks ---------------------------------------------------------
 if ! command -v skrills >/dev/null 2>&1; then
   echo "::error::skrills binary not found on PATH. Check the install step."
+  exit 1
+fi
+
+# GitHub-hosted runners include jq; self-hosted may not.
+if ! command -v jq >/dev/null 2>&1; then
+  echo "::error::jq is required to parse validation output but was not found."
+  exit 1
+fi
+
+# ---- targets ----------------------------------------------------------------
+# `skrills validate` takes one target, so a list becomes one run per CLI.
+# `both` and `all` are spelled out first, so no CLI is checked twice.
+wants_claude=0
+wants_codex=0
+wants_copilot=0
+requested_targets="${INPUT_TARGETS:-all}"
+IFS=', ' read -r -a requested <<<"${requested_targets//$'\n'/,}"
+for target in "${requested[@]}"; do
+  case "$target" in
+    "") ;;
+    claude) wants_claude=1 ;;
+    codex) wants_codex=1 ;;
+    copilot) wants_copilot=1 ;;
+    both) wants_claude=1 wants_codex=1 ;;
+    all) wants_claude=1 wants_codex=1 wants_copilot=1 ;;
+    *)
+      echo "::error::Unknown target in 'targets'. Accepted values: claude, codex, copilot, all, both."
+      exit 1
+      ;;
+  esac
+done
+
+targets=""
+if [ "${wants_claude}${wants_codex}${wants_copilot}" = "111" ]; then
+  targets="all"
+else
+  if [ "$wants_claude" = 1 ]; then targets="claude"; fi
+  if [ "$wants_codex" = 1 ]; then targets="${targets} codex"; fi
+  if [ "$wants_copilot" = 1 ]; then targets="${targets} copilot"; fi
+fi
+if [ -z "$targets" ]; then
+  echo "::error::'targets' names no target. Accepted values: claude, codex, copilot, all, both."
   exit 1
 fi
 
@@ -22,120 +68,92 @@ if [ ! -d "$skill_path" ]; then
     echo "total=0"
     echo "errors=0"
     echo "warnings=0"
-  } >> "$GITHUB_OUTPUT"
+  } >>"$GITHUB_OUTPUT"
   exit 0
 fi
 
 # ---- run validation (JSON output) ------------------------------------------
-raw_out="${RUNNER_TEMP:-/tmp}/skrills-validate.raw"
-json_out="${RUNNER_TEMP:-/tmp}/skrills-validate.json"
-err_out="${RUNNER_TEMP:-/tmp}/skrills-validate.err"
+# Print a file for debugging, indented so that no line can be a command.
+show_raw() {
+  head -n 20 "$1" | sed 's/^/| /' >&2 || true
+}
 
-# skrills emits tracing logs (e.g. "Skill discovery complete") onto stdout,
-# interleaved with the JSON document jq parses below. RUST_LOG=off should
-# silence them, but CI runners that export RUST_LOG can re-enable logging,
-# so we ALSO strip the logs from the captured output (see below). Stderr
-# goes to its own file so it never mixes into the JSON stream.
-# Capture exit code; skrills validate currently always exits 0 but may change.
-set +e
-RUST_LOG=off skrills validate \
-  --skill-dir "$skill_path" \
-  --target "$targets" \
-  --format json \
-  > "$raw_out" 2> "$err_out"
-validate_exit=$?
-set -e
+# validate_target TARGET: append the JSON array for one target to $json_out.
+validate_target() {
+  local raw_out="${tmp_dir}/skrills-validate.raw"
+  local err_out="${tmp_dir}/skrills-validate.err"
+  local one_out="${tmp_dir}/skrills-validate.one"
+  local validate_exit=0
 
-# Extract the JSON document from stdout. skrills prepends human-readable
-# noise that pollutes the stream jq parses: an unconfigured runner prints
-# a "Skrills is not configured on this system." banner, and tracing may
-# emit ISO-8601-timestamped log lines. The JSON document itself begins at
-# the first line that opens an array or object, so drop everything before
-# it, then strip any timestamped log lines interleaved within. This is
-# robust regardless of configuration state or whether RUST_LOG=off held.
-awk 'p || /^[[{]/ { p = 1; print }' "$raw_out" \
-  | grep -vE '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z' > "$json_out" || true
+  # RUST_LOG=off should silence tracing logs on stdout, but CI runners that
+  # export RUST_LOG can re-enable them, so they are ALSO stripped below.
+  # Stderr goes to its own file so it never mixes into the JSON stream.
+  RUST_LOG=off skrills validate \
+    --skill-dir "$skill_path" \
+    --target "$1" \
+    --format json \
+    >"$raw_out" 2>"$err_out" || validate_exit=$?
 
-# If the command itself failed (not validation errors, but a crash), bail out.
-if [ $validate_exit -ne 0 ] && [ ! -s "$json_out" ]; then
-  echo "::error::skrills validate exited with code ${validate_exit}"
-  cat "$err_out" >&2 || true
-  exit 1
-fi
+  # skrills prepends human-readable noise: an unconfigured runner prints a
+  # "Skrills is not configured on this system." banner, and tracing may emit
+  # ISO-8601-timestamped log lines. The JSON document begins at the first line
+  # that opens an array or object, so drop everything before it, then strip
+  # any timestamped log lines interleaved within.
+  awk 'p || /^[[{]/ { p = 1; print }' "$raw_out" |
+    grep -vE '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z' >"$one_out" || true
 
-# ---- parse JSON and emit annotations ---------------------------------------
-# Requires jq. GitHub-hosted runners include it; self-hosted may not.
-if ! command -v jq >/dev/null 2>&1; then
-  echo "::error::jq is required to parse validation output but was not found."
-  exit 1
-fi
+  # A failed validation still prints its results; a crash prints none.
+  if [ "$validate_exit" -ne 0 ] && [ ! -s "$one_out" ]; then
+    echo "::error::skrills validate exited with code ${validate_exit}"
+    show_raw "$err_out"
+    exit 1
+  fi
 
-# Defensive: if the stripped output is not the JSON array validate prints,
-# surface the raw output so the failure is debuggable instead of a bare jq
-# error. `jq empty` would accept an empty file and pass with nothing validated.
-if ! jq -e 'type == "array"' "$json_out" >/dev/null 2>&1; then
-  echo "::error::skrills validate did not produce a JSON array after log stripping."
-  echo "----- raw validate output (first 20 lines) -----" >&2
-  head -n 20 "$raw_out" >&2 || true
-  exit 1
-fi
+  # `jq empty` would accept an empty file and pass with nothing validated.
+  if ! jq -e 'type == "array"' "$one_out" >/dev/null 2>&1; then
+    echo "::error::skrills validate did not produce a JSON array after log stripping."
+    echo "----- raw validate output (first 20 lines) -----" >&2
+    show_raw "$raw_out"
+    exit 1
+  fi
+  cat "$one_out" >>"$json_out"
+}
 
-total=$(jq 'length' "$json_out")
-error_count=0
-warning_count=0
-
-# Iterate over each validation result. Not `seq`: `seq 0 -1` counts down on
-# macOS, so an empty list ran the loop twice.
-for (( idx = 0; idx < total; idx++ )); do
-  result=$(jq ".[$idx]" "$json_out")
-  file=$(echo "$result" | jq -r '.path')
-  name=$(echo "$result" | jq -r '.name')
-  num_issues=$(echo "$result" | jq '.issues | length')
-
-  for (( iidx = 0; iidx < num_issues; iidx++ )); do
-    issue=$(echo "$result" | jq ".issues[$iidx]")
-    severity=$(echo "$issue" | jq -r '.severity')
-    message=$(echo "$issue" | jq -r '.message')
-    line=$(echo "$issue" | jq -r '.line // empty')
-    suggestion=$(echo "$issue" | jq -r '.suggestion // empty')
-    target_name=$(echo "$issue" | jq -r '.target')
-
-    # Build the full annotation message.
-    ann_msg="[${target_name}] ${message}"
-    if [ -n "$suggestion" ]; then
-      ann_msg="${ann_msg} (suggestion: ${suggestion})"
-    fi
-
-    # Map severity to GitHub annotation level.
-    case "$severity" in
-      Error)
-        level="error"
-        error_count=$(( error_count + 1 ))
-        ;;
-      Warning)
-        level="warning"
-        warning_count=$(( warning_count + 1 ))
-        ;;
-      *)
-        level="notice"
-        ;;
-    esac
-
-    # Emit the annotation.
-    if [ -n "$line" ]; then
-      echo "::${level} file=${file},line=${line},title=skrills validate (${name})::${ann_msg}"
-    else
-      echo "::${level} file=${file},title=skrills validate (${name})::${ann_msg}"
-    fi
-  done
+: >"$json_out"
+for target in $targets; do
+  validate_target "$target"
 done
+
+# ---- emit annotations -------------------------------------------------------
+# One entry per skill, with the issues of every target.
+merged="${tmp_dir}/skrills-validate.merged.json"
+jq -s 'add | group_by(.path) | map(.[0] + {issues: (map(.issues) | add)})' \
+  "$json_out" >"$merged"
+
+total=$(jq 'length' "$merged")
+error_count=$(jq '[.[].issues[] | select(.severity == "Error")] | length' "$merged")
+warning_count=$(jq '[.[].issues[] | select(.severity == "Warning")] | length' "$merged")
+
+# The escapes are the ones @actions/core uses: a property also ends at `:` or
+# `,`.
+jq -r '
+  def data: gsub("%"; "%25") | gsub("\r"; "%0D") | gsub("\n"; "%0A");
+  def property: data | gsub(":"; "%3A") | gsub(","; "%2C");
+  .[] as $skill | $skill.issues[]
+  | ({"Error": "error", "Warning": "warning"}[.severity] // "notice") as $level
+  | (if .line then ",line=\(.line)" else "" end) as $line
+  | (if .suggestion then " (suggestion: \(.suggestion))" else "" end) as $hint
+  | "::\($level) file=\($skill.path | property)\($line)"
+    + ",title=\("skrills validate (\($skill.name))" | property)"
+    + "::\("[\(.target)] \(.message)\($hint)" | data)"
+' "$merged"
 
 # ---- summary ----------------------------------------------------------------
 {
   echo "total=${total}"
   echo "errors=${error_count}"
   echo "warnings=${warning_count}"
-} >> "$GITHUB_OUTPUT"
+} >>"$GITHUB_OUTPUT"
 
 echo "--- Validation Summary ---"
 echo "Skills validated: ${total}"
