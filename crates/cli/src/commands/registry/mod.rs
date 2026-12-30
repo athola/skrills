@@ -244,6 +244,7 @@ pub(crate) fn handle_publish_command(request: PublishArgs) -> Result<()> {
         repo: request.repo,
         version: request.release_version,
         dry_run: request.dry_run,
+        known_sources_only: false,
     }))?;
     print_release(&report, &index, request.format)
 }

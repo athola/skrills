@@ -6,7 +6,7 @@ use std::process::Command;
 use anyhow::{bail, Context, Result};
 use serde::Serialize;
 use skrills_intelligence::registry::{
-    fetch_commit, is_valid_repo, IndexDocument, IndexError, Release, SkillContent,
+    fetch_commit, is_valid_repo, IndexDocument, IndexError, RegistryIndex, Release, SkillContent,
 };
 use skrills_validate::{validate_skill, Severity, ValidationTarget};
 
@@ -52,6 +52,9 @@ pub struct PublishRequest {
     pub version: Option<String>,
     /// Check without changing the index.
     pub dry_run: bool,
+    /// Write only a skill the index lists already, or one from its default
+    /// repository. For a caller that may not choose whose skills to trust.
+    pub known_sources_only: bool,
 }
 
 /// Checks a skill and adds its release to an index file.
@@ -68,6 +71,10 @@ pub async fn publish(request: PublishRequest) -> Result<PublishReport> {
         None => bail!("the folder's git remote 'origin' is not on GitHub; pass --repo owner/name"),
     };
     let dir = std::path::absolute(&request.skill_dir)?;
+    let writes = !request.dry_run && matches!(file.source, Source::File(_));
+    if request.known_sources_only && writes {
+        check_known_source(file.document.index(), &dir, &repo)?;
+    }
     let (name, release) = add(
         &mut file.document,
         &dir,
@@ -80,6 +87,30 @@ pub async fn publish(request: PublishRequest) -> Result<PublishReport> {
     .await?;
 
     file.finish(name, repo, place.path, release, request.dry_run)
+}
+
+/// Refuses a skill whose source the index's keeper has not chosen. That a
+/// listed skill keeps its source is checked when the release is added.
+fn check_known_source(index: &RegistryIndex, dir: &Path, repo: &str) -> Result<()> {
+    let name = folder_name(dir)?;
+    let is_default = index
+        .default_repo()
+        .is_some_and(|default| default.eq_ignore_ascii_case(repo));
+    if index.get(name).is_none() && !is_default {
+        bail!(
+            "'{}' does not list '{}', and {repo} is not its default repository. The user can \
+             list the skill in the index, or run `skrills publish`",
+            index.name(),
+            name.escape_debug()
+        );
+    }
+    Ok(())
+}
+
+fn folder_name(dir: &Path) -> Result<&str> {
+    dir.file_name()
+        .and_then(|n| n.to_str())
+        .context("the skill's folder has no usable name")
 }
 
 /// Which listed skill to pin, and where.
@@ -252,10 +283,7 @@ where
     F: std::future::Future<Output = Result<SkillContent>>,
 {
     let local = read_source(dir)?;
-    let name = dir
-        .file_name()
-        .and_then(|n| n.to_str())
-        .context("the skill's folder has no usable name")?;
+    let name = folder_name(dir)?;
     let (description, release) = check_release(name, &local, commit, version)?;
     // Before the download, which is the slow part.
     index.add_release(
@@ -395,6 +423,23 @@ mod tests {
             error.to_string().contains("changed in the meantime"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn a_known_source_is_a_listed_skill_or_the_default_repository() {
+        let index = IndexDocument::parse(
+            "name = \"team\"\n[defaults]\nrepo = \"o/r\"\n\
+             [skills.alpha]\ndescription = \"d\"\nrepo = \"else/where\"\npath = \"a\"\n",
+        )
+        .unwrap();
+        let known = |name: &str, repo| {
+            check_known_source(index.index(), &Path::new("/x").join(name), repo).is_ok()
+        };
+        assert!(known("alpha", "else/where"));
+        assert!(known("new", "O/r"));
+        assert!(!known("new", "else/where"));
+        let bare = empty();
+        assert!(check_known_source(bare.index(), Path::new("/x/new"), "o/r").is_err());
     }
 
     #[test]

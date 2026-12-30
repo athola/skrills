@@ -204,7 +204,7 @@ impl SkillService {
     }
 
     /// `publish-skill`. It writes only to an index the user added as a file
-    /// on this machine.
+    /// on this machine, and lists no skill from a source they did not choose.
     pub(crate) async fn publish_skill_tool(&self, args: Args) -> Result<CallToolResult> {
         let marketplace = required(&args, "marketplace")?;
         let skill_dir = self.allowed_dir(required(&args, "skill_dir")?)?;
@@ -218,6 +218,7 @@ impl SkillService {
             repo: text_arg(&args, "repo")?.map(String::from),
             version: text_arg(&args, "version")?.map(String::from),
             dry_run: bool_arg(Some(&args), "dry_run")?,
+            known_sources_only: true,
         })
         .await?;
         let done = if report.written {

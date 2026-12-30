@@ -192,7 +192,8 @@ fn tool_error(e: anyhow::Error) -> rmcp::ErrorData {
     {
         rmcp::ErrorData::resource_not_found(e.to_string(), None)
     } else {
-        rmcp::ErrorData::internal_error(e.to_string(), None)
+        // With the causes: the outermost message alone may only say what failed.
+        rmcp::ErrorData::internal_error(format!("{e:#}"), None)
     }
 }
 
@@ -1589,6 +1590,57 @@ mod tests {
                 // Offline would mean that it was about to ask GitHub.
                 assert!(!text.contains("offline"), "{name} {other}: {text}");
             }
+        }
+    }
+
+    /// Otherwise a client could list any skill and then install it, and the
+    /// user would not have chosen whose skills to trust.
+    #[test]
+    fn publish_lists_no_skill_from_a_repository_the_user_did_not_choose() {
+        let _guard = test_support::env_guard();
+        let temp = tempdir().unwrap();
+        let _env = marketplace_home(&temp);
+        let checkout = temp.path().join("checkout");
+        for name in ["alpha", "other"] {
+            put(
+                checkout.join(name).join("SKILL.md"),
+                &format!("---\nname: {name}\ndescription: d\n---\nBody\n"),
+            );
+        }
+        for args in [
+            &["init", "-q"][..],
+            &["add", "."],
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-qm",
+                "x",
+            ],
+        ] {
+            let git = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&checkout)
+                .args(args)
+                .status();
+            assert!(git.unwrap().success(), "git {args:?}");
+        }
+        let publish = |skill: &str, dry_run: bool| {
+            let args = json!({
+                "skill_dir": checkout.join(skill), "marketplace": "team",
+                "repo": "o/r", "dry_run": dry_run,
+            });
+            message(&temp, "publish-skill", args)
+        };
+
+        let (ok, text) = publish("other", false);
+        assert!(!ok && text.contains("does not list"), "{text}");
+        // These pass that check and stop at the download.
+        for (skill, dry_run) in [("alpha", false), ("other", true)] {
+            let (ok, text) = publish(skill, dry_run);
+            assert!(!ok && text.contains("offline"), "{skill}: {text}");
         }
     }
 

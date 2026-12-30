@@ -1147,8 +1147,8 @@ These work with the [marketplaces](#skill-marketplaces) you added with
 
 The hash makes sure that what is installed is what was shown. It does not make
 the agent ask you: set your client to confirm `install-skill` if you want that.
-Confirm `publish-skill` too if one of your marketplaces is a folder on this
-machine, because what it adds there can then be installed.
+`publish-skill` adds only releases of skills the index lists, or of its default
+repository. For another source, list the skill first or run `skrills publish`.
 
 ### Skill Tracing Tools
 
