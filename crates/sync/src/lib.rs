@@ -148,6 +148,7 @@ pub mod models;
 pub mod orchestrator;
 pub mod platform;
 pub mod platform_routing;
+pub mod redact;
 pub mod report;
 pub mod snapshot;
 pub mod text_diff;

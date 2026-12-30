@@ -4729,6 +4729,7 @@ dependencies = [
  "toml",
  "toml_edit",
  "tracing",
+ "url",
  "walkdir 3.1.1",
 ]
 

@@ -25,8 +25,9 @@ pub(crate) fn load(path: &Path) -> Result<DocumentMut> {
     match std::fs::read_to_string(path) {
         Ok(content) => content.parse::<DocumentMut>().map_err(|e| {
             anyhow!(
-                "Failed to parse {} as TOML; refusing to change it: {e}",
-                path.display()
+                "Failed to parse {} as TOML; refusing to change it: {}",
+                path.display(),
+                crate::redact::describe_toml_error(e.message(), e.span(), &content)
             )
         }),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(DocumentMut::new()),

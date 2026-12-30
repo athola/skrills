@@ -37,6 +37,17 @@ impl CliDirs {
         }
     }
 
+    /// Whether `path` is on another machine, outside these directories.
+    /// Looking at `\\server\share` makes Windows sign in to that server, and
+    /// a transcript can hold any path. The user's own directories can be on a
+    /// server too, one already signed in to.
+    pub fn is_foreign_network_path(&self, path: &str) -> bool {
+        is_network_path(path)
+            && ![&self.home, &self.claude, &self.codex]
+                .iter()
+                .any(|dir| Path::new(path).starts_with(dir))
+    }
+
     /// Where Claude Code writes its transcripts.
     pub fn claude_transcripts(&self) -> PathBuf {
         self.claude.join("projects")
@@ -46,6 +57,13 @@ impl CliDirs {
     pub fn codex_transcripts(&self) -> PathBuf {
         self.codex.join("sessions")
     }
+}
+
+/// Whether `path` can name a file on another machine on Windows: it starts with
+/// two separators of either kind (`\\server\share`, `//server/share`), or with
+/// `\??\`, which Windows takes for the same thing (`\??\UNC\server\share`).
+pub fn is_network_path(path: &str) -> bool {
+    path.starts_with(r"\??\") || matches!(path.as_bytes(), [b'/' | b'\\', b'/' | b'\\', ..])
 }
 
 #[cfg(test)]
@@ -85,5 +103,38 @@ mod tests {
         let dirs = CliDirs::from_env(Path::new("/h"));
         assert_eq!(dirs.claude, Path::new("/data/claude"));
         assert_eq!(dirs.codex, Path::new("/h/.codex"));
+    }
+
+    #[test]
+    fn a_network_path_starts_with_two_separators() {
+        for path in [r"\\s\x", "//s/x", r"/\s/x", r"\/s/x", "//", r"\??\UNC\s\x"] {
+            assert!(is_network_path(path), "{path}");
+        }
+        for path in [
+            "/home/x", "~/x", "~//x", "/", "", "a//b", r"C:\x", "/é/x", r"\?x",
+        ] {
+            assert!(!is_network_path(path), "{path}");
+        }
+    }
+
+    /// Any of the three directories can be on a server.
+    #[test]
+    fn the_users_own_directories_are_not_foreign() {
+        let dirs = CliDirs::new(
+            Path::new("//nas/me"),
+            Some("//work/claude".into()),
+            Some("//other/codex".into()),
+        );
+        for path in [
+            "//nas/me/x",
+            "//work/claude/skills/x",
+            "//other/codex/x",
+            "/x",
+        ] {
+            assert!(!dirs.is_foreign_network_path(path), "{path}");
+        }
+        for path in ["//evil/x", "//nas/you/x", r"\\evil\x"] {
+            assert!(dirs.is_foreign_network_path(path), "{path}");
+        }
     }
 }

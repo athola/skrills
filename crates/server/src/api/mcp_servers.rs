@@ -11,32 +11,15 @@
 //! Configured servers routinely carry credentials (API keys in `env`, tokens
 //! in `args` or the URL). The response keeps the shape of each entry but
 //! replaces every environment value and anything that looks like a secret in
-//! `args` or `url` with the text `[redacted]`.
+//! `command`, `args` or `url` with the text `[redacted]`.
 
 use axum::{http::StatusCode, routing::get, Json, Router};
 use serde::Serialize;
 use skrills_sync::adapters::traits::AgentAdapter;
 use skrills_sync::common::{McpServer, McpTransport};
+use skrills_sync::redact::{redact_args, redact_command_line, redact_url, REDACTED};
 use skrills_sync::{ClaudeAdapter, CodexAdapter, CopilotAdapter, CursorAdapter};
 use std::collections::HashMap;
-
-/// Placeholder that replaces credential values in API responses.
-const REDACTED: &str = "[redacted]";
-
-/// Fragments that mark a flag or variable name as carrying a secret.
-const SECRET_MARKERS: &[&str] = &[
-    "token",
-    "key",
-    "secret",
-    "password",
-    "passwd",
-    "pwd",
-    "auth",
-    "credential",
-    "bearer",
-    "cookie",
-    "session",
-];
 
 /// MCP server info for API response.
 #[derive(Debug, Serialize)]
@@ -62,170 +45,6 @@ pub struct McpServersListResponse {
     pub total: usize,
 }
 
-fn looks_secret(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    SECRET_MARKERS.iter().any(|m| lower.contains(m))
-}
-
-/// Whether the next argument is curl's `user:password`: `--user`,
-/// `--proxy-user`, `-u`, `-U`, or a short-flag cluster ending in one (`-su`).
-fn is_user_flag(arg: &str) -> bool {
-    match arg.strip_prefix('-') {
-        Some(long) if long.starts_with('-') => matches!(long, "-user" | "-proxy-user"),
-        Some(cluster) => {
-            // curl has digits and `#`, `:` among its short flags (`-4u`).
-            cluster.ends_with(['u', 'U'])
-                && cluster
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '#' | ':'))
-        }
-        None => false,
-    }
-}
-
-/// The flag part of a user flag with `user:password` attached:
-/// `--user=me:pw`, `-ume:pw`, `-sume:pw`.
-fn attached_user_flag(arg: &str) -> Option<&str> {
-    let flag = match arg.strip_prefix("--") {
-        Some(_) => ["--user=", "--proxy-user="]
-            .into_iter()
-            .find(|flag| arg.starts_with(flag))?,
-        None if arg.starts_with('-') => &arg[..=arg.find(['u', 'U'])?],
-        None => return None,
-    };
-    let cluster = flag.trim_start_matches('-');
-    if !flag.starts_with("--")
-        && !cluster
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '#' | ':'))
-    {
-        return None;
-    }
-    let value = &arg[flag.len()..];
-    (value.contains(':') && !is_web_url(value)).then_some(flag)
-}
-
-/// `-u` is also a common short form of `--url`; [`redact_url`] handles those.
-fn is_web_url(value: &str) -> bool {
-    value.starts_with("http://") || value.starts_with("https://")
-}
-
-/// Redact secret-looking values in a command line.
-///
-/// Handles `--flag value`, `--flag=value`, `NAME=value`, header-style
-/// arguments such as `Authorization: Bearer ...`, and URLs (bare or as the
-/// value of `name=`), whose user info and query values are removed. A
-/// `user:password` after one of curl's user flags is withheld whole: with many
-/// services the user is the token (`sk_live_x:`, `ghp_x:x-oauth-basic`).
-fn redact_args(args: &[String]) -> Vec<String> {
-    let mut out = Vec::with_capacity(args.len());
-    let mut redact_next = false;
-    for arg in args {
-        if redact_next {
-            out.push(REDACTED.to_string());
-            redact_next = false;
-            continue;
-        }
-        // First, since a password may itself look like `name=value` or a URL.
-        if out.last().is_some_and(|flag: &String| is_user_flag(flag))
-            && arg.contains(':')
-            && !is_web_url(arg)
-        {
-            out.push(REDACTED.to_string());
-            continue;
-        }
-        if let Some(flag) = attached_user_flag(arg) {
-            out.push(format!("{flag}{REDACTED}"));
-            continue;
-        }
-        // A `=` inside a URL (a query string) does not make it `name=value`.
-        if let Some((name, value)) = arg.split_once('=').filter(|(n, _)| !n.contains("://")) {
-            if looks_secret(name) {
-                out.push(format!("{name}={REDACTED}"));
-                continue;
-            }
-            if value.contains("://") {
-                out.push(format!("{name}={}", redact_url(value)));
-                continue;
-            }
-        }
-        if arg.contains("://") {
-            // A bare URL or DSN carries its credentials in user info or the
-            // query, which `redact_url` strips.
-            out.push(redact_url(arg));
-            continue;
-        }
-        if let Some((name, _)) = arg.split_once(':') {
-            if !arg.contains("://") && looks_secret(name) {
-                out.push(format!("{name}: {REDACTED}"));
-                continue;
-            }
-        }
-        if arg.starts_with('-') && !arg.contains('=') && looks_secret(arg) {
-            redact_next = true;
-        }
-        // An auth scheme split from its credential: `Bearer <token>`.
-        if arg.eq_ignore_ascii_case("bearer") || arg.eq_ignore_ascii_case("basic") {
-            redact_next = true;
-        }
-        out.push(arg.clone());
-    }
-    out
-}
-
-/// Redacts a shell command line the way [`redact_args`] redacts argv. The
-/// line is split on whitespace with quotes dropped, so the result is for
-/// display, not for running.
-///
-/// A secret header (`X-Api-Key: value`) spans words and the split loses where
-/// it ends, so everything after its name is withheld.
-pub(crate) fn redact_command_line(command: &str) -> String {
-    let words: Vec<String> = command
-        .split_whitespace()
-        .map(|w| w.trim_matches(|c| c == '\'' || c == '"').to_string())
-        .collect();
-    let header = words.iter().enumerate().find_map(|(at, word)| {
-        let (head, value) = word.split_once(':')?;
-        // `--header='Name:` carries the flag in front of the header.
-        let (flag, header) = head.rsplit_once('=').unwrap_or(("", head));
-        // In `--password=a:b` the flag names the secret and `a` is part of it.
-        if looks_secret(flag) {
-            return None;
-        }
-        // Not a URL (`scheme://`).
-        (!value.starts_with("//") && looks_secret(header)).then_some((at, head))
-    });
-    match header {
-        Some((at, name)) => {
-            let mut out = redact_args(&words[..at]);
-            out.push(format!("{name}: {REDACTED}"));
-            out.join(" ")
-        }
-        None => redact_args(&words).join(" "),
-    }
-}
-
-/// Strip credentials from a URL: user info, and the value of every query
-/// parameter. An unparseable URL is withheld entirely.
-fn redact_url(raw: &str) -> String {
-    let Ok(mut url) = reqwest::Url::parse(raw) else {
-        return REDACTED.to_string();
-    };
-    if !url.username().is_empty() || url.password().is_some() {
-        // Both setters only fail for URLs that cannot carry user info, in
-        // which case there is nothing to strip.
-        let _ = url.set_username("");
-        let _ = url.set_password(None);
-    }
-    if url.query().is_some() {
-        let keys: Vec<String> = url.query_pairs().map(|(k, _)| k.into_owned()).collect();
-        url.query_pairs_mut()
-            .clear()
-            .extend_pairs(keys.iter().map(|k| (k.as_str(), REDACTED)));
-    }
-    url.to_string()
-}
-
 /// Build the API view of one configured server with credentials removed.
 fn to_response(name: String, source: &str, server: McpServer) -> McpServerResponse {
     McpServerResponse {
@@ -235,8 +54,8 @@ fn to_response(name: String, source: &str, server: McpServer) -> McpServerRespon
             McpTransport::Stdio => "stdio".to_string(),
             McpTransport::Http => "http".to_string(),
         },
-        command: server.command,
-        args: redact_args(&server.args),
+        args: redact_args(&server.command, &server.args),
+        command: redact_command_line(&server.command),
         env: server
             .env
             .into_keys()
@@ -317,10 +136,6 @@ pub fn mcp_servers_routes() -> Router {
 mod tests {
     use super::*;
 
-    fn strings(items: &[&str]) -> Vec<String> {
-        items.iter().map(|s| s.to_string()).collect()
-    }
-
     #[test]
     fn env_values_are_redacted_but_names_kept() {
         let server: McpServer = serde_json::from_value(serde_json::json!({
@@ -341,58 +156,34 @@ mod tests {
     }
 
     #[test]
-    fn secret_args_are_redacted() {
-        let args = strings(&[
-            "-y",
-            "@modelcontextprotocol/server-github",
-            "--api-key",
-            "sk-live-1",
-            "--token=tok-2",
-            "OPENAI_API_KEY=sk-3",
-            "Authorization: Bearer tok-4",
-            "--port",
-            "8080",
-            "https://example.com/mcp",
-        ]);
-        let out = redact_args(&args);
-        let joined = out.join(" ");
-        for secret in ["sk-live-1", "tok-2", "sk-3", "tok-4"] {
-            assert!(!joined.contains(secret), "{secret} leaked: {joined}");
-        }
-        assert!(joined.contains("--port 8080"), "{joined}");
-        assert!(joined.contains("https://example.com/mcp"), "{joined}");
-        assert!(joined.contains("@modelcontextprotocol/server-github"));
+    fn credentials_in_command_args_and_url_are_redacted() {
+        let server: McpServer = serde_json::from_value(serde_json::json!({
+            "name": "api",
+            "command": "env TOKEN=hunter2 npx",
+            "args": ["--api-key", "hunter2", "--port", "8080"],
+            "url": "https://me:hunter2@example.com/mcp",
+        }))
+        .unwrap();
+
+        let resp = to_response("api".into(), "claude", server);
+
+        assert_eq!(resp.command, format!("env TOKEN={REDACTED} …"));
+        assert_eq!(resp.args, ["--api-key", REDACTED, "--port", "8080"]);
+        assert_eq!(resp.url.as_deref(), Some("https://example.com/mcp"));
     }
 
+    /// `-p` is a password for some programs, so the program must be known.
     #[test]
-    fn url_shaped_args_lose_their_credentials() {
-        let args = strings(&[
-            "postgresql://user:hunter2@db/app",
-            "--url=https://h/mcp?token=abc",
-            "DATABASE_URL=postgres://u:pw@h/db?sslmode=require",
-        ]);
-        let out = redact_args(&args);
-        let joined = out.join(" ");
-        for secret in ["hunter2", "abc", "pw@", "u:pw"] {
-            assert!(!joined.contains(secret), "{secret} leaked: {joined}");
-        }
-        assert_eq!(out[0], "postgresql://db/app", "{joined}");
-        assert!(out[1].starts_with("--url=https://h/mcp?token="), "{joined}");
-    }
+    fn args_are_redacted_for_the_program_they_belong_to() {
+        let server: McpServer = serde_json::from_value(serde_json::json!({
+            "name": "db",
+            "command": "/usr/bin/mysql",
+            "args": ["-phunter2", "app"],
+        }))
+        .unwrap();
 
-    #[test]
-    fn url_credentials_and_query_values_are_redacted() {
-        let out = redact_url("https://user:pass@api.example.com/mcp?api_key=abc&mode=x");
-        assert!(!out.contains("user"), "{out}");
-        assert!(!out.contains("pass"), "{out}");
-        assert!(!out.contains("abc"), "{out}");
-        assert!(out.starts_with("https://api.example.com/mcp?"), "{out}");
-        assert!(out.contains("api_key="), "{out}");
+        let resp = to_response("db".into(), "claude", server);
 
-        assert_eq!(
-            redact_url("https://example.com/mcp"),
-            "https://example.com/mcp"
-        );
-        assert_eq!(redact_url("not a url with secret"), REDACTED);
+        assert_eq!(resp.args, [&format!("-p{REDACTED}"), "app"]);
     }
 }

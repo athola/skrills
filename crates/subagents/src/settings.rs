@@ -100,7 +100,8 @@ pub fn load_file_config() -> SubagentsFileConfig {
                 Err(err) => {
                     tracing::warn!(
                         path = %path.display(),
-                        error = %err,
+                        // Not `%err`, which prints the offending line.
+                        error = err.message(),
                         "failed to parse subagents config"
                     );
                 }

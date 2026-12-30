@@ -15,6 +15,7 @@
 //! their score (matching the `MultiSignalScorer` ranking behavior).
 
 use std::collections::HashSet;
+use std::io::Write as _;
 use std::path::PathBuf;
 
 use crossterm::event::KeyCode;
@@ -122,7 +123,12 @@ impl HintPaneState {
         let mut tmp = path.clone().into_os_string();
         tmp.push(format!(".{}.tmp", std::process::id()));
         let tmp = PathBuf::from(tmp);
-        let written = std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, path));
+        // A crashed run with this process's id may have left one. Creating a
+        // new file then keeps the write from following a planted link.
+        let _ = std::fs::remove_file(&tmp);
+        let written = std::fs::File::create_new(&tmp)
+            .and_then(|mut file| file.write_all(&bytes))
+            .and_then(|()| std::fs::rename(&tmp, path));
         if written.is_err() {
             // Best effort: the write error below is what the caller needs.
             let _ = std::fs::remove_file(&tmp);
@@ -724,5 +730,26 @@ mod tests {
             finite.windows(2).all(|w| w[0] >= w[1]),
             "finite scores out of order"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pins_are_not_written_through_a_planted_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let (victim, pins) = (dir.path().join("victim"), dir.path().join("pins.json"));
+        std::fs::write(&victim, "untouched").unwrap();
+        let tmp = dir
+            .path()
+            .join(format!("pins.json.{}.tmp", std::process::id()));
+        std::os::unix::fs::symlink(&victim, &tmp).unwrap();
+        let mut state = HintPaneState::load_from_path(pins.clone()).unwrap();
+
+        state.toggle_pin("skill://a");
+
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "untouched");
+        assert!(std::fs::read_to_string(&pins)
+            .unwrap()
+            .contains("skill://a"));
+        assert!(!pins.is_symlink());
     }
 }
