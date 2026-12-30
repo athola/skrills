@@ -69,7 +69,7 @@ impl ResearchPaneState {
     /// bump `badge_count`. When the pane is **expanded**, the user
     /// is actively viewing them; they're acknowledged on next ingest.
     pub fn ingest(&mut self, snap_state: &ColdWindowState) {
-        let snap = match snap_state.current.as_deref() {
+        let snap = match snap_state.current() {
             Some(s) => s,
             None => return,
         };
@@ -97,7 +97,7 @@ impl ResearchPaneState {
         self.collapsed = !self.collapsed;
         if !self.collapsed {
             // Opening: ack everything visible.
-            if let Some(snap) = snap_state.current.as_deref() {
+            if let Some(snap) = snap_state.current() {
                 for finding in &snap.research_findings {
                     self.seen_keys.insert(finding.to_string());
                 }
@@ -179,7 +179,7 @@ impl ResearchPane {
         focused: bool,
         selected: Option<usize>,
     ) {
-        let snap = snap_state.current.as_deref();
+        let snap = snap_state.current();
         let findings: Vec<&ResearchFinding> = match snap {
             Some(s) => s.research_findings.iter().collect(),
             None => Vec::new(),

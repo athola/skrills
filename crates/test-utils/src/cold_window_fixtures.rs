@@ -8,7 +8,7 @@
 //! shapes the engine needs right now.
 
 use skrills_snapshot::{
-    Alert, HealthCheck, HealthStatus, Hint, HintCategory, LoadSample, PluginHealth,
+    Alert, HealthCheck, HealthStatus, Hint, HintCategory, HintSignals, LoadSample, PluginHealth,
     ResearchChannel, ResearchFinding, ScoredHint, TokenEntry, TokenLedger, TokenTotal,
     WindowSnapshot,
 };
@@ -285,15 +285,18 @@ pub fn sample_hint(
     ease_score: f64,
     age_days: f64,
 ) -> Hint {
-    Hint {
-        uri: uri.to_string(),
+    Hint::new(
+        uri,
         category,
-        message: format!("synthetic hint for {uri}"),
-        frequency,
-        impact,
-        ease_score,
-        age_days,
-    }
+        format!("synthetic hint for {uri}"),
+        HintSignals {
+            frequency,
+            impact,
+            ease_score,
+            age_days,
+        },
+    )
+    .expect("signals are in range")
 }
 
 /// Construct a `ScoredHint` with computed score (caller-provided).

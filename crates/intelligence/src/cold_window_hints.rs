@@ -266,18 +266,17 @@ impl Default for MultiSignalScorer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use skrills_snapshot::HintCategory;
+    use skrills_snapshot::{HintCategory, HintSignals};
 
+    /// Sets the signals directly: some tests need values that
+    /// `Hint::new` refuses.
     fn hint(uri: &str, frequency: u32, impact: f64, ease: f64, age: f64) -> Hint {
-        Hint {
-            uri: uri.to_string(),
-            category: HintCategory::Token,
-            message: "test".into(),
-            frequency,
-            impact,
-            ease_score: ease,
-            age_days: age,
-        }
+        let mut hint = Hint::new(uri, HintCategory::Token, "test", HintSignals::default()).unwrap();
+        hint.frequency = frequency;
+        hint.impact = impact;
+        hint.ease_score = ease;
+        hint.age_days = age;
+        hint
     }
 
     #[test]

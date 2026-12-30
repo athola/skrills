@@ -43,9 +43,10 @@ mod types;
 pub use kill_switch::KillSwitch;
 pub use newtypes::{BudgetCeiling, Fingerprint, LoadRatio, Score, TokenTotal};
 pub use types::{
-    Alert, AlertBand, BandError, HealthCheck, HealthStatus, Hint, HintCategory, LoadSample,
-    PluginHealth, ResearchBudget, ResearchChannel, ResearchFinding, ResearchQuota, ScoredHint,
-    Severity, TokenEntry, TokenLedger, WindowSnapshot,
+    Alert, AlertBand, AlertCounts, BandError, EmptyFingerprint, HealthCheck, HealthStatus, Hint,
+    HintCategory, HintError, HintSignals, LoadSample, PluginHealth, ResearchBudget,
+    ResearchChannel, ResearchFinding, ResearchQuota, ScoredHint, Severity, TokenEntry, TokenLedger,
+    WindowSnapshot,
 };
 
 #[cfg(test)]
@@ -558,5 +559,80 @@ mod tests {
         assert_eq!(ResearchChannel::Lobsters.short_label(), "Lobsters");
         assert_eq!(ResearchChannel::Paper.short_label(), "Paper");
         assert_eq!(ResearchChannel::Triz.short_label(), "TRIZ");
+    }
+
+    // ---------- Validated construction ----------
+
+    #[test]
+    fn an_alert_needs_a_fingerprint() {
+        let err = Alert::new("", Severity::Caution, "t", "m").expect_err("empty");
+        assert_eq!(err, EmptyFingerprint);
+
+        let mut json = serde_json::to_value(&fixture().alerts[0]).unwrap();
+        json["fingerprint"] = "".into();
+        let err = serde_json::from_value::<Alert>(json).unwrap_err();
+        assert!(err.to_string().contains("must not be empty"), "{err}");
+    }
+
+    #[test]
+    fn a_new_alert_has_no_band_and_one_tick() {
+        let alert = Alert::new("a", Severity::Status, "t", "m").unwrap();
+        assert_eq!(
+            (alert.band, alert.fired_at_ms, alert.dwell_ticks),
+            (None, 0, 1)
+        );
+    }
+
+    #[test]
+    fn hint_signals_outside_their_range_are_refused() {
+        let ok = HintSignals {
+            frequency: 1,
+            impact: 10.0,
+            ease_score: 0.0,
+            age_days: 0.0,
+        };
+        let build = |signals| Hint::new("u", HintCategory::Token, "m", signals);
+        assert!(build(ok).is_ok(), "both ends of the range are valid");
+        for bad in [-0.1, 10.1, f64::NAN, f64::INFINITY] {
+            let impact = HintSignals { impact: bad, ..ok };
+            assert_eq!(build(impact), Err(HintError::Impact), "{bad}");
+            let ease_score = HintSignals {
+                ease_score: bad,
+                ..ok
+            };
+            assert_eq!(build(ease_score), Err(HintError::EaseScore), "{bad}");
+        }
+        for bad in [-0.1, f64::NAN, f64::INFINITY] {
+            let age_days = HintSignals {
+                age_days: bad,
+                ..ok
+            };
+            assert_eq!(build(age_days), Err(HintError::AgeDays), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_hint_read_from_json_has_its_ranges_checked() {
+        let json = serde_json::to_value(&fixture().hints[0].hint).unwrap();
+        assert!(serde_json::from_value::<Hint>(json.clone()).is_ok());
+        for (field, bad) in [("impact", 11.0), ("ease_score", -1.0), ("age_days", -1.0)] {
+            let mut json = json.clone();
+            json[field] = bad.into();
+            assert!(serde_json::from_value::<Hint>(json).is_err(), "{field}");
+        }
+    }
+
+    #[test]
+    fn alert_counts_tally_each_severity() {
+        let of = |severity| Alert::new("a", severity, "t", "m").unwrap();
+        let alerts = [
+            of(Severity::Warning),
+            of(Severity::Advisory),
+            of(Severity::Advisory),
+            of(Severity::Status),
+        ];
+        let counts: AlertCounts = alerts.iter().collect();
+        assert_eq!(counts.to_string(), "W:1 C:0 A:2 S:1");
+        assert_eq!(counts.total(), 4);
     }
 }

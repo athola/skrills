@@ -175,15 +175,16 @@ mod tests {
     use skrills_test_utils::cold_window_fixtures::WindowSnapshotBuilder;
 
     fn alert(fingerprint: &str, severity: Severity) -> Alert {
-        Alert {
-            fingerprint: fingerprint.into(),
+        Alert::new(
+            fingerprint,
             severity,
-            title: format!("title-{fingerprint}"),
-            message: format!("message-{fingerprint}"),
-            band: Some(AlertBand::new(0.0, 0.0, 1.0, 0.95).expect("test fixture")),
-            fired_at_ms: 100,
-            dwell_ticks: 1,
-        }
+            format!("title-{fingerprint}"),
+            format!("message-{fingerprint}"),
+        )
+        .expect("fingerprint is not empty")
+        .with_band(AlertBand::new(0.0, 0.0, 1.0, 0.95).expect("test fixture"))
+        .with_fired_at_ms(100)
+        .with_dwell_ticks(1)
     }
 
     fn snap(alerts: Vec<Alert>) -> Arc<WindowSnapshot> {
@@ -212,7 +213,7 @@ mod tests {
         let action = AlertPane::handle_key(&mut state, KeyCode::Char('d'), 0);
         match action {
             AlertAction::WarningAcked { fingerprint } => {
-                assert!(state.acked_warnings.contains(&fingerprint));
+                assert!(state.acked_warnings().contains(&fingerprint));
             }
             other => panic!("expected WarningAcked, got {other:?}"),
         }
@@ -294,15 +295,16 @@ mod tests {
         let backend = TestBackend::new(30, 5);
         let mut terminal = Terminal::new(backend).unwrap();
         let mut state = ColdWindowState::new();
-        state.ingest(snap(vec![Alert {
-            fingerprint: "x".into(),
-            severity: Severity::Warning,
-            title: "this title is very long indeed".into(),
-            message: "m".into(),
-            band: Some(AlertBand::new(0.0, 0.0, 1.0, 0.95).expect("test")),
-            fired_at_ms: 0,
-            dwell_ticks: 1,
-        }]));
+        state.ingest(snap(vec![Alert::new(
+            "x",
+            Severity::Warning,
+            "this title is very long indeed",
+            "m",
+        )
+        .expect("fingerprint is not empty")
+        .with_band(AlertBand::new(0.0, 0.0, 1.0, 0.95).expect("test"))
+        .with_fired_at_ms(0)
+        .with_dwell_ticks(1)]));
         terminal
             .draw(|f| AlertPane::render(&state, f, f.area(), false, None))
             .unwrap();
@@ -327,15 +329,15 @@ mod tests {
         let backend = TestBackend::new(60, 5);
         let mut terminal = Terminal::new(backend).unwrap();
         let mut state = ColdWindowState::new();
-        state.ingest(snap(vec![Alert {
-            fingerprint: "z".into(),
-            severity: Severity::Advisory,
-            title: "short".into(),
-            message: "this message is long enough to overflow the available space indeed".into(),
-            band: None,
-            fired_at_ms: 0,
-            dwell_ticks: 1,
-        }]));
+        state.ingest(snap(vec![Alert::new(
+            "z",
+            Severity::Advisory,
+            "short",
+            "this message is long enough to overflow the available space indeed",
+        )
+        .expect("fingerprint is not empty")
+        .with_fired_at_ms(0)
+        .with_dwell_ticks(1)]));
         terminal
             .draw(|f| AlertPane::render(&state, f, f.area(), false, None))
             .unwrap();
@@ -362,15 +364,10 @@ mod tests {
         let backend = TestBackend::new(40, 5);
         let mut terminal = Terminal::new(backend).unwrap();
         let mut state = ColdWindowState::new();
-        state.ingest(snap(vec![Alert {
-            fingerprint: "y".into(),
-            severity: Severity::Status,
-            title: "AB".into(),
-            message: "CD".into(),
-            band: None,
-            fired_at_ms: 0,
-            dwell_ticks: 1,
-        }]));
+        state.ingest(snap(vec![Alert::new("y", Severity::Status, "AB", "CD")
+            .expect("fingerprint is not empty")
+            .with_fired_at_ms(0)
+            .with_dwell_ticks(1)]));
         terminal
             .draw(|f| AlertPane::render(&state, f, f.area(), false, None))
             .unwrap();

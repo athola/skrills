@@ -33,7 +33,42 @@ use core::fmt;
 use serde::de::{self, Deserializer, MapAccess, Visitor};
 use serde::Deserialize;
 
-use crate::types::{AlertBand, HealthStatus, HintCategory, ResearchChannel, Severity};
+use crate::newtypes::Fingerprint;
+use crate::types::{
+    is_non_negative, is_zero_to_ten, AlertBand, EmptyFingerprint, HealthStatus, HintCategory,
+    ResearchChannel, Severity,
+};
+
+/// Read `Alert.fingerprint`, refusing an empty one as `Alert::new` does.
+pub(crate) fn non_empty_fingerprint<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Fingerprint, D::Error> {
+    let fingerprint = Fingerprint::deserialize(deserializer)?;
+    if fingerprint.as_str().is_empty() {
+        return Err(de::Error::custom(EmptyFingerprint));
+    }
+    Ok(fingerprint)
+}
+
+/// Read a number that must be within 0 to 10.
+pub(crate) fn zero_to_ten<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
+    let value = f64::deserialize(deserializer)?;
+    if !is_zero_to_ten(value) {
+        return Err(de::Error::custom(format_args!(
+            "{value} is not within 0-10"
+        )));
+    }
+    Ok(value)
+}
+
+/// Read a number that must be finite and not negative.
+pub(crate) fn non_negative<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
+    let value = f64::deserialize(deserializer)?;
+    if !is_non_negative(value) {
+        return Err(de::Error::custom(format_args!("{value} is negative")));
+    }
+    Ok(value)
+}
 
 /// Read either a bare string or a `{"kind": "..."}` map and resolve
 /// the discriminator into `T` via `from_str`. Forward-compatible with

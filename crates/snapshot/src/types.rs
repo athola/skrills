@@ -154,6 +154,17 @@ impl Severity {
         }
     }
 
+    /// CSS class of this tier in the browser surface.
+    #[must_use]
+    pub fn css_class(&self) -> &'static str {
+        match self {
+            Self::Warning => "warning",
+            Self::Caution => "caution",
+            Self::Advisory => "advisory",
+            Self::Status => "status",
+        }
+    }
+
     /// Sort rank used by alert renderers (lower rank surfaces first).
     /// Warning < Caution < Advisory < Status.
     #[must_use]
@@ -285,9 +296,15 @@ impl AlertBand {
 }
 
 /// A single alert raised by the alert policy.
+///
+/// Built with [`Alert::new`], which refuses an empty fingerprint: alerts
+/// are grouped by it, so two without one would count as the same alert.
+/// Deserializing refuses it too.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct Alert {
     /// Stable identifier for grouping and dedup.
+    #[serde(deserialize_with = "crate::serde_impls::non_empty_fingerprint")]
     pub fingerprint: Fingerprint,
     /// Severity tier.
     pub severity: Severity,
@@ -301,6 +318,111 @@ pub struct Alert {
     pub fired_at_ms: u64,
     /// How many consecutive ticks the underlying condition has held.
     pub dwell_ticks: u32,
+}
+
+/// The fingerprint given to [`Alert::new`] was empty.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EmptyFingerprint;
+
+impl core::fmt::Display for EmptyFingerprint {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "Alert: fingerprint must not be empty")
+    }
+}
+
+impl std::error::Error for EmptyFingerprint {}
+
+impl Alert {
+    /// An alert without a band, first fired at 0 and seen for one tick.
+    pub fn new(
+        fingerprint: impl Into<Fingerprint>,
+        severity: Severity,
+        title: impl Into<String>,
+        message: impl Into<String>,
+    ) -> Result<Self, EmptyFingerprint> {
+        let fingerprint = fingerprint.into();
+        if fingerprint.as_str().is_empty() {
+            return Err(EmptyFingerprint);
+        }
+        Ok(Self {
+            fingerprint,
+            severity,
+            title: title.into(),
+            message: message.into(),
+            band: None,
+            fired_at_ms: 0,
+            dwell_ticks: 1,
+        })
+    }
+
+    /// Set the threshold band of a value-driven alert.
+    #[must_use]
+    pub fn with_band(mut self, band: AlertBand) -> Self {
+        self.band = Some(band);
+        self
+    }
+
+    /// Set when the alert first fired, in UNIX milliseconds.
+    #[must_use]
+    pub fn with_fired_at_ms(mut self, fired_at_ms: u64) -> Self {
+        self.fired_at_ms = fired_at_ms;
+        self
+    }
+
+    /// Set how many consecutive ticks the condition has held.
+    #[must_use]
+    pub fn with_dwell_ticks(mut self, dwell_ticks: u32) -> Self {
+        self.dwell_ticks = dwell_ticks;
+        self
+    }
+}
+
+/// How many alerts there are of each severity.
+///
+/// Displays as `W:1 C:0 A:2 S:0`, the form both status bars show.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct AlertCounts {
+    /// Warning-tier count.
+    pub warning: usize,
+    /// Caution-tier count.
+    pub caution: usize,
+    /// Advisory-tier count.
+    pub advisory: usize,
+    /// Status-tier count.
+    pub status: usize,
+}
+
+impl AlertCounts {
+    /// Total count across all tiers.
+    #[must_use]
+    pub fn total(&self) -> usize {
+        self.warning + self.caution + self.advisory + self.status
+    }
+}
+
+impl<'a> FromIterator<&'a Alert> for AlertCounts {
+    fn from_iter<I: IntoIterator<Item = &'a Alert>>(alerts: I) -> Self {
+        let mut counts = Self::default();
+        for alert in alerts {
+            match alert.severity {
+                Severity::Warning => counts.warning += 1,
+                Severity::Caution => counts.caution += 1,
+                Severity::Advisory => counts.advisory += 1,
+                Severity::Status => counts.status += 1,
+            }
+        }
+        counts
+    }
+}
+
+impl core::fmt::Display for AlertCounts {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(
+            f,
+            "W:{} C:{} A:{} S:{}",
+            self.warning, self.caution, self.advisory, self.status
+        )
+    }
 }
 
 /// Categories for hints; mirrors the recommender's signal taxonomy.
@@ -338,7 +460,11 @@ impl HintCategory {
 }
 
 /// A raw hint produced by the intelligence crate's recommender.
+///
+/// Built with [`Hint::new`], which checks the ranges below.
+/// Deserializing checks them too.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct Hint {
     /// Skill or plugin URI the hint targets.
     pub uri: String,
@@ -349,11 +475,96 @@ pub struct Hint {
     /// How often this hint surfaces (frequency signal).
     pub frequency: u32,
     /// Estimated impact magnitude (0.0-10.0).
+    #[serde(deserialize_with = "crate::serde_impls::zero_to_ten")]
     pub impact: f64,
     /// Estimated remediation ease (0.0-10.0; higher = easier).
+    #[serde(deserialize_with = "crate::serde_impls::zero_to_ten")]
     pub ease_score: f64,
-    /// Age in days since the underlying signal first appeared.
+    /// Age in days since the underlying signal first appeared; not negative.
+    #[serde(deserialize_with = "crate::serde_impls::non_negative")]
     pub age_days: f64,
+}
+
+/// The numbers a [`Hint`] is ranked by. Named, because three of the four
+/// share a type; see the fields of `Hint` for their meaning and range.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct HintSignals {
+    /// How often the hint surfaces.
+    pub frequency: u32,
+    /// Impact, 0.0 to 10.0.
+    pub impact: f64,
+    /// Remediation ease, 0.0 to 10.0.
+    pub ease_score: f64,
+    /// Age in days, 0.0 or more.
+    pub age_days: f64,
+}
+
+/// A number given to [`Hint::new`] was outside its range or not finite.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HintError {
+    /// `impact` was not within 0.0 to 10.0.
+    Impact,
+    /// `ease_score` was not within 0.0 to 10.0.
+    EaseScore,
+    /// `age_days` was negative or not finite.
+    AgeDays,
+}
+
+impl core::fmt::Display for HintError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Impact => write!(f, "Hint: impact must be within 0-10"),
+            Self::EaseScore => write!(f, "Hint: ease_score must be within 0-10"),
+            Self::AgeDays => write!(f, "Hint: age_days must be finite and not negative"),
+        }
+    }
+}
+
+impl std::error::Error for HintError {}
+
+impl Hint {
+    /// Build a hint, checking each signal's range.
+    pub fn new(
+        uri: impl Into<String>,
+        category: HintCategory,
+        message: impl Into<String>,
+        signals: HintSignals,
+    ) -> Result<Self, HintError> {
+        let HintSignals {
+            frequency,
+            impact,
+            ease_score,
+            age_days,
+        } = signals;
+        if !is_zero_to_ten(impact) {
+            return Err(HintError::Impact);
+        }
+        if !is_zero_to_ten(ease_score) {
+            return Err(HintError::EaseScore);
+        }
+        if !is_non_negative(age_days) {
+            return Err(HintError::AgeDays);
+        }
+        Ok(Self {
+            uri: uri.into(),
+            category,
+            message: message.into(),
+            frequency,
+            impact,
+            ease_score,
+            age_days,
+        })
+    }
+}
+
+/// Whether `value` is within 0.0 to 10.0; false for NaN.
+pub(crate) fn is_zero_to_ten(value: f64) -> bool {
+    (0.0..=10.0).contains(&value)
+}
+
+/// Whether `value` is finite and not negative.
+pub(crate) fn is_non_negative(value: f64) -> bool {
+    value.is_finite() && value >= 0.0
 }
 
 /// A hint with its computed score, ready for ranked display.
@@ -399,6 +610,18 @@ impl ResearchChannel {
             Self::Lobsters => "Lobsters",
             Self::Paper => "Paper",
             Self::Triz => "TRIZ",
+        }
+    }
+
+    /// CSS class of this channel in the browser surface.
+    #[must_use]
+    pub fn css_class(&self) -> &'static str {
+        match self {
+            Self::GitHub => "github",
+            Self::HackerNews => "hn",
+            Self::Lobsters => "lobsters",
+            Self::Paper => "paper",
+            Self::Triz => "triz",
         }
     }
 }

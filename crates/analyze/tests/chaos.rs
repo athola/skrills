@@ -62,7 +62,11 @@ fn monotonic_ramp_emits_at_most_one_alert_per_tier() {
     // fire at most once. Hysteresis prevents downgrade-flapping.
     let engine = ColdWindowEngine::with_strategies(
         Box::new(LoadAwareCadence::new()),
-        Box::new(LayeredAlertPolicy::new(BudgetCeiling::new(80_000)).with_min_dwell(2)),
+        Box::new(
+            LayeredAlertPolicy::new(BudgetCeiling::new(80_000))
+                .try_with_min_dwell(2)
+                .unwrap(),
+        ),
         default_hint_scorer(),
         Box::new(FieldwiseDiff::new()),
     );
@@ -132,7 +136,11 @@ fn monotonic_ramp_emits_at_most_one_alert_per_tier() {
 fn transitions_for(stream: Vec<WindowSnapshot>) -> std::collections::HashMap<Fingerprint, usize> {
     let engine = ColdWindowEngine::with_strategies(
         Box::new(LoadAwareCadence::new()),
-        Box::new(LayeredAlertPolicy::new(BudgetCeiling::new(80_000)).with_min_dwell(2)),
+        Box::new(
+            LayeredAlertPolicy::new(BudgetCeiling::new(80_000))
+                .try_with_min_dwell(2)
+                .unwrap(),
+        ),
         default_hint_scorer(),
         Box::new(FieldwiseDiff::new()),
     );
@@ -184,7 +192,11 @@ fn chaos_stream_eventually_fires_at_least_one_alert() {
     // through every tier.
     let engine = ColdWindowEngine::with_strategies(
         Box::new(LoadAwareCadence::new()),
-        Box::new(LayeredAlertPolicy::new(BudgetCeiling::new(80_000)).with_min_dwell(2)),
+        Box::new(
+            LayeredAlertPolicy::new(BudgetCeiling::new(80_000))
+                .try_with_min_dwell(2)
+                .unwrap(),
+        ),
         default_hint_scorer(),
         Box::new(FieldwiseDiff::new()),
     );
@@ -217,7 +229,11 @@ fn alert_severities_progress_monotonically_in_chaos_stream() {
         Box::new(LoadAwareCadence::new()),
         // min_dwell 1 to keep the test fast; SC7 still holds because
         // hysteresis bands remain in effect.
-        Box::new(LayeredAlertPolicy::new(BudgetCeiling::new(80_000)).with_min_dwell(1)),
+        Box::new(
+            LayeredAlertPolicy::new(BudgetCeiling::new(80_000))
+                .try_with_min_dwell(1)
+                .unwrap(),
+        ),
         default_hint_scorer(),
         Box::new(FieldwiseDiff::new()),
     );

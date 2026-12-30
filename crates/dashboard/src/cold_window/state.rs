@@ -16,24 +16,24 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use skrills_snapshot::{Alert, Fingerprint, Severity, WindowSnapshot};
+use skrills_snapshot::{Alert, AlertCounts, Fingerprint, Severity, WindowSnapshot};
 
 /// View-side state used by the cold-window TUI panes.
 #[derive(Debug, Default, Clone)]
 pub struct ColdWindowState {
     /// The most recent snapshot received on the bus.
-    pub current: Option<Arc<WindowSnapshot>>,
+    current: Option<Arc<WindowSnapshot>>,
     /// Fingerprints of WARNING-tier alerts the user has dismissed.
     /// Stays sticky across ticks (re-firing a warning needs an
     /// alert-history clear from the policy side).
-    pub acked_warnings: HashSet<Fingerprint>,
+    acked_warnings: HashSet<Fingerprint>,
     /// Fingerprints of non-warning alerts hidden by master-ack. A
     /// fingerprint is dropped when a snapshot no longer carries it as
     /// a non-warning alert, so the alert shows again if it recurs.
-    pub acked_non_warnings: HashSet<Fingerprint>,
+    acked_non_warnings: HashSet<Fingerprint>,
     /// Whether to ring the terminal bell when a new WARNING fires.
     /// Maps to the `--no-bell` CLI flag.
-    pub bell_enabled: bool,
+    bell_enabled: bool,
     /// WARNING fingerprints in the current snapshot that have already
     /// been rung, so a standing warning rings once rather than on every
     /// tick. A fingerprint that drops out of a snapshot is forgotten, so
@@ -53,10 +53,29 @@ impl ColdWindowState {
         }
     }
 
+    /// Builder: whether a new WARNING rings the bell (`--no-bell`).
+    #[must_use]
+    pub fn with_bell(mut self, enabled: bool) -> Self {
+        self.bell_enabled = enabled;
+        self
+    }
+
+    /// The most recent snapshot received on the bus.
+    #[must_use]
+    pub fn current(&self) -> Option<&WindowSnapshot> {
+        self.current.as_deref()
+    }
+
+    /// Fingerprints of the WARNING-tier alerts the user has dismissed.
+    #[must_use]
+    pub fn acked_warnings(&self) -> &HashSet<Fingerprint> {
+        &self.acked_warnings
+    }
+
     /// Apply a new snapshot, updating the current view. Returns `true`
     /// when the caller **should ring the terminal bell**, that is,
     /// when this snapshot introduces a previously-unseen WARNING-tier
-    /// alert *and* [`Self::bell_enabled`] is set. The `bell_enabled`
+    /// alert *and* the bell is enabled. The `bell_enabled`
     /// gate is applied here, so a `true` return means ring
     /// unconditionally; the caller does not re-check the flag.
     pub fn ingest(&mut self, snapshot: Arc<WindowSnapshot>) -> bool {
@@ -153,16 +172,7 @@ impl ColdWindowState {
 
     /// Count visible alerts grouped by tier (for the status bar).
     pub fn alert_counts_by_tier(&self) -> AlertCounts {
-        let mut counts = AlertCounts::default();
-        for alert in self.visible_alerts() {
-            match alert.severity {
-                Severity::Warning => counts.warning += 1,
-                Severity::Caution => counts.caution += 1,
-                Severity::Advisory => counts.advisory += 1,
-                Severity::Status => counts.status += 1,
-            }
-        }
-        counts
+        self.visible_alerts().into_iter().collect()
     }
 
     /// Total token usage from the most recent snapshot.
@@ -174,26 +184,6 @@ impl ColdWindowState {
     }
 }
 
-/// Per-tier alert counts for the status bar.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub struct AlertCounts {
-    /// Warning-tier count.
-    pub warning: usize,
-    /// Caution-tier count.
-    pub caution: usize,
-    /// Advisory-tier count.
-    pub advisory: usize,
-    /// Status-tier count.
-    pub status: usize,
-}
-
-impl AlertCounts {
-    /// Total count across all tiers.
-    pub fn total(&self) -> usize {
-        self.warning + self.caution + self.advisory + self.status
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -201,15 +191,16 @@ mod tests {
     use skrills_test_utils::cold_window_fixtures::WindowSnapshotBuilder;
 
     fn alert(fingerprint: &str, severity: Severity, fired_at_ms: u64) -> Alert {
-        Alert {
-            fingerprint: fingerprint.into(),
+        Alert::new(
+            fingerprint,
             severity,
-            title: format!("title-{fingerprint}"),
-            message: format!("message-{fingerprint}"),
-            band: Some(AlertBand::new(0.0, 0.0, 1.0, 0.95).expect("test fixture")),
-            fired_at_ms,
-            dwell_ticks: 1,
-        }
+            format!("title-{fingerprint}"),
+            format!("message-{fingerprint}"),
+        )
+        .expect("fingerprint is not empty")
+        .with_band(AlertBand::new(0.0, 0.0, 1.0, 0.95).expect("test fixture"))
+        .with_fired_at_ms(fired_at_ms)
+        .with_dwell_ticks(1)
     }
 
     fn snapshot(version: u64, alerts: Vec<Alert>) -> Arc<WindowSnapshot> {

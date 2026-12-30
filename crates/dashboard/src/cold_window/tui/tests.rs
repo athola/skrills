@@ -12,8 +12,9 @@ use ratatui::backend::TestBackend;
 use ratatui::layout::Rect;
 use ratatui::Terminal;
 use skrills_snapshot::{
-    Alert, AlertBand, Hint, HintCategory, ResearchChannel, ResearchFinding, ResearchQuota, Score,
-    ScoredHint, Severity, TokenEntry, TokenLedger, TokenTotal, WindowSnapshot,
+    Alert, AlertBand, Hint, HintCategory, HintSignals, ResearchChannel, ResearchFinding,
+    ResearchQuota, Score, ScoredHint, Severity, TokenEntry, TokenLedger, TokenTotal,
+    WindowSnapshot,
 };
 use skrills_test_utils::cold_window_fixtures::WindowSnapshotBuilder;
 
@@ -38,25 +39,29 @@ fn rich_snapshot() -> Arc<WindowSnapshot> {
                 conversation_cache_writes: 0,
                 total: TokenTotal::new(42_000),
             })
-            .with_alerts(vec![Alert {
-                fingerprint: "w1".into(),
-                severity: Severity::Warning,
-                title: "budget pressure".into(),
-                message: "token total climbing".into(),
-                band: Some(AlertBand::new(0.0, 0.0, 1.0, 0.95).expect("band")),
-                fired_at_ms: 1_700_000_000_000,
-                dwell_ticks: 2,
-            }])
+            .with_alerts(vec![Alert::new(
+                "w1",
+                Severity::Warning,
+                "budget pressure",
+                "token total climbing",
+            )
+            .expect("fingerprint is not empty")
+            .with_band(AlertBand::new(0.0, 0.0, 1.0, 0.95).expect("band"))
+            .with_fired_at_ms(1_700_000_000_000)
+            .with_dwell_ticks(2)])
             .with_hints(vec![ScoredHint {
-                hint: Hint {
-                    uri: "skill://refactor".into(),
-                    category: HintCategory::Token,
-                    message: "split large skill".into(),
-                    frequency: 3,
-                    impact: 8.5,
-                    ease_score: 6.0,
-                    age_days: 1.0,
-                },
+                hint: Hint::new(
+                    "skill://refactor",
+                    HintCategory::Token,
+                    "split large skill",
+                    HintSignals {
+                        frequency: 3,
+                        impact: 8.5,
+                        ease_score: 6.0,
+                        age_days: 1.0,
+                    },
+                )
+                .expect("signals are in range"),
                 score: Score::new(0.9),
                 pinned: false,
             }])
@@ -498,24 +503,14 @@ fn open_overlay_consumes_pane_and_focus_keys() {
 fn two_warning_snapshot() -> Arc<WindowSnapshot> {
     let mut snap = (*rich_snapshot()).clone();
     snap.alerts = vec![
-        Alert {
-            fingerprint: "w-first".into(),
-            severity: Severity::Warning,
-            title: "first-alert".into(),
-            message: "m1".into(),
-            band: None,
-            fired_at_ms: 200,
-            dwell_ticks: 1,
-        },
-        Alert {
-            fingerprint: "w-second".into(),
-            severity: Severity::Warning,
-            title: "second-alert".into(),
-            message: "m2".into(),
-            band: None,
-            fired_at_ms: 100,
-            dwell_ticks: 1,
-        },
+        Alert::new("w-first", Severity::Warning, "first-alert", "m1")
+            .expect("fingerprint is not empty")
+            .with_fired_at_ms(200)
+            .with_dwell_ticks(1),
+        Alert::new("w-second", Severity::Warning, "second-alert", "m2")
+            .expect("fingerprint is not empty")
+            .with_fired_at_ms(100)
+            .with_dwell_ticks(1),
     ];
     Arc::new(snap)
 }
@@ -1199,15 +1194,10 @@ fn master_ack_key_clears_non_warning_alerts() {
     let mut s = ColdWindowState::new();
     s.ingest(Arc::new(
         WindowSnapshotBuilder::empty()
-            .with_alerts(vec![Alert {
-                fingerprint: "c1".into(),
-                severity: Severity::Caution,
-                title: "t".into(),
-                message: "m".into(),
-                band: None,
-                fired_at_ms: 1,
-                dwell_ticks: 1,
-            }])
+            .with_alerts(vec![Alert::new("c1", Severity::Caution, "t", "m")
+                .expect("fingerprint is not empty")
+                .with_fired_at_ms(1)
+                .with_dwell_ticks(1)])
             .build(),
     ));
     assert_eq!(s.visible_alerts().len(), 1);
@@ -1280,7 +1270,7 @@ fn d_acks_the_selected_warning_not_the_top_one() {
 
     handle_key(key(KeyCode::Char('j')), &mut ui, &mut s, &mut h, &mut r);
     handle_key(key(KeyCode::Char('d')), &mut ui, &mut s, &mut h, &mut r);
-    assert_eq!(s.acked_warnings.iter().collect::<Vec<_>>(), vec![&second]);
+    assert_eq!(s.acked_warnings().iter().collect::<Vec<_>>(), vec![&second]);
 }
 
 #[test]

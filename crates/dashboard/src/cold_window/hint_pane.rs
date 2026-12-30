@@ -167,7 +167,7 @@ impl HintPaneState {
     /// Filter and sort the snapshot's hints. Pinned hints sort to the
     /// top regardless of score; within each group, descending score.
     pub fn visible_hints<'a>(&self, snap_state: &'a ColdWindowState) -> Vec<&'a ScoredHint> {
-        let snap = match snap_state.current.as_deref() {
+        let snap = match snap_state.current() {
             Some(s) => s,
             None => return Vec::new(),
         };
@@ -214,6 +214,16 @@ pub enum HintAction {
         pinned: bool,
     },
 }
+
+/// Which category each digit key filters by; `0` clears the filter.
+const FILTER_KEYS: [(char, Option<HintCategory>); 6] = [
+    ('0', None),
+    ('1', Some(HintCategory::Token)),
+    ('2', Some(HintCategory::Validation)),
+    ('3', Some(HintCategory::Redundancy)),
+    ('4', Some(HintCategory::SyncDrift)),
+    ('5', Some(HintCategory::Quality)),
+];
 
 /// Stateless renderer and key handler for the hint pane.
 pub struct HintPane;
@@ -321,31 +331,14 @@ impl HintPane {
         key: KeyCode,
         selected: usize,
     ) -> HintAction {
+        if let Some((_, filter)) = FILTER_KEYS
+            .iter()
+            .find(|(digit, _)| key == KeyCode::Char(*digit))
+        {
+            pane_state.set_filter(*filter);
+            return HintAction::FilterChanged(*filter);
+        }
         match key {
-            KeyCode::Char('0') => {
-                pane_state.set_filter(None);
-                HintAction::FilterChanged(None)
-            }
-            KeyCode::Char('1') => {
-                pane_state.set_filter(Some(HintCategory::Token));
-                HintAction::FilterChanged(Some(HintCategory::Token))
-            }
-            KeyCode::Char('2') => {
-                pane_state.set_filter(Some(HintCategory::Validation));
-                HintAction::FilterChanged(Some(HintCategory::Validation))
-            }
-            KeyCode::Char('3') => {
-                pane_state.set_filter(Some(HintCategory::Redundancy));
-                HintAction::FilterChanged(Some(HintCategory::Redundancy))
-            }
-            KeyCode::Char('4') => {
-                pane_state.set_filter(Some(HintCategory::SyncDrift));
-                HintAction::FilterChanged(Some(HintCategory::SyncDrift))
-            }
-            KeyCode::Char('5') => {
-                pane_state.set_filter(Some(HintCategory::Quality));
-                HintAction::FilterChanged(Some(HintCategory::Quality))
-            }
             KeyCode::Char('P') => {
                 let visible = pane_state.visible_hints(snap_state);
                 let target = clamped_selection(selected, visible.len()).map(|idx| visible[idx]);
@@ -362,33 +355,30 @@ impl HintPane {
     }
 }
 
-/// Public so the cli can derive labels for help text without going
-/// through the trait. Thin shim over [`HintCategory::label`] (S1).
-pub fn category_label_pub(c: HintCategory) -> &'static str {
-    c.label()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::Arc;
 
     use ratatui::backend::TestBackend;
-    use skrills_snapshot::{Hint, Score, WindowSnapshot};
+    use skrills_snapshot::{Hint, HintSignals, Score, WindowSnapshot};
     use skrills_test_utils::cold_window_fixtures::WindowSnapshotBuilder;
     use tempfile::TempDir;
 
     fn hint(uri: &str, category: HintCategory, score: f64) -> ScoredHint {
         ScoredHint {
-            hint: Hint {
-                uri: uri.to_string(),
+            hint: Hint::new(
+                uri,
                 category,
-                message: format!("hint for {uri}"),
-                frequency: 1,
-                impact: 1.0,
-                ease_score: 1.0,
-                age_days: 0.0,
-            },
+                format!("hint for {uri}"),
+                HintSignals {
+                    frequency: 1,
+                    impact: 1.0,
+                    ease_score: 1.0,
+                    age_days: 0.0,
+                },
+            )
+            .expect("signals are in range"),
             score: score.into(),
             pinned: false,
         }
@@ -503,12 +493,6 @@ mod tests {
     }
 
     #[test]
-    fn category_labels_are_kebab_case_for_two_word_variants() {
-        assert_eq!(category_label_pub(HintCategory::SyncDrift), "sync-drift");
-        assert_eq!(category_label_pub(HintCategory::Token), "token");
-    }
-
-    #[test]
     fn long_hint_row_truncates_at_narrow_width() {
         // inner_width = 30 - 4 = 26
         // category "token" (5) → fixed = 15+5 = 20, available = 6
@@ -545,16 +529,18 @@ mod tests {
         // message 40 chars > 36 - 8 = 28 → truncated
         let mut snap_state = ColdWindowState::new();
         snap_state.ingest(snap(vec![ScoredHint {
-            hint: Hint {
-                uri: "sk://x".into(),
-                category: HintCategory::Token,
-                message: "this message is quite long and will overflow the remaining space here"
-                    .into(),
-                frequency: 1,
-                impact: 1.0,
-                ease_score: 1.0,
-                age_days: 0.0,
-            },
+            hint: Hint::new(
+                "sk://x",
+                HintCategory::Token,
+                "this message is quite long and will overflow the remaining space here",
+                HintSignals {
+                    frequency: 1,
+                    impact: 1.0,
+                    ease_score: 1.0,
+                    age_days: 0.0,
+                },
+            )
+            .expect("signals are in range"),
             score: Score::new(1.0),
             pinned: false,
         }]));

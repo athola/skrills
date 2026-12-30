@@ -20,36 +20,119 @@ use skrills_snapshot::{
 };
 
 /// Per-alert hysteresis state carried forward across ticks.
+///
+/// Changed only through [`AlertHistory`], so the dwell count and the
+/// cleared flag cannot disagree.
 #[derive(Debug, Clone)]
 pub struct AlertState {
-    /// First-fire wall-clock (UNIX epoch ms).
-    pub fired_at_ms: u64,
+    pub(crate) fired_at_ms: u64,
+    pub(crate) dwell_ticks: u32,
+    pub(crate) cleared: bool,
+    /// `high_clear` of the band that was last active. Separates a true
+    /// clear (the signal dropped to or below it) from a brief dip into
+    /// the hysteresis zone above it. Spec § 3.4 (B6 re-arm gate).
+    pub(crate) last_high_clear: Option<f64>,
+}
+
+impl AlertState {
+    /// When the alert first fired since its last true clear (UNIX
+    /// epoch ms).
+    #[must_use]
+    pub fn fired_at_ms(&self) -> u64 {
+        self.fired_at_ms
+    }
+
     /// How many consecutive ticks the underlying condition has held.
-    pub dwell_ticks: u32,
-    /// True after the alert has been cleared (re-armed when the
-    /// condition re-crosses the matching `*_clear` threshold in
-    /// the alert's [`skrills_snapshot::AlertBand`]).
-    pub cleared: bool,
-    /// `high_clear` value of the band that produced this alert state.
-    /// Used by [`AlertPolicy::evaluate`] to decide whether a tick
-    /// where the signal has fallen out of the firing band counts as
-    /// a *true* clear (signal dropped to or below `high_clear`) or
-    /// merely a brief dip into the hysteresis zone (between
-    /// `high_clear` and `high`). Spec § 3.4 (B6 re-arm gate).
-    pub last_high_clear: Option<f64>,
+    #[must_use]
+    pub fn dwell_ticks(&self) -> u32 {
+        self.dwell_ticks
+    }
+
+    /// Whether the condition has truly cleared since it last held.
+    #[must_use]
+    pub fn is_cleared(&self) -> bool {
+        self.cleared
+    }
 }
 
 /// Hysteresis state across all known alert fingerprints.
+///
+/// A policy calls [`Self::clear_inactive`] once per tick and then
+/// [`Self::record_active`] for every alert whose condition holds.
 #[derive(Debug, Default, Clone)]
 pub struct AlertHistory {
-    /// Per-fingerprint state.
-    pub fingerprints: HashMap<Fingerprint, AlertState>,
+    pub(crate) fingerprints: HashMap<Fingerprint, AlertState>,
 }
 
 impl AlertHistory {
     /// Construct an empty history (warmup state).
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// State of one alert, if its condition has ever held.
+    #[must_use]
+    pub fn get(&self, fingerprint: &str) -> Option<&AlertState> {
+        self.fingerprints.get(fingerprint)
+    }
+
+    /// Whether an alert that has fired is still held up by hysteresis:
+    /// `signal` is above the `high_clear` it was last active with.
+    #[must_use]
+    pub fn is_held(&self, fingerprint: &str, signal: f64, min_dwell_ticks: u32) -> bool {
+        self.get(fingerprint).is_some_and(|state| {
+            !state.cleared
+                && state.dwell_ticks >= min_dwell_ticks
+                && state.last_high_clear.is_some_and(|clear| signal > clear)
+        })
+    }
+
+    /// Clear every alert that `is_active` rejects and whose signal has
+    /// dropped to or below its `high_clear`, which restarts its dwell.
+    ///
+    /// Inside the hysteresis zone, between `high_clear` and the firing
+    /// threshold, nothing changes. Otherwise a signal bouncing there
+    /// would reset and rebuild its dwell in turn, defeating both
+    /// min-dwell and hysteresis (FAA AC 25.1322-1 § 5.3, ISA-18.2).
+    pub fn clear_inactive(&mut self, signal: f64, is_active: impl Fn(&str) -> bool) {
+        for (fingerprint, state) in &mut self.fingerprints {
+            let below_clear = state.last_high_clear.is_none_or(|clear| signal <= clear);
+            if below_clear && !is_active(fingerprint.as_str()) {
+                state.dwell_ticks = 0;
+                state.cleared = true;
+            }
+        }
+    }
+
+    /// Count one more tick on which the alert's condition holds, and
+    /// return its state. The alert should fire once
+    /// [`AlertState::dwell_ticks`] reaches `min_dwell_ticks`; the tick
+    /// that gets there sets [`AlertState::fired_at_ms`].
+    pub fn record_active(
+        &mut self,
+        fingerprint: &str,
+        high_clear: f64,
+        timestamp_ms: u64,
+        min_dwell_ticks: u32,
+    ) -> &AlertState {
+        let state = self
+            .fingerprints
+            .entry(fingerprint.into())
+            .or_insert(AlertState {
+                fired_at_ms: timestamp_ms,
+                dwell_ticks: 0,
+                cleared: false,
+                last_high_clear: None,
+            });
+        state.dwell_ticks = state.dwell_ticks.saturating_add(1);
+        state.cleared = false;
+        state.last_high_clear = Some(high_clear);
+        // Dwell restarts only on a true clear, so this is the first
+        // firing since then.
+        if state.dwell_ticks == min_dwell_ticks {
+            state.fired_at_ms = timestamp_ms;
+        }
+        state
     }
 }
 
@@ -159,6 +242,32 @@ mod tests {
     fn alert_history_starts_empty() {
         let h = AlertHistory::new();
         assert!(h.fingerprints.is_empty());
+    }
+
+    #[test]
+    fn a_dip_that_stays_above_high_clear_keeps_the_dwell() {
+        let mut history = AlertHistory::new();
+        history.record_active("a", 19.0, 1, 2);
+        history.record_active("a", 19.0, 2, 2);
+        assert!(history.is_held("a", 19.5, 2));
+
+        history.clear_inactive(19.5, |_| false);
+        let state = history.get("a").expect("tracked");
+        assert_eq!((state.dwell_ticks(), state.is_cleared()), (2, false));
+        assert_eq!(state.fired_at_ms(), 2, "fired when min-dwell was met");
+
+        history.clear_inactive(19.0, |_| false);
+        let state = history.get("a").expect("still tracked");
+        assert_eq!((state.dwell_ticks(), state.is_cleared()), (0, true));
+        assert!(!history.is_held("a", 19.5, 2));
+    }
+
+    #[test]
+    fn an_active_alert_is_never_cleared() {
+        let mut history = AlertHistory::new();
+        history.record_active("a", 19.0, 1, 1);
+        history.clear_inactive(0.0, |fingerprint| fingerprint == "a");
+        assert_eq!(history.get("a").expect("tracked").dwell_ticks(), 1);
     }
 
     #[test]

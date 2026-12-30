@@ -31,7 +31,7 @@ use parking_lot::Mutex;
 use skrills_intelligence::cold_window_hints::MultiSignalScorer;
 use skrills_snapshot::{
     Alert, AlertBand, BudgetCeiling, Hint, KillSwitch, LoadSample, PluginHealth, ResearchFinding,
-    Score, ScoredHint, Severity, TokenLedger, WindowSnapshot,
+    Score, ScoredHint, Severity, TokenEntry, TokenLedger, TokenTotal, WindowSnapshot,
 };
 
 use super::alert::LayeredAlertPolicy;
@@ -71,23 +71,23 @@ fn empty_window_snapshot_baseline() -> &'static WindowSnapshot {
 #[derive(Debug, Clone)]
 pub struct TickInput {
     /// Wall-clock timestamp at tick start (UNIX epoch milliseconds).
-    pub timestamp_ms: u64,
+    pub(crate) timestamp_ms: u64,
     /// Per-source token attribution from `analyze::tokens`.
-    pub token_ledger: TokenLedger,
+    pub(crate) token_ledger: TokenLedger,
     /// Raw hints from the recommender (pre-scoring).
-    pub raw_hints: Vec<Hint>,
+    pub(crate) raw_hints: Vec<Hint>,
     /// Plugin health reports (from `health.toml` participants).
-    pub plugin_health: Vec<PluginHealth>,
+    pub(crate) plugin_health: Vec<PluginHealth>,
     /// Plugins whose `health.toml` failed to parse this tick (FR11
     /// EC5). Each entry is translated into a `Caution`-tier alert
     /// before broadcast and excluded from `plugin_health`.
-    pub malformed_plugins: Vec<MalformedPlugin>,
+    pub(crate) malformed_plugins: Vec<MalformedPlugin>,
     /// Load sample for adaptive cadence.
-    pub load_sample: LoadSample,
+    pub(crate) load_sample: LoadSample,
     /// Research findings to attach to this tick's snapshot. The
     /// dispatcher lives outside the engine and feeds findings
     /// in here when they arrive asynchronously.
-    pub research_findings: Vec<ResearchFinding>,
+    pub(crate) research_findings: Vec<ResearchFinding>,
 }
 
 impl TickInput {
@@ -132,6 +132,20 @@ impl TickInput {
         self
     }
 
+    /// Builder: replace the per-skill entries and re-sum the ledger's
+    /// total, keeping the per-plugin and per-MCP entries.
+    pub fn with_skill_entries(mut self, entries: Vec<TokenEntry>) -> Self {
+        let ledger = &mut self.token_ledger;
+        ledger.per_skill = entries;
+        let sum: u64 = [&ledger.per_skill, &ledger.per_plugin, &ledger.per_mcp]
+            .into_iter()
+            .flatten()
+            .map(|entry| entry.tokens)
+            .sum();
+        ledger.total = TokenTotal::new(sum);
+        self
+    }
+
     /// Builder: set raw hints.
     pub fn with_raw_hints(mut self, hints: Vec<Hint>) -> Self {
         self.raw_hints = hints;
@@ -154,6 +168,31 @@ impl TickInput {
     pub fn with_research_findings(mut self, findings: Vec<ResearchFinding>) -> Self {
         self.research_findings = findings;
         self
+    }
+
+    /// Wall-clock timestamp at tick start, in UNIX milliseconds.
+    pub fn timestamp_ms(&self) -> u64 {
+        self.timestamp_ms
+    }
+
+    /// Per-source token attribution.
+    pub fn token_ledger(&self) -> &TokenLedger {
+        &self.token_ledger
+    }
+
+    /// Hints not yet scored.
+    pub fn raw_hints(&self) -> &[Hint] {
+        &self.raw_hints
+    }
+
+    /// Load sample for adaptive cadence.
+    pub fn load_sample(&self) -> LoadSample {
+        self.load_sample
+    }
+
+    /// Research findings attached to this tick.
+    pub fn research_findings(&self) -> &[ResearchFinding] {
+        &self.research_findings
     }
 }
 
@@ -464,19 +503,21 @@ impl ColdWindowEngine {
             // though the gate logic is just elapsed > budget.
             let high = (elapsed_ms.max(budget_ms + 1)) as f64;
             let band = AlertBand::new(0.0, 0.0, high, budget_ms as f64).ok();
-            alerts.push(Alert {
-                fingerprint: "tick-budget-overrun".into(),
+            let mut alert = Alert::new(
+                "tick-budget-overrun",
                 severity,
-                title: "Tick budget overrun".into(),
-                message: format!(
+                "Tick budget overrun",
+                format!(
                     "tick exceeded budget: elapsed_ms={elapsed_ms} budget_ms={budget_ms} \
                      consecutive_overruns={}",
                     state.consecutive_overruns
                 ),
-                band,
-                fired_at_ms: timestamp_ms,
-                dwell_ticks: state.consecutive_overruns,
-            });
+            )
+            .expect("fingerprint is not empty")
+            .with_fired_at_ms(timestamp_ms)
+            .with_dwell_ticks(state.consecutive_overruns);
+            alert.band = band;
+            alerts.push(alert);
         } else {
             state.consecutive_overruns = 0;
         }
@@ -619,7 +660,11 @@ mod tests {
         // (65K crosses the 64K warning floor).
         let engine = ColdWindowEngine::with_strategies(
             Box::new(LoadAwareCadence::new()),
-            Box::new(LayeredAlertPolicy::new(BudgetCeiling::new(80_000)).with_min_dwell(1)),
+            Box::new(
+                LayeredAlertPolicy::new(BudgetCeiling::new(80_000))
+                    .try_with_min_dwell(1)
+                    .unwrap(),
+            ),
             default_hint_scorer(),
             Box::new(FieldwiseDiff::new()),
         );
@@ -644,7 +689,11 @@ mod tests {
     fn alert_history_persists_across_ticks() {
         let engine = ColdWindowEngine::with_strategies(
             Box::new(LoadAwareCadence::new()),
-            Box::new(LayeredAlertPolicy::new(BudgetCeiling::new(100_000)).with_min_dwell(2)),
+            Box::new(
+                LayeredAlertPolicy::new(BudgetCeiling::new(100_000))
+                    .try_with_min_dwell(2)
+                    .unwrap(),
+            ),
             default_hint_scorer(),
             Box::new(FieldwiseDiff::new()),
         );
@@ -940,17 +989,41 @@ mod tests {
         )
         .with_tick_budget(Duration::from_millis(1));
 
-        let mut last_severity: Option<Severity> = None;
-        for _ in 0..3 {
-            let snap = engine.tick(slow_input());
-            let overrun = snap
-                .alerts
-                .iter()
-                .find(|a| a.fingerprint == "tick-budget-overrun")
-                .expect("overrun alert");
-            last_severity = Some(overrun.severity);
-        }
-        assert!(matches!(last_severity, Some(Severity::Advisory)));
+        let severities: Vec<Severity> = (0..3)
+            .map(|_| {
+                let snap = engine.tick(slow_input());
+                snap.alerts
+                    .iter()
+                    .find(|a| a.fingerprint == "tick-budget-overrun")
+                    .expect("overrun alert")
+                    .severity
+            })
+            .collect();
+        assert_eq!(
+            severities,
+            [Severity::Status, Severity::Status, Severity::Advisory]
+        );
+    }
+
+    #[test]
+    fn skill_entries_replace_the_old_ones_and_the_total_is_summed_again() {
+        let entry = |source: &str, tokens| TokenEntry {
+            source: source.into(),
+            tokens,
+        };
+        let input = TickInput::empty()
+            .with_token_ledger(TokenLedger {
+                per_skill: vec![entry("skill://demo", 500)],
+                per_plugin: vec![entry("plugin://p", 20)],
+                per_mcp: vec![entry("mcp://m", 3)],
+                total: TokenTotal::new(523),
+                ..Default::default()
+            })
+            .with_skill_entries(vec![entry("skill://a", 100), entry("skill://b", 1_000)]);
+
+        let ledger = input.token_ledger();
+        assert_eq!(ledger.per_skill.len(), 2);
+        assert_eq!(ledger.total, TokenTotal::new(1_123));
     }
 
     #[test]

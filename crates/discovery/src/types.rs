@@ -1,3 +1,4 @@
+use anyhow::Context;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
@@ -282,15 +283,28 @@ impl AgentMeta {
     ///
     /// An agent with no `name` in its frontmatter is named after its file
     /// stem (`agents/rev.md` is `rev`). A read failure is a
-    /// [`DiscoveryError::Io`](crate::DiscoveryError::Io).
+    /// [`DiscoveryError::Io`](crate::DiscoveryError::Io) and frontmatter
+    /// that does not parse a
+    /// [`DiscoveryError::InvalidYaml`](crate::DiscoveryError::InvalidYaml);
+    /// both name the file.
     pub fn load_config(&self) -> Result<AgentConfig> {
-        let content = fs::read_to_string(&self.path).map_err(crate::DiscoveryError::from)?;
+        let content =
+            fs::read_to_string(&self.path).map_err(|source| crate::DiscoveryError::Io {
+                path: self.path.clone(),
+                source,
+            })?;
         let fallback_name = self
             .path
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or(&self.name);
-        parse_agent_config(&content, fallback_name)
+        let config = parse_agent(&content, fallback_name).map_err(|source| {
+            crate::DiscoveryError::InvalidYaml {
+                path: self.path.clone(),
+                source,
+            }
+        })?;
+        Ok(config)
     }
 
     /// Check if this agent requires local tool access.
@@ -443,10 +457,17 @@ fn parse_comma_list(s: &str) -> Vec<String> {
 ///
 /// Extracts YAML frontmatter and converts it to `AgentConfig`.
 pub fn parse_agent_config(content: &str, fallback_name: &str) -> Result<AgentConfig> {
+    parse_agent(content, fallback_name).context("Invalid YAML frontmatter")
+}
+
+fn parse_agent(
+    content: &str,
+    fallback_name: &str,
+) -> std::result::Result<AgentConfig, serde_norway::Error> {
     let (yaml_opt, body, _line) = skrills_validate::frontmatter::split_frontmatter(content);
 
     let raw = if let Some(yaml) = yaml_opt {
-        serde_norway::from_str::<RawAgentFrontmatter>(&yaml).map_err(crate::DiscoveryError::from)?
+        serde_norway::from_str::<RawAgentFrontmatter>(&yaml)?
     } else {
         RawAgentFrontmatter::default()
     };
@@ -1037,9 +1058,36 @@ Content."#,
         assert!(
             matches!(
                 err.downcast_ref::<crate::DiscoveryError>(),
-                Some(crate::DiscoveryError::Io(_))
+                Some(crate::DiscoveryError::Io { path, .. }) if *path == meta.path
             ),
             "{err:?}"
         );
+        assert!(
+            err.to_string().contains("/nonexistent/path/agent.md"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn agent_with_broken_frontmatter_is_an_invalid_yaml_error_naming_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("broken.md");
+        std::fs::write(&path, "---\nname: [unclosed\n---\nBody\n").unwrap();
+        let meta = AgentMeta {
+            name: "broken".to_string(),
+            path: path.clone(),
+            source: SkillSource::Codex,
+            root: dir.path().to_path_buf(),
+            hash: String::new(),
+        };
+        let err = meta.load_config().unwrap_err();
+        assert!(
+            matches!(
+                err.downcast_ref::<crate::DiscoveryError>(),
+                Some(crate::DiscoveryError::InvalidYaml { path: at, .. }) if *at == path
+            ),
+            "{err:?}"
+        );
+        assert!(err.to_string().contains("broken.md"), "{err}");
     }
 }

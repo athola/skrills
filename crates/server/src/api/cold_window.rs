@@ -39,7 +39,7 @@ use axum::response::{Html, IntoResponse};
 use axum::routing::get;
 use axum::Router;
 use futures::Stream;
-use skrills_snapshot::{ResearchChannel, ResearchQuota, Severity, WindowSnapshot};
+use skrills_snapshot::{AlertCounts, ResearchQuota, WindowSnapshot};
 use skrills_tome::dispatcher::BucketedBudget;
 use tokio::sync::{broadcast, watch};
 
@@ -74,23 +74,23 @@ impl ResearchQuotaSource for Arc<BucketedBudget> {
 #[derive(Clone)]
 pub struct ColdWindowDashboardState {
     /// Subscriber-producing handle to the engine's snapshot bus.
-    pub bus: broadcast::Sender<Arc<WindowSnapshot>>,
+    bus: broadcast::Sender<Arc<WindowSnapshot>>,
     /// Token-budget ceiling for the status bar's progress display.
-    pub budget_ceiling: u64,
+    budget_ceiling: u64,
     /// Optional static research-quota snapshot.
     ///
     /// Used as the fallback when no live `quota_source` is wired.
     /// When a source is present, the SSE loop overwrites this field
     /// per-tick from `quota_source.quota_snapshot()`.
-    pub research_quota: Option<ResearchQuota>,
+    research_quota: Option<ResearchQuota>,
     /// Optional live quota source (the dispatcher, typically). When
     /// present, the SSE loop snapshots the pair from this on every
     /// tick so the dashboard reflects drains in real time.
-    pub quota_source: Option<Arc<dyn ResearchQuotaSource>>,
+    quota_source: Option<Arc<dyn ResearchQuotaSource>>,
     /// Turns `true` when the server is stopping, which ends open SSE
     /// streams. Without it they end only when every bus sender is dropped,
     /// and the server itself holds one.
-    pub shutdown: Option<watch::Receiver<bool>>,
+    shutdown: Option<watch::Receiver<bool>>,
 }
 
 impl ColdWindowDashboardState {
@@ -109,6 +109,13 @@ impl ColdWindowDashboardState {
     /// dropped), so a graceful shutdown does not wait on a connected browser.
     pub fn with_shutdown(mut self, shutdown: watch::Receiver<bool>) -> Self {
         self.shutdown = Some(shutdown);
+        self
+    }
+
+    /// Show a fixed research quota. A live source, if one is attached,
+    /// takes precedence.
+    pub fn with_research_quota(mut self, quota: ResearchQuota) -> Self {
+        self.research_quota = Some(quota);
         self
     }
 
@@ -284,7 +291,7 @@ fn render_alert_fragment(snap: &WindowSnapshot) -> String {
     });
     let mut out = String::from("<ul>");
     for alert in sorted {
-        let class = severity_class(alert.severity);
+        let class = alert.severity.css_class();
         let label = alert.severity.short_label();
         out.push_str(&format!(
             r#"<li><span class="tier-tag {class}">{label}</span><span class="severity-{class}">{title}</span>: {message}</li>"#,
@@ -333,7 +340,7 @@ fn render_research_fragment(snap: &WindowSnapshot) -> String {
     }
     let mut out = String::from("<ul>");
     for f in &snap.research_findings {
-        let chan_class = channel_class(f.channel);
+        let chan_class = f.channel.css_class();
         let chan_label = f.channel.short_label();
         out.push_str(&format!(
             r#"<li><span class="channel-tag {chan}">{label}</span><strong>{score:.1}</strong>  <a href="{url}" target="_blank" rel="noopener noreferrer">{title}</a></li>"#,
@@ -394,19 +401,7 @@ fn render_status_fragment(
     // The CSP refuses inline style, so the fill width is one of the
     // stylesheet's `fill-N` classes, rounded to the nearest 5%.
     let bar_step = (ratio.clamp(0.0, 1.0) * 20.0).round() as u32 * 5;
-    let mut counts = [0u32; 4];
-    for a in &snap.alerts {
-        match a.severity {
-            Severity::Warning => counts[0] += 1,
-            Severity::Caution => counts[1] += 1,
-            Severity::Advisory => counts[2] += 1,
-            Severity::Status => counts[3] += 1,
-        }
-    }
-    let alerts_label = format!(
-        "W:{} C:{} A:{} S:{}",
-        counts[0], counts[1], counts[2], counts[3]
-    );
+    let alerts_label: AlertCounts = snap.alerts.iter().collect();
     // Render `available/total` so the historical "quota: 7/10"
     // contract is preserved across the SSE wire and the TUI.
     let quota_label = research_quota
@@ -426,29 +421,6 @@ fn format_token_count(n: u64) -> String {
         format!("{:.1}K", (n as f64) / 1_000.0)
     } else {
         n.to_string()
-    }
-}
-
-/// CSS class fragment for a severity tier. The user-visible short
-/// label lives on [`Severity::short_label`].
-fn severity_class(severity: Severity) -> &'static str {
-    match severity {
-        Severity::Warning => "warning",
-        Severity::Caution => "caution",
-        Severity::Advisory => "advisory",
-        Severity::Status => "status",
-    }
-}
-
-/// CSS class fragment for a research channel. The user-visible label
-/// lives on [`ResearchChannel::short_label`].
-fn channel_class(channel: ResearchChannel) -> &'static str {
-    match channel {
-        ResearchChannel::GitHub => "github",
-        ResearchChannel::HackerNews => "hn",
-        ResearchChannel::Lobsters => "lobsters",
-        ResearchChannel::Paper => "paper",
-        ResearchChannel::Triz => "triz",
     }
 }
 
@@ -476,8 +448,8 @@ fn html_escape(s: &str) -> String {
 mod tests {
     use super::*;
     use skrills_snapshot::{
-        Alert, AlertBand, Hint, HintCategory, ResearchChannel, ResearchFinding, Score, ScoredHint,
-        TokenTotal,
+        Alert, AlertBand, Hint, HintCategory, HintSignals, ResearchChannel, ResearchFinding, Score,
+        ScoredHint, Severity, TokenTotal,
     };
     use skrills_test_utils::cold_window_fixtures::WindowSnapshotBuilder;
 
@@ -617,24 +589,15 @@ mod tests {
     fn alert_fragment_sorts_warning_first() {
         let mut snap = empty_snap();
         snap.alerts = vec![
-            Alert {
-                fingerprint: "a1".into(),
-                severity: Severity::Advisory,
-                title: "advisory".into(),
-                message: "m".into(),
-                band: Some(AlertBand::new(0.0, 0.0, 1.0, 0.95).expect("test fixture")),
-                fired_at_ms: 50,
-                dwell_ticks: 1,
-            },
-            Alert {
-                fingerprint: "w1".into(),
-                severity: Severity::Warning,
-                title: "warning".into(),
-                message: "m".into(),
-                band: None,
-                fired_at_ms: 100,
-                dwell_ticks: 1,
-            },
+            Alert::new("a1", Severity::Advisory, "advisory", "m")
+                .expect("fingerprint is not empty")
+                .with_band(AlertBand::new(0.0, 0.0, 1.0, 0.95).expect("test fixture"))
+                .with_fired_at_ms(50)
+                .with_dwell_ticks(1),
+            Alert::new("w1", Severity::Warning, "warning", "m")
+                .expect("fingerprint is not empty")
+                .with_fired_at_ms(100)
+                .with_dwell_ticks(1),
         ];
         let frag = render_alert_fragment(&snap);
         let warn_idx = frag.find("warning").expect("warning label");
@@ -645,15 +608,12 @@ mod tests {
     #[test]
     fn alert_fragment_escapes_user_text() {
         let mut snap = empty_snap();
-        snap.alerts.push(Alert {
-            fingerprint: "x".into(),
-            severity: Severity::Status,
-            title: "<script>evil</script>".into(),
-            message: "&\"".into(),
-            band: None,
-            fired_at_ms: 0,
-            dwell_ticks: 1,
-        });
+        snap.alerts.push(
+            Alert::new("x", Severity::Status, "<script>evil</script>", "&\"")
+                .expect("fingerprint is not empty")
+                .with_fired_at_ms(0)
+                .with_dwell_ticks(1),
+        );
         let frag = render_alert_fragment(&snap);
         assert!(!frag.contains("<script>evil"));
         assert!(frag.contains("&lt;script&gt;"));
@@ -666,28 +626,34 @@ mod tests {
         let mut snap = empty_snap();
         snap.hints = vec![
             ScoredHint {
-                hint: Hint {
-                    uri: "low".into(),
-                    category: HintCategory::Token,
-                    message: "m".into(),
-                    frequency: 1,
-                    impact: 1.0,
-                    ease_score: 1.0,
-                    age_days: 0.0,
-                },
+                hint: Hint::new(
+                    "low",
+                    HintCategory::Token,
+                    "m",
+                    HintSignals {
+                        frequency: 1,
+                        impact: 1.0,
+                        ease_score: 1.0,
+                        age_days: 0.0,
+                    },
+                )
+                .expect("signals are in range"),
                 score: Score::new(0.1),
                 pinned: true,
             },
             ScoredHint {
-                hint: Hint {
-                    uri: "high".into(),
-                    category: HintCategory::Token,
-                    message: "m".into(),
-                    frequency: 1,
-                    impact: 1.0,
-                    ease_score: 1.0,
-                    age_days: 0.0,
-                },
+                hint: Hint::new(
+                    "high",
+                    HintCategory::Token,
+                    "m",
+                    HintSignals {
+                        frequency: 1,
+                        impact: 1.0,
+                        ease_score: 1.0,
+                        age_days: 0.0,
+                    },
+                )
+                .expect("signals are in range"),
                 score: Score::new(99.0),
                 pinned: false,
             },

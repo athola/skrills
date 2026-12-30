@@ -60,7 +60,7 @@ use crate::error::TomeResult;
 pub const DEFAULT_FINGERPRINT_TTL: Duration = Duration::from_secs(60 * 60);
 
 /// Persistent state for the token bucket. Saved on every successful
-/// dispatch and on graceful shutdown.
+/// dispatch, so there is nothing left to save at shutdown.
 ///
 /// Construction is gated through [`PersistedBucket::full`] (always
 /// valid) or [`PersistedBucket::new`] (fallible, rejects NaN/Inf,
@@ -473,8 +473,9 @@ impl BucketedBudget {
         seen.iter().any(|c| Self::channel_confidence(*c) > cand)
     }
 
-    /// Force-persist the current bucket state. Called on graceful
-    /// shutdown.
+    /// Write the current bucket state now. `try_dispatch` already saves
+    /// after every token it takes, and a refill is computed again on load,
+    /// so skipping this at shutdown loses nothing.
     pub fn flush_persistence(&self) -> TomeResult<()> {
         if let Some(path) = &self.persistence_path {
             // Hold the lock across the write, as `try_dispatch` does,

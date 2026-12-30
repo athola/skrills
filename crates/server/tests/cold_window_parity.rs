@@ -49,9 +49,9 @@ use skrills_dashboard::cold_window::{
 };
 use skrills_server::api::{cold_window_routes, ColdWindowDashboardState};
 use skrills_snapshot::{
-    Alert, AlertBand, HealthStatus, Hint, HintCategory, LoadSample, PluginHealth, ResearchChannel,
-    ResearchFinding, ResearchQuota, Score, ScoredHint, Severity, TokenEntry, TokenLedger,
-    TokenTotal, WindowSnapshot,
+    Alert, AlertBand, HealthStatus, Hint, HintCategory, HintSignals, LoadSample, PluginHealth,
+    ResearchChannel, ResearchFinding, ResearchQuota, Score, ScoredHint, Severity, TokenEntry,
+    TokenLedger, TokenTotal, WindowSnapshot,
 };
 use skrills_test_utils::cold_window_fixtures::WindowSnapshotBuilder;
 use tokio::sync::broadcast;
@@ -82,38 +82,42 @@ fn parity_snapshot() -> WindowSnapshot {
             total: TokenTotal::new(25_000),
         })
         .with_alerts(vec![
-            Alert {
-                fingerprint: "alert-token-budget".into(),
-                severity: Severity::Caution,
-                title: "TokenBudgetApproaching".into(),
-                message: "github MCP source consumes half the budget".into(),
-                band: Some(AlertBand::new(0.0, 0.0, 0.5, 0.45).expect("test fixture")),
-                fired_at_ms: 1_700_000_000_000,
-                dwell_ticks: 3,
-            },
+            Alert::new(
+                "alert-token-budget",
+                Severity::Caution,
+                "TokenBudgetApproaching",
+                "github MCP source consumes half the budget",
+            )
+            .expect("fingerprint is not empty")
+            .with_band(AlertBand::new(0.0, 0.0, 0.5, 0.45).expect("test fixture"))
+            .with_fired_at_ms(1_700_000_000_000)
+            .with_dwell_ticks(3),
             // N9: include a Warning alert so the rendered surfaces
             // both contain the WARN severity label, enabling a
             // byte-equality check between TUI and SSE outputs.
-            Alert {
-                fingerprint: "alert-budget-exceeded".into(),
-                severity: Severity::Warning,
-                title: "TokenBudgetExceeded".into(),
-                message: "github MCP source has exceeded the budget".into(),
-                band: None,
-                fired_at_ms: 1_700_000_000_001,
-                dwell_ticks: 1,
-            },
+            Alert::new(
+                "alert-budget-exceeded",
+                Severity::Warning,
+                "TokenBudgetExceeded",
+                "github MCP source has exceeded the budget",
+            )
+            .expect("fingerprint is not empty")
+            .with_fired_at_ms(1_700_000_000_001)
+            .with_dwell_ticks(1),
         ])
         .with_hints(vec![ScoredHint {
-            hint: Hint {
-                uri: "skill://demo-redundant".into(),
-                category: HintCategory::Redundancy,
-                message: "ManifestValidationDuplicate".into(),
-                frequency: 5,
-                impact: 7.0,
-                ease_score: 4.0,
-                age_days: 2.0,
-            },
+            hint: Hint::new(
+                "skill://demo-redundant",
+                HintCategory::Redundancy,
+                "ManifestValidationDuplicate",
+                HintSignals {
+                    frequency: 5,
+                    impact: 7.0,
+                    ease_score: 4.0,
+                    age_days: 2.0,
+                },
+            )
+            .expect("signals are in range"),
             score: Score::new(12.5),
             pinned: false,
         }])
@@ -215,13 +219,8 @@ fn flatten_buffer(backend: &TestBackend) -> String {
 /// fragments stripped of their tags and decoded entities.
 async fn render_browser_text(snap: Arc<WindowSnapshot>) -> String {
     let (tx, _keep_rx) = broadcast::channel(16);
-    let dash_state = ColdWindowDashboardState {
-        bus: tx.clone(),
-        budget_ceiling: BUDGET,
-        research_quota: Some(ResearchQuota::new(3, 10)),
-        quota_source: None,
-        shutdown: None,
-    };
+    let dash_state = ColdWindowDashboardState::new(tx.clone(), BUDGET)
+        .with_research_quota(ResearchQuota::new(3, 10));
     let app = cold_window_routes(dash_state);
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

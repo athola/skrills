@@ -135,10 +135,8 @@ pub(super) fn shutdown_signalled(
 pub(super) fn initial_pane_states(
     opts: TuiOptions,
 ) -> (ColdWindowState, HintPaneState, ResearchPaneState) {
-    let mut snap_state = ColdWindowState::new();
-    snap_state.bell_enabled = opts.bell_enabled;
     (
-        snap_state,
+        ColdWindowState::new().with_bell(opts.bell_enabled),
         HintPaneState::with_default_persistence(),
         ResearchPaneState::default(),
     )

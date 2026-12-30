@@ -161,8 +161,7 @@ fn focused_list_len(
         FocusTarget::Alerts => snap_state.visible_alerts().len(),
         FocusTarget::Hints => hint_state.visible_hints(snap_state).len(),
         FocusTarget::Research => snap_state
-            .current
-            .as_deref()
+            .current()
             .map(|s| s.research_findings.len())
             .unwrap_or(0),
     }
@@ -288,7 +287,7 @@ fn detail_overlay(
             })
         }
         FocusTarget::Research => {
-            let snap = snap_state.current.as_deref()?;
+            let snap = snap_state.current()?;
             let findings = &snap.research_findings;
             let finding = findings.get(crate::cold_window::focus::clamped_selection(
                 index,

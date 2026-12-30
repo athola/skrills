@@ -79,13 +79,9 @@ fn build_line<'a>(
     research_quota: Option<ResearchQuota>,
     budget_ceiling: u64,
 ) -> Line<'a> {
-    let cadence_label = cadence_label(state.current.as_deref());
+    let cadence_label = cadence_label(state.current());
     let token_label = token_label(state.token_total(), budget_ceiling);
-    let counts = state.alert_counts_by_tier();
-    let alerts_label = format!(
-        "W:{} C:{} A:{} S:{}",
-        counts.warning, counts.caution, counts.advisory, counts.status,
-    );
+    let alerts_label = state.alert_counts_by_tier().to_string();
     // Render `available/total` so the "quota: 7/10"
     // visual contract holds even though the newtype stores `used`.
     let quota_label = research_quota
@@ -293,15 +289,11 @@ mod tests {
     #[test]
     fn alert_counts_appear_in_label() {
         let mut state = ColdWindowState::new();
-        let alert = Alert {
-            fingerprint: "w1".into(),
-            severity: Severity::Warning,
-            title: "t".into(),
-            message: "m".into(),
-            band: Some(AlertBand::new(0.0, 0.0, 1.0, 0.95).expect("test fixture")),
-            fired_at_ms: 0,
-            dwell_ticks: 1,
-        };
+        let alert = Alert::new("w1", Severity::Warning, "t", "m")
+            .expect("fingerprint is not empty")
+            .with_band(AlertBand::new(0.0, 0.0, 1.0, 0.95).expect("test fixture"))
+            .with_fired_at_ms(0)
+            .with_dwell_ticks(1);
         let snap = Arc::new(
             WindowSnapshotBuilder::empty()
                 .with_alerts(vec![alert])

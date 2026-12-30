@@ -12,11 +12,9 @@
 //! stream, first paint = HTML byte arrival) and assert
 //! the elapsed time is under 1 s.
 //!
-//! SC3 (TUI startup) needs a real crossterm raw-mode loop, which is
-//! not yet wired up (the TUI panes are library code, not a
-//! launchable binary). Tracking is via the `#[ignore]`-marked
-//! placeholder below; the assertion lands when the TUI
-//! integration crate ships.
+//! SC3 is checked in [`cold_window_tui_startup_under_five_hundred_ms`]
+//! by drawing the first snapshot off the bus into a `TestBackend`. The
+//! crossterm loop adds only raw-mode setup, which needs a TTY.
 
 #![cfg(feature = "http-transport")]
 
