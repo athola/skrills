@@ -146,6 +146,15 @@ pub(super) fn check_listing<'a>(
     }
 }
 
+/// Whether a part of `path` is hidden, as `.gitignore` or `.git` are.
+///
+/// Publishing and downloading leave these out, so that a skill can be a whole
+/// repository. `..` is not hidden but wrong, and is left for the path check.
+pub fn is_hidden(path: &str) -> bool {
+    path.split('/')
+        .any(|part| part.starts_with('.') && part != "." && part != "..")
+}
+
 /// Checks that `path` is relative, stays inside its folder, hides nothing
 /// and can be created on every platform.
 pub(super) fn check_path(path: &str) -> Result<(), ContentError> {
@@ -235,6 +244,12 @@ mod tests {
         for path in ["SKILL.md", "scripts/run.sh", "a b/c.md", "\u{e9}.md"] {
             assert!(check_path(path).is_ok(), "{path:?}");
         }
+    }
+
+    #[test]
+    fn hidden_parts_are_told_from_parent_folders() {
+        assert!(is_hidden(".gitignore") && is_hidden("a/.git/config"));
+        assert!(!is_hidden("a/../b") && !is_hidden("./a") && !is_hidden("a.b/c"));
     }
 
     #[test]

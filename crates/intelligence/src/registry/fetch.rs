@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use anyhow::{bail, Context, Result};
 use serde::Deserialize;
 
-use super::content::{check_listing, SkillContent, SkillFile, MAX_FILE_BYTES};
+use super::content::{check_listing, is_hidden, SkillContent, SkillFile, MAX_FILE_BYTES};
 use super::index::{is_valid_repo, RegistryIndex, INDEX_FILE};
 use crate::github::{
     apply_github_auth, build_client, github_api_base, raw_content_base, read_body_capped,
@@ -91,7 +91,7 @@ pub async fn fetch_skill(repo: &str, commit: &str, path: &str) -> Result<SkillCo
     Ok(SkillContent::new(files)?)
 }
 
-/// The files below `folder`, with paths relative to it.
+/// The files below `folder` that are not hidden, with paths relative to it.
 fn files_under<'a>(tree: &'a Tree, folder: &str) -> Result<Vec<(&'a str, &'a TreeEntry)>> {
     let prefix = if folder.is_empty() {
         String::new()
@@ -103,6 +103,9 @@ fn files_under<'a>(tree: &'a Tree, folder: &str) -> Result<Vec<(&'a str, &'a Tre
         let Some(name) = entry.path.strip_prefix(&prefix) else {
             continue;
         };
+        if is_hidden(name) {
+            continue;
+        }
         match entry.mode.as_str() {
             "040000" => {}
             "100644" | "100755" => files.push((name, entry)),
@@ -281,6 +284,26 @@ mod tests {
                 "{reason}"
             );
         }
+    }
+
+    /// A repository that is one skill has `.gitignore` and the like.
+    #[tokio::test]
+    #[serial]
+    async fn a_skill_can_be_a_whole_repository() {
+        let (server, _guards) = github().await;
+        serve_tree(
+            &server,
+            json!([
+                blob(".gitignore", "100644", 1),
+                blob(".github/workflows/ci.yml", "100644", 1),
+                blob("SKILL.md", "100644", 5),
+            ]),
+            false,
+        )
+        .await;
+        serve(&server, &format!("/o/r/{SHA}/SKILL.md"), "hello").await;
+        let skill = fetch_skill("o/r", SHA, "").await.unwrap();
+        assert_eq!(skill.files().keys().collect::<Vec<_>>(), ["SKILL.md"]);
     }
 
     /// A listing can say 1 byte and the download send more.

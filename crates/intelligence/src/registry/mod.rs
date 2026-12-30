@@ -13,7 +13,7 @@ mod fetch;
 mod index;
 
 pub use content::{
-    ContentError, SkillContent, SkillFile, MAX_FILES, MAX_FILE_BYTES, MAX_SKILL_BYTES,
+    is_hidden, ContentError, SkillContent, SkillFile, MAX_FILES, MAX_FILE_BYTES, MAX_SKILL_BYTES,
 };
 pub use fetch::{fetch_index, fetch_skill};
 pub use index::{

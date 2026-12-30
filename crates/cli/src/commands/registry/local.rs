@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use anyhow::{bail, Context, Result};
-use skrills_intelligence::registry::{SkillContent, SkillFile, MAX_FILE_BYTES};
+use skrills_intelligence::registry::{is_hidden, SkillContent, SkillFile, MAX_FILE_BYTES};
 
 /// Files that a system or a script run leaves behind. They are no part of the
 /// skill, so they count neither as content nor as a local change.
@@ -12,16 +12,29 @@ fn is_leftover(name: &std::ffi::OsStr) -> bool {
     name == ".DS_Store" || name == "__pycache__"
 }
 
-/// Reads the skill in `dir`.
+/// Reads an installed skill. A hidden file is an error: no install wrote it,
+/// so replacing the folder would lose it.
 ///
 /// # Errors
 /// A file is a link, cannot be read, or breaks a registry rule.
 pub(super) fn read_skill(dir: &Path) -> Result<SkillContent> {
+    read(dir, |_| false)
+}
+
+/// Reads a skill to publish, without its hidden files.
+///
+/// # Errors
+/// As [`read_skill`], but for hidden files.
+pub(super) fn read_source(dir: &Path) -> Result<SkillContent> {
+    read(dir, |name| name.to_str().is_some_and(is_hidden))
+}
+
+fn read(dir: &Path, skip: impl Fn(&std::ffi::OsStr) -> bool) -> Result<SkillContent> {
     let mut files = BTreeMap::new();
     let walker = walkdir::WalkDir::new(dir)
         .min_depth(1)
         .into_iter()
-        .filter_entry(|e| !is_leftover(e.file_name()));
+        .filter_entry(|e| !is_leftover(e.file_name()) && !skip(e.file_name()));
     for entry in walker {
         let entry = entry.with_context(|| format!("could not read {}", dir.display()))?;
         if entry.file_type().is_dir() {
@@ -116,6 +129,7 @@ mod tests {
 
         std::fs::write(dir.path().join(".env"), "x").unwrap();
         assert!(read_skill(dir.path()).is_err());
+        assert_eq!(read_source(dir.path()).unwrap().digest(), before.digest());
     }
 
     #[cfg(unix)]

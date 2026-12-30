@@ -8,7 +8,7 @@ use serde::Serialize;
 use skrills_intelligence::registry::{is_valid_repo, RegistryIndex, Release, SkillContent};
 use skrills_validate::{validate_skill, ValidationTarget};
 
-use super::local::{check_identity, read_skill};
+use super::local::{check_identity, read_source};
 use super::Source;
 use crate::cli::PublishArgs;
 
@@ -115,7 +115,7 @@ fn add(
     version: Option<String>,
     download: impl FnOnce(&str, &str, &str) -> Result<SkillContent>,
 ) -> Result<(String, Release)> {
-    let local = read_skill(dir)?;
+    let local = read_source(dir)?;
     let name = dir
         .file_name()
         .and_then(|n| n.to_str())
@@ -248,7 +248,7 @@ mod tests {
     }
 
     fn publish(index: &mut RegistryIndex, dir: &Path, version: Option<&str>) -> Result<Release> {
-        let served = read_skill(dir)?;
+        let served = read_source(dir)?;
         add(
             index,
             dir,
@@ -269,7 +269,7 @@ mod tests {
         assert_eq!(publish(&mut index, &dir, Some("2")).unwrap().version, "2");
         assert!(publish(&mut index, &dir, None).is_err(), "1.2.0 exists");
         let (_, release) = index.resolve("alpha", None).unwrap();
-        assert_eq!(release.sha256, read_skill(&dir).unwrap().digest());
+        assert_eq!(release.sha256, read_source(&dir).unwrap().digest());
 
         let (_tmp, dir) = skill("description: Reviews code\n");
         let mut index = RegistryIndex::default();
@@ -282,7 +282,7 @@ mod tests {
     #[test]
     fn a_skill_that_is_not_what_github_serves_is_refused() {
         let (_tmp, dir) = skill("description: Reviews code\n");
-        let served = read_skill(&dir).unwrap();
+        let served = read_source(&dir).unwrap();
         std::fs::write(dir.join("extra.md"), "not pushed").unwrap();
         let mut index = RegistryIndex::default();
         let error = add(&mut index, &dir, "o/r", "alpha", COMMIT, None, |_, _, _| {

@@ -716,8 +716,8 @@ nothing.
 Run it again to update, with the same `--target`: it shows which files change.
 A folder you edited, one that no registry install created, and an update that
 comes from another repository are refused; move the folder away first. Files may
-not be links, hidden, or larger than 1 MiB; a skill has at most 200 files and
-5 MiB.
+not be links or larger than 1 MiB; a skill has at most 200 files and 5 MiB.
+Hidden files, such as `.gitignore`, are left out.
 
 #### outdated
 

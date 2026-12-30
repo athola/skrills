@@ -93,7 +93,7 @@ each issue as an annotation on the file:
 - uses: actions/checkout@v7
 - uses: athola/skrills/.github/actions/validate-skills@v0.9.0
   with:
-    targets: codex,copilot
+    targets: all
     strict: true
     path: skills/
 ```
@@ -106,8 +106,11 @@ each issue as an annotation on the file:
 | `version` | `latest` | The skrills release to install, without the `v` |
 
 The outputs `total`, `errors` and `warnings` hold the counts. The action needs
-`jq`, which GitHub-hosted runners have. A list in `targets` needs a release
-after 0.10.0; earlier ones take one value.
+`jq`, which GitHub-hosted runners have.
+
+A list, such as `targets: codex,copilot`, needs the action itself at a release
+after 0.10.0: the `@` part of `uses`, not the `version` input. Earlier ones
+take one value.
 
 ## MCP Tool
 

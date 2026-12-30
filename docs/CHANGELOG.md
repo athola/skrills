@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **NEW: community skill registry (#206)**: `skrills search-marketplace`, `install`, `outdated` and `publish` work with an index in a GitHub repository, set with `--registry` or `SKRILLS_REGISTRY`; none is built in. The index pins every release to a commit and a SHA-256 of the files. `install` lists the files, marks scripts and asks; it refuses files that do not match, a skill that does not validate, a folder you edited, and an update from another repository. `publish` edits a checkout of the index, for a pull request. The commands are not MCP tools. See ADR 0011. Library: `skrills_intelligence::registry`.
+- **NEW: community skill registry (#206)**: `skrills search-marketplace`, `install`, `outdated` and `publish` work with an index in a GitHub repository, set with `--registry` or `SKRILLS_REGISTRY`; none is built in. The index pins every release to a commit and a SHA-256 of the files. `install` lists the files, marks scripts and asks; it refuses files that do not match, a skill that does not validate, a folder you edited, and an update from another repository. `publish` edits a checkout of the index, for a pull request; hidden files such as `.gitignore` are left out. The commands are not MCP tools. See ADR 0011. Library: `skrills_intelligence::registry`.
 
 - **validate-skills action (#213)**: `targets` takes a comma-separated list, such as `codex,copilot`, and an unknown name fails the job. The book documents the inputs and outputs.
 
