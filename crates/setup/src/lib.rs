@@ -167,9 +167,15 @@ fn setup_state() -> SetupState {
 
 /// Detects if this is the first run (no setup for any client).
 ///
-/// Fails when no client is known to be set up and a config that may hold a
-/// registration cannot be read or parsed.
+/// A client whose config cannot be read or parsed counts as not set up. Use
+/// [`check_first_run`] to be told about it instead.
 pub fn is_first_run() -> Result<bool> {
+    Ok(setup_state().done.is_empty())
+}
+
+/// [`is_first_run`], but fails when no client is known to be set up and a
+/// config that may hold a registration cannot be read or parsed.
+pub fn check_first_run() -> Result<bool> {
     let state = setup_state();
     if !state.done.is_empty() {
         return Ok(false);

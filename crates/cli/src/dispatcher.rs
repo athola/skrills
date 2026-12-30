@@ -96,7 +96,7 @@ pub fn run() -> Result<()> {
     // ends. With stdout piped (a script, `--format json | jq`, CI) its banner
     // would land in the captured output ahead of the document.
     if !is_serve && !is_setup && !is_batch && is_interactive_terminal() {
-        let first_run = skrills_setup::is_first_run().unwrap_or_else(|e| {
+        let first_run = skrills_setup::check_first_run().unwrap_or_else(|e| {
             eprintln!("Warning: cannot tell whether skrills is set up:\n{e:#}");
             false
         });

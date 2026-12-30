@@ -13,6 +13,7 @@ pub use claude_parser::{parse_claude_command_history, parse_claude_sessions};
 pub use cli_dirs::CliDirs;
 pub use codex_parser::{
     parse_codex_command_history, parse_codex_sessions, parse_codex_skills_history,
+    read_codex_skills_history,
 };
 pub use loads::{
     installed_skill_identity, skill_identity, skill_load_names, Harness, LoadScanner, SkillLoad,
