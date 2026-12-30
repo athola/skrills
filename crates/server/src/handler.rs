@@ -429,6 +429,12 @@ impl ServerHandler for SkillService {
             match canonical_name.as_str() {
                 "create-skill" => self.create_skill_tool(args).await,
                 "search-skills-github" => self.search_skills_github_tool(args).await,
+                "list-marketplaces" => self.list_marketplaces_tool().await,
+                "search-marketplace" => self.search_marketplace_tool(args).await,
+                "preview-skill" => self.preview_skill_tool(args).await,
+                "install-skill" => self.install_skill_tool(args).await,
+                "outdated-skills" => self.outdated_skills_tool().await,
+                "publish-skill" => self.publish_skill_tool(args).await,
                 // Research tools (async, require HTTP calls to external APIs)
                 "search-papers" => self.search_papers_tool(args).await,
                 "search-discussions" => self.search_discussions_tool(args).await,
@@ -1484,6 +1490,128 @@ mod tests {
         result.is_error != Some(true)
     }
 
+    /// A home whose user added a marketplace on disk, `team`, with the skill
+    /// `alpha`. There is no network: only tests in `skrills-intelligence` can
+    /// put another server in GitHub's place.
+    fn marketplace_home(temp: &tempfile::TempDir) -> Vec<skrills_test_utils::EnvVarGuard> {
+        let mut env = sync_home(temp);
+        env.push(set_env_var("SKRILLS_OFFLINE", Some("1")));
+        let index = temp.path().join("index");
+        put(
+            index.join("skills.toml"),
+            &format!(
+                "name = \"team\"\n[skills.alpha]\ndescription = \"Finds bugs\"\nrepo = \"o/r\"\n\
+                 path = \"alpha\"\n[[skills.alpha.releases]]\nversion = \"1.0.0\"\n\
+                 commit = \"{}\"\nsha256 = \"{}\"\n",
+                "a".repeat(40),
+                "b".repeat(64)
+            ),
+        );
+        put(
+            temp.path().join(".skrills/marketplaces.toml"),
+            &format!("[marketplaces.team]\nsource = {index:?}\n"),
+        );
+        env
+    }
+
+    fn message(
+        temp: &tempfile::TempDir,
+        name: &'static str,
+        args: serde_json::Value,
+    ) -> (bool, String) {
+        match call(build_service(temp), name, args) {
+            Ok(CallToolResponse::Complete(result)) => {
+                let text = result.content.iter().filter_map(|c| c.as_text());
+                let text = text.map(|t| t.text.as_str()).collect();
+                (result.is_error != Some(true), text)
+            }
+            Ok(_) => panic!("{name}: expected a tool result"),
+            Err(e) => (false, e.message.to_string()),
+        }
+    }
+
+    #[test]
+    fn the_marketplaces_a_user_added_are_listed_and_searched() {
+        let _guard = test_support::env_guard();
+        let temp = tempdir().unwrap();
+        let _env = marketplace_home(&temp);
+        let result = |name, args| structured(call(build_service(&temp), name, args).unwrap());
+
+        let listed = result("list-marketplaces", json!({}));
+        assert_eq!(listed["marketplaces"][0]["name"], "team", "{listed}");
+        let found = result("search-marketplace", json!({"query": "bugs"}));
+        assert_eq!(found["total"], 1, "{found}");
+        assert_eq!(found["skills"][0]["name"], "alpha", "{found}");
+        assert_eq!(found["skills"][0]["marketplace"], "team", "{found}");
+        let none = result("outdated-skills", json!({}));
+        assert_eq!(none["skills"], json!([]), "{none}");
+    }
+
+    /// The skill is found and only its download is refused.
+    #[test]
+    fn preview_and_install_reach_the_download_and_write_nothing_without_it() {
+        let _guard = test_support::env_guard();
+        let temp = tempdir().unwrap();
+        let _env = marketplace_home(&temp);
+        for (name, args) in [
+            ("preview-skill", json!({"skill": "alpha@team"})),
+            (
+                "install-skill",
+                json!({"skill": "alpha", "targets": ["codex"], "sha256": "b".repeat(64)}),
+            ),
+        ] {
+            let (ok, text) = message(&temp, name, args);
+            assert!(!ok && text.contains("offline"), "{name}: {text}");
+        }
+        assert!(!temp.path().join(".claude/skills").exists());
+        assert!(!temp.path().join(".agents/skills").exists());
+    }
+
+    /// A client could otherwise have the server read an index, or ask a
+    /// repository, that the user never chose.
+    #[test]
+    fn a_marketplace_the_user_did_not_add_is_not_used() {
+        let _guard = test_support::env_guard();
+        let temp = tempdir().unwrap();
+        let _env = marketplace_home(&temp);
+        let index = temp.path().join("index");
+        for other in ["o/r", index.to_str().unwrap()] {
+            for (name, args) in [
+                ("preview-skill", json!({"skill": format!("alpha@{other}")})),
+                ("search-marketplace", json!({"marketplace": other})),
+                (
+                    "publish-skill",
+                    json!({"skill_dir": temp.path(), "marketplace": other}),
+                ),
+            ] {
+                let (ok, text) = message(&temp, name, args);
+                assert!(!ok, "{name} {other}: {text}");
+                // Offline would mean that it was about to ask GitHub.
+                assert!(!text.contains("offline"), "{name} {other}: {text}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_skill_to_publish_must_be_in_a_project_root() {
+        let _guard = test_support::env_guard();
+        let temp = tempdir().unwrap();
+        let _env = marketplace_home(&temp);
+        let (allowed, outside) = (temp.path().join("src"), temp.path().join("other"));
+        for dir in [&allowed, &outside] {
+            put(dir.join("SKILL.md"), "x");
+        }
+        let service = build_service(&temp).with_project_roots(vec![allowed]);
+        let error = call(
+            service,
+            "publish-skill",
+            json!({"skill_dir": outside, "marketplace": "team"}),
+        )
+        .unwrap_err();
+        assert!(error.message.contains("skill_dir"), "{}", error.message);
+        assert!(error.message.contains("project_roots"), "{}", error.message);
+    }
+
     fn files_holding(dir: &std::path::Path, needle: &str) -> Vec<std::path::PathBuf> {
         let mut found = Vec::new();
         for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
@@ -1775,6 +1903,19 @@ mod tests {
                 json!({"name": "x", "description": "d", "target_dir": outside.to_str().unwrap()}),
             ),
             ("search-skills-github", json!({})),
+            ("search-marketplace", json!({"category": 1})),
+            ("preview-skill", json!({})),
+            ("preview-skill", json!({"skill": "a", "targets": "claude"})),
+            ("preview-skill", json!({"skill": "a", "targets": []})),
+            ("preview-skill", json!({"skill": "a", "targets": ["/tmp"]})),
+            ("preview-skill", json!({"skill": "a", "version": 1})),
+            ("install-skill", json!({"skill": "a"})),
+            ("install-skill", json!({"skill": "a", "sha256": ""})),
+            ("publish-skill", json!({"skill_dir": "."})),
+            (
+                "publish-skill",
+                json!({"skill_dir": ".", "marketplace": outside.to_str().unwrap()}),
+            ),
             ("search-skills-fuzzy", json!({})),
             ("skill-diff", json!({})),
             ("validate-skills", json!({"target": "bogus"})),

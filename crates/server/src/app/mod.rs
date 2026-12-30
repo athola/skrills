@@ -13,6 +13,7 @@
 //! Keep this file under ~2500 LOC; split modules if needed.
 
 mod intelligence;
+mod marketplace;
 mod mcp_registry;
 mod offline;
 mod research;

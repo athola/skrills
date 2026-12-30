@@ -22,6 +22,7 @@ pub(crate) enum ToolCategory {
     Metrics,
     Dependency,
     Research,
+    Marketplace,
     Gateway,
 }
 
@@ -35,6 +36,8 @@ impl ToolCategory {
             | "create-skill"
             | "search-skills-github"
             | "search-skills-fuzzy" => Some(Self::Intelligence),
+            "list-marketplaces" | "search-marketplace" | "preview-skill" | "install-skill"
+            | "outdated-skills" | "publish-skill" => Some(Self::Marketplace),
             n if n.starts_with("sync") => Some(Self::Sync),
             n if n.starts_with("validate") || n.starts_with("analyze") => Some(Self::Validation),
             "skill-diff" => Some(Self::Validation),
@@ -61,6 +64,7 @@ impl ToolCategory {
             Self::Metrics => "metrics",
             Self::Dependency => "dependency",
             Self::Research => "research",
+            Self::Marketplace => "marketplace",
             Self::Gateway => "gateway",
         }
     }
@@ -172,6 +176,7 @@ mod tests {
         assert!(missing.is_empty(), "no category: {missing:?}");
         assert_eq!(registry.list_by_category("trace").len(), 4);
         assert_eq!(registry.list_by_category("research").len(), 9);
+        assert_eq!(registry.list_by_category("marketplace").len(), 6);
     }
 
     /// The listing came out in `HashMap` order and changed between runs.

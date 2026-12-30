@@ -302,7 +302,6 @@ impl SkillCache {
     }
 
     /// Invalidate the cache, forcing a rescan on the next access.
-    #[cfg(any(feature = "watch", test))]
     pub(crate) fn invalidate(&mut self) {
         self.invalidated = true;
         self.every_copy = None;

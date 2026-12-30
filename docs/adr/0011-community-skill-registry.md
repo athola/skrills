@@ -45,6 +45,31 @@ skills stay in their authors' repositories.
 - **Publishing is a pull request.** `publish` checks the skill against what
   GitHub serves and edits a local checkout of the index. It pushes nothing.
 
+## MCP
+
+An MCP server makes marketplaces work from any client, so the commands are
+tools as well: `list-marketplaces`, `search-marketplace`, `preview-skill`,
+`install-skill`, `outdated-skills` and `publish-skill`. Both call
+`skrills-marketplace`. The caller is an agent that may be following text
+someone else wrote, so the tools do less than the commands:
+
+- **No tool adds a marketplace.** Whose skills to trust is the user's choice,
+  and a description or a web page could otherwise make it.
+- **`install-skill` needs the SHA-256 that `preview-skill` gave.** This ties
+  what is written to what was shown. It is not consent: an agent can call both
+  without asking. Asking is up to the client, and the tools are annotated as
+  reading or writing so that it can. The hash covers the files, not the
+  targets.
+- **Targets are tool names.** A client cannot name a folder to write to.
+- **`publish-skill` writes only to a local index the user added**, and
+  `[serve] project_roots` limits the folder it reads. It can list a new skill
+  there, from any repository that has a checkout on the machine, and that skill
+  can then be installed. So whoever adds a local index lets an agent that may
+  call this tool put skills in it.
+
+Asking through MCP elicitation was left out. Not every client supports it, and
+one that does not would need a second way to install.
+
 ## Differences from Claude Code marketplaces
 
 - `remove` keeps installed skills, which may have been edited since.
@@ -81,4 +106,4 @@ skills stay in their authors' repositories.
 ## Metadata
 
 - Related: `crates/intelligence/src/registry/`, `crates/marketplace/`,
-  book/src/cli.md
+  `crates/server/src/app/marketplace.rs`, book/src/cli.md

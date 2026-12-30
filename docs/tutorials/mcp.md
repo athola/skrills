@@ -6,7 +6,7 @@ This tutorial shows how to use Skrills as an MCP server with Claude Code CLI and
 
 ## Overview
 
-Skrills runs as an MCP (Model Context Protocol) server, providing 36 core tools for skill management and research, plus 9 subagent and 3 gateway tools in a default build:
+Skrills runs as an MCP (Model Context Protocol) server, providing 42 core tools for skill management and research, plus 9 subagent and 3 gateway tools in a default build:
 
 - **Sync Tools**: Bidirectional sync between Claude, Codex, Copilot, and Cursor
 - **Validation Tools**: Validate skills for CLI compatibility
@@ -106,6 +106,12 @@ The most reliable way to use skrills functionality is via CLI commands. Many MCP
 | `suggest-new-skills` | `skrills suggest-new-skills` | `skrills suggest-new-skills` |
 | `sync-all` | `skrills sync-all` | `skrills sync-all --to codex` |
 | `create-skill` | `skrills create-skill` | `skrills create-skill myskill --description "..."` |
+| `list-marketplaces` | `skrills marketplace list` | `skrills marketplace list` |
+| `search-marketplace` | `skrills search-marketplace` | `skrills search-marketplace "code review"` |
+| `preview-skill` | `skrills install --dry-run` | `skrills install code-review --dry-run` |
+| `install-skill` | `skrills install` | `skrills install code-review --target claude,codex` |
+| `outdated-skills` | `skrills outdated` | `skrills outdated` |
+| `publish-skill` | `skrills publish` | `skrills publish ./my-skill --marketplace ./skills-index` |
 
 **Example: Validate skills for all CLIs**
 ```bash
@@ -145,7 +151,7 @@ Use ListMcpResourcesTool with server="skrills"
 Use ReadMcpResourceTool with server="skrills" and uri="skill://skrills/claude/my-skill"
 ```
 
-## Available MCP Tools (36 Total)
+## Available MCP Tools (42 Total)
 
 Run `skrills serve --list-tools` to see all available tools.
 
@@ -186,6 +192,19 @@ All tools accept both kebab-case (`search-papers`) and snake_case
 | `suggest-new-skills` | Identify gaps in skill library |
 | `create-skill` | Create skill via GitHub/LLM |
 | `search-skills-github` | Search GitHub for skills |
+
+### Marketplace Tools (6)
+
+Add a marketplace first with `skrills marketplace add`; no tool can.
+
+| Tool | Description |
+|------|-------------|
+| `list-marketplaces` | List the marketplaces you added |
+| `search-marketplace` | Search them for skills |
+| `preview-skill` | Show a skill's files and hash without installing |
+| `install-skill` | Install or update what was previewed |
+| `outdated-skills` | Check installed skills against their marketplaces |
+| `publish-skill` | Add a release to a marketplace on your machine |
 
 ### Trace Tools (4)
 

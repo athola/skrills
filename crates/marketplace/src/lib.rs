@@ -13,7 +13,8 @@ mod marketplaces;
 mod publish;
 
 pub use install::{
-    apply_all, plan_install, render, Change, FileReport, Found, InstallReport, Outcome, Place, Plan,
+    apply_all, apply_previewed, plan_install, render, Change, FileReport, Found, InstallReport,
+    Outcome, Place, Plan,
 };
 pub use marketplaces::{
     add_marketplace, list_marketplaces, marketplaces_file, remove_marketplace, MarketplaceSummary,

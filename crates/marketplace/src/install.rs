@@ -136,6 +136,24 @@ pub fn apply_all(plans: Vec<Plan>) -> Result<Vec<InstallReport>> {
     Ok(done)
 }
 
+/// Applies `plans` if they are for the release with this hash, for a caller
+/// that decided on an earlier look at them.
+///
+/// # Errors
+/// A plan has another hash, in which case none is applied; or as
+/// [`apply_all`].
+pub fn apply_previewed(plans: Vec<Plan>, sha256: &str) -> Result<Vec<InstallReport>> {
+    if let Some(Plan { report, .. }) = plans.iter().find(|p| p.report.sha256 != sha256) {
+        bail!(
+            "{} {} has sha256 {}, not the one given. Nothing was installed; preview it again",
+            report.name,
+            report.version,
+            report.sha256
+        );
+    }
+    apply_all(plans)
+}
+
 /// A skill in a marketplace, found and not yet downloaded.
 #[derive(Debug)]
 pub struct Found {
@@ -770,6 +788,27 @@ mod tests {
             let dir = home.0.path().join(folder).join("alpha");
             assert_eq!(read_skill(&dir).unwrap(), v1);
         }
+    }
+
+    #[test]
+    fn only_the_release_that_was_previewed_is_installed() {
+        let home = Home::new();
+        let v1 = content(&[("SKILL.md", MD)]);
+        let v2 = content(&[("SKILL.md", MD), ("run.sh", "x")]);
+        let plan = |index: &RegistryIndex, served: &SkillContent| {
+            vec![home.plan("alpha", index, served).unwrap()]
+        };
+        let first = index_of("o/r", &[("1", &v1)]);
+        let previewed = plan(&first, &v1)[0].report.sha256.clone();
+
+        // A release that came out after the preview.
+        let newer = index_of("o/r", &[("1", &v1), ("2", &v2)]);
+        let error = apply_previewed(plan(&newer, &v2), &previewed).unwrap_err();
+        assert!(error.to_string().contains("preview it again"), "{error}");
+        assert!(!home.skill().exists());
+
+        apply_previewed(plan(&first, &v1), &previewed).unwrap();
+        assert_eq!(read_skill(&home.skill()).unwrap(), v1);
     }
 
     #[test]

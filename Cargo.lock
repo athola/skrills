@@ -4599,6 +4599,7 @@ dependencies = [
  "skrills-dashboard",
  "skrills-discovery",
  "skrills-intelligence",
+ "skrills-marketplace",
  "skrills-metrics",
  "skrills-setup",
  "skrills-snapshot",

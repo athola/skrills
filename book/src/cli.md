@@ -356,9 +356,10 @@ does not exist is refused too. `~` expands to your home directory. When
 `project_roots` is unset, any directory is accepted, and `serve --http` on a
 non-loopback address logs a warning at startup. The check applies only to a
 `project_dir` the client passes; when it passes none, the tools use the
-server's working directory.
+server's working directory. The `skill_dir` of `publish-skill` is limited in
+the same way.
 
-The MCP server exposes 36 core tools (48 with the default subagent and gateway features) for validation, analysis, sync, intelligence, and research directly to your AI assistant. The HTTP mode serves a browser dashboard with skill usage, recent activity, MCP servers and installed skills.
+The MCP server exposes 42 core tools (54 with the default subagent and gateway features) for validation, analysis, sync, intelligence, marketplaces, and research directly to your AI assistant. The HTTP mode serves a browser dashboard with skill usage, recent activity, MCP servers and installed skills.
 
 While it runs, `serve --http` reads new Claude Code (`~/.claude/projects`) and
 Codex (`~/.codex/sessions`) transcripts every minute and records each skill
@@ -820,6 +821,11 @@ yours. Its folder name must be the `name` in `SKILL.md`. The version is
 `--release-version`, else `version` from the frontmatter, else the short
 commit. `--repo` replaces the `origin` remote, and `--dry-run` changes nothing.
 
+#### From an MCP client
+
+`skrills serve` offers the same work as [MCP tools](#marketplace-tools), so an
+agent in any MCP client can search, preview and install.
+
 ### sync-pull
 
 Not implemented. `skrills sync-pull` without `--source` prints the alternatives
@@ -1124,6 +1130,25 @@ When running as an MCP server, skrills exposes these tools to your AI assistant:
 | `search-skills-github` | Search GitHub for existing `SKILL.md` files |
 | `resolve-dependencies` | Resolve direct/transitive dependencies or dependents |
 | `recommend-skills` | Suggest related skills based on dependency relationships |
+
+### Marketplace Tools
+
+These work with the [marketplaces](#skill-marketplaces) you added with
+`skrills marketplace add`. No tool adds or removes one.
+
+| Tool | Purpose |
+|------|---------|
+| `list-marketplaces` | The marketplaces you added, with their categories |
+| `search-marketplace` | Search them by words, category or marketplace |
+| `preview-skill` | A skill's files, scripts, source link and SHA-256; writes nothing |
+| `install-skill` | Install or update for one or more tools; needs the SHA-256 from `preview-skill` |
+| `outdated-skills` | Compare installed skills with their marketplaces |
+| `publish-skill` | Add a release to a marketplace that is a folder on this machine |
+
+The hash makes sure that what is installed is what was shown. It does not make
+the agent ask you: set your client to confirm `install-skill` if you want that.
+Confirm `publish-skill` too if one of your marketplaces is a folder on this
+machine, because what it adds there can then be installed.
 
 ### Skill Tracing Tools
 

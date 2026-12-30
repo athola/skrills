@@ -89,6 +89,7 @@ The `app` module is split to stay under the 2500 LOC threshold (ADR-0001):
 | `mod.rs` | Core SkillService, MCP handlers, resource serving |
 | `tools.rs` | Sync, validation, skill-diff, and skill-trace tool implementations |
 | `intelligence.rs` | Intelligence tool implementations |
+| `marketplace.rs` | Skill marketplace tools, over the `skrills-marketplace` crate |
 | `research.rs` | Research API tool handlers (tome crate integration) |
 | `mcp_registry.rs` | MCP tool registry construction and tool-name categorization |
 | `skill_metrics.rs` | Aggregate metrics shared by the `skill-metrics` tool and `skrills metrics` |

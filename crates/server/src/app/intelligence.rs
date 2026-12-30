@@ -459,7 +459,7 @@ impl SkillService {
     ) -> Result<Option<PathBuf>> {
         match (project_dir, self.project_roots.as_deref()) {
             (Some(dir), Some(roots)) => {
-                ensure_within_project_roots(Path::new(dir), roots).map(Some)
+                ensure_within_project_roots("project_dir", Path::new(dir), roots).map(Some)
             }
             _ => Ok(resolve_project_dir(project_dir, context)),
         }
@@ -1196,11 +1196,15 @@ fn ensure_within_roots(target: &Path, roots: &[PathBuf]) -> Result<()> {
 /// canonicalized, so `..` and symlinks are judged by where they lead. A path
 /// that cannot be canonicalized (it does not exist) is refused too. Returns
 /// the canonical path, which is what the caller should analyze.
-fn ensure_within_project_roots(dir: &Path, roots: &[PathBuf]) -> Result<PathBuf> {
+pub(super) fn ensure_within_project_roots(
+    name: &str,
+    dir: &Path,
+    roots: &[PathBuf],
+) -> Result<PathBuf> {
     let setting = "[serve] project_roots in ~/.skrills/config.toml";
     let resolved = dir.canonicalize().map_err(|e| {
         crate::handler::invalid_params(format!(
-            "project_dir {} cannot be resolved ({e}); with {setting} set, it must be an existing directory inside one of them",
+            "{name} {} cannot be resolved ({e}); with {setting} set, it must be an existing directory inside one of them",
             dir.display()
         ))
     })?;
@@ -1213,7 +1217,7 @@ fn ensure_within_project_roots(dir: &Path, roots: &[PathBuf]) -> Result<PathBuf>
         Ok(resolved)
     } else {
         Err(crate::handler::invalid_params(format!(
-            "project_dir {} is outside {setting} ({})",
+            "{name} {} is outside {setting} ({})",
             dir.display(),
             roots
                 .iter()
