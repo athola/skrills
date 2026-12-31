@@ -11,10 +11,8 @@ mod recommend;
 mod registry;
 mod resolve;
 mod serve;
-mod setup;
 mod skill;
 mod skill_templates;
-mod skill_uri;
 mod sync;
 mod sync_prompt;
 mod validate;
@@ -31,7 +29,7 @@ pub(crate) use intelligence::{
     handle_analyze_project_context_command, handle_create_skill_command,
     handle_export_analytics_command, handle_import_analytics_command,
     handle_recommend_skills_smart_command, handle_search_skills_command,
-    handle_search_skills_github_command, handle_suggest_new_skills_command, SmartRecommendOptions,
+    handle_search_skills_github_command, handle_suggest_new_skills_command,
 };
 pub(crate) use metrics::handle_metrics_command;
 pub(crate) use multi_cli_agent::handle_multi_cli_agent_command;
@@ -43,19 +41,15 @@ pub(crate) use registry::{
 };
 pub(crate) use resolve::handle_resolve_dependencies_command;
 pub(crate) use serve::{handle_serve_command, ServeOptions};
-pub(crate) use setup::{handle_setup_command, SetupOptions};
 pub(crate) use skill::{
     handle_pre_commit_validate_command, handle_prune_command, handle_skill_catalog_command,
     handle_skill_deprecate_command, handle_skill_import_command, handle_skill_profile_command,
     handle_skill_rollback_command, handle_skill_score_command, handle_skill_usage_report_command,
-    handle_sync_pull_command,
 };
 pub(crate) use skill_templates::handle_create_skill_template_command;
 pub(crate) use sync::{
-    check_phases, handle_mirror_command, handle_sync_agents_command, handle_sync_all_command,
-    handle_sync_command, handle_sync_rollback_command, handle_sync_status_command,
-    print_agent_warnings, print_skill_warnings, run_sync_with_adapters, skipped_commands_note,
-    sync_category, SyncAllArgs,
+    handle_mirror_command, handle_sync_agents_command, handle_sync_all_command,
+    handle_sync_command, handle_sync_rollback_command, handle_sync_status_command, sync_category,
 };
 pub(crate) use validate::handle_validate_command;
 

@@ -5,7 +5,7 @@ mod args;
 mod enums;
 mod registry;
 
-pub use args::{CreateSkillArgs, OutdatedArgs, RecommendSkillsSmartArgs, SetupArgs};
+pub use args::{CreateSkillArgs, OutdatedArgs, RecommendSkillsSmartArgs, SetupArgs, SyncAllArgs};
 pub use enums::{
     AgentBackend, CertAction, CreateSkillMethod, DependencyDirection, OutputFormat, Platform,
     SyncEndpoint, ValidationTarget,
@@ -254,49 +254,7 @@ pub enum Commands {
         dry_run: bool,
     },
     /// Syncs all configurations (commands, MCP servers, preferences, skills).
-    SyncAll {
-        /// Source CLI: claude, codex, copilot, cursor, or an adapter name from
-        /// `~/.skrills/adapters`.
-        #[arg(long, default_value_t = SyncEndpoint::Builtin(Platform::Claude))]
-        from: SyncEndpoint,
-        /// Target CLI: claude, codex, copilot, cursor, or an adapter name from
-        /// `~/.skrills/adapters`. If omitted, syncs to every other built-in
-        /// CLI; configured adapters are synced only when named here.
-        #[arg(long)]
-        to: Option<SyncEndpoint>,
-        /// Preview changes without writing.
-        #[arg(long)]
-        dry_run: bool,
-        /// Do not overwrite existing commands on target side.
-        #[arg(long, default_value_t = false)]
-        skip_existing_commands: bool,
-        /// Include marketplace content (uninstalled plugins).
-        #[arg(long, env = "SKRILLS_INCLUDE_MARKETPLACE", default_value_t = false)]
-        include_marketplace: bool,
-        /// Exclude plugins by name (comma-separated). Skills and assets from
-        /// these plugins will not be synced to the target.
-        #[arg(long, value_delimiter = ',', env = "SKRILLS_EXCLUDE_PLUGINS")]
-        exclude_plugins: Vec<String>,
-        /// Validate the source skills for the strictest target before
-        /// syncing. Any error aborts every target, with nothing written.
-        #[arg(long)]
-        validate: bool,
-        /// Fix the source skills first (add missing frontmatter), then
-        /// validate as --validate does. With --dry-run, nothing is rewritten.
-        #[arg(long)]
-        autofix: bool,
-        /// Keep files from older plugin versions and superseded skill copies
-        /// in the target. By default sync overwrites with the latest cached
-        /// version and removes what that version no longer ships.
-        #[arg(long)]
-        keep_versions: bool,
-        /// Show a diff for each new or changed item and ask whether to write
-        /// it; only accepted items are written, and a rejected change leaves
-        /// the target's copy alone. Needs a terminal. With --dry-run nothing
-        /// is written, so nothing is asked.
-        #[arg(long)]
-        interactive: bool,
-    },
+    SyncAll(SyncAllArgs),
     /// Shows sync status and configuration differences.
     SyncStatus {
         /// Source CLI: claude, codex, copilot, cursor, or an adapter name from
@@ -563,25 +521,6 @@ pub enum Commands {
         /// Skills directory to search (default: all discovered skills).
         #[arg(long = "skill-dir", value_name = "DIR")]
         skill_dirs: Vec<PathBuf>,
-        /// Output format: text or json.
-        #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
-        format: OutputFormat,
-    },
-    /// Not implemented yet: pulling skills from a remote source. Lists the
-    /// commands to use instead.
-    SyncPull {
-        /// Remote source URL. Always refused, as remote sources are not implemented.
-        #[arg(long)]
-        source: Option<String>,
-        /// Specific skill name to pull (if omitted, pulls all from source).
-        #[arg(long)]
-        skill: Option<String>,
-        /// Target CLI to pull skills into.
-        #[arg(long, value_enum, default_value_t = Platform::Claude)]
-        target: Platform,
-        /// Preview changes without applying.
-        #[arg(long)]
-        dry_run: bool,
         /// Output format: text or json.
         #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
         format: OutputFormat,
@@ -1457,7 +1396,7 @@ mod tests {
         .expect("sync-all args should parse");
 
         match cli.command {
-            Some(Commands::SyncAll {
+            Some(Commands::SyncAll(SyncAllArgs {
                 from,
                 to,
                 dry_run,
@@ -1468,7 +1407,7 @@ mod tests {
                 autofix,
                 keep_versions,
                 interactive,
-            }) => {
+            })) => {
                 assert!(!interactive);
                 assert_eq!(from, SyncEndpoint::Builtin(Platform::Codex));
                 assert_eq!(to, Some(SyncEndpoint::Builtin(Platform::Copilot)));
@@ -1489,7 +1428,7 @@ mod tests {
         let cli = Cli::try_parse_from(["skrills", "sync-all", "--to", "cursor", "--keep-versions"])
             .expect("--keep-versions should parse");
         match cli.command {
-            Some(Commands::SyncAll { keep_versions, .. }) => assert!(keep_versions),
+            Some(Commands::SyncAll(SyncAllArgs { keep_versions, .. })) => assert!(keep_versions),
             _ => unreachable!("expected SyncAll command"),
         }
     }
@@ -2124,9 +2063,9 @@ mod tests {
         .expect("sync-all --from claude --to cursor --dry-run should parse");
 
         match cli.command {
-            Some(Commands::SyncAll {
+            Some(Commands::SyncAll(SyncAllArgs {
                 from, to, dry_run, ..
-            }) => {
+            })) => {
                 assert_eq!(from, SyncEndpoint::Builtin(Platform::Claude));
                 assert_eq!(to, Some(SyncEndpoint::Builtin(Platform::Cursor)));
                 assert!(dry_run);
@@ -2150,7 +2089,7 @@ mod tests {
             let cli = Cli::try_parse_from(["skrills", "sync-all", "--from", name, "--to", other])
                 .unwrap_or_else(|e| panic!("--from {name}: {e}"));
             match cli.command {
-                Some(Commands::SyncAll { from, .. }) => {
+                Some(Commands::SyncAll(SyncAllArgs { from, .. })) => {
                     assert_eq!(from, SyncEndpoint::Builtin(platform))
                 }
                 _ => unreachable!("expected SyncAll command"),
@@ -2162,7 +2101,7 @@ mod tests {
             .unwrap()
             .command
         {
-            Some(Commands::SyncAll { from, .. }) => {
+            Some(Commands::SyncAll(SyncAllArgs { from, .. })) => {
                 assert_eq!(from, SyncEndpoint::Custom("vscode".to_string()))
             }
             _ => unreachable!("expected SyncAll command"),
@@ -2194,82 +2133,11 @@ mod tests {
             .unwrap()
             .command
         {
-            Some(Commands::SyncAll { from, .. }) => {
+            Some(Commands::SyncAll(SyncAllArgs { from, .. })) => {
                 assert_eq!(from, SyncEndpoint::Builtin(Platform::Claude))
             }
             _ => unreachable!("expected SyncAll command"),
         }
-    }
-
-    // --- Platform enum method tests ---
-
-    #[test]
-    fn sync_source_as_str_returns_expected_names() {
-        assert_eq!(Platform::Claude.as_str(), "claude");
-        assert_eq!(Platform::Codex.as_str(), "codex");
-        assert_eq!(Platform::Copilot.as_str(), "copilot");
-        assert_eq!(Platform::Cursor.as_str(), "cursor");
-    }
-
-    #[test]
-    fn sync_source_is_predicates() {
-        assert!(Platform::Claude.is_claude());
-        assert!(!Platform::Claude.is_codex());
-
-        assert!(Platform::Codex.is_codex());
-        assert!(!Platform::Codex.is_claude());
-
-        assert!(Platform::Copilot.is_copilot());
-        assert!(!Platform::Copilot.is_cursor());
-
-        assert!(Platform::Cursor.is_cursor());
-        assert!(!Platform::Cursor.is_copilot());
-    }
-
-    #[test]
-    fn sync_source_default_target() {
-        assert!(matches!(Platform::Claude.default_target(), Platform::Codex));
-        assert!(matches!(Platform::Codex.default_target(), Platform::Claude));
-        assert!(matches!(
-            Platform::Copilot.default_target(),
-            Platform::Claude
-        ));
-        assert!(matches!(
-            Platform::Cursor.default_target(),
-            Platform::Claude
-        ));
-    }
-
-    #[test]
-    fn sync_source_other_targets_excludes_self() {
-        for source in [
-            Platform::Claude,
-            Platform::Codex,
-            Platform::Copilot,
-            Platform::Cursor,
-        ] {
-            let targets = source.other_targets();
-            assert_eq!(targets.len(), 3, "{:?} should have 3 other targets", source);
-            assert!(
-                !targets.iter().any(|t| t.as_str() == source.as_str()),
-                "{:?} should not include itself in other_targets",
-                source,
-            );
-        }
-    }
-
-    // --- AgentBackend enum method tests ---
-
-    #[test]
-    fn agent_backend_as_str() {
-        assert_eq!(AgentBackend::Auto.as_str(), "auto");
-        assert_eq!(AgentBackend::Claude.as_str(), "claude");
-        assert_eq!(AgentBackend::Codex.as_str(), "codex");
-    }
-
-    #[test]
-    fn agent_backend_default_is_auto() {
-        assert_eq!(AgentBackend::default(), AgentBackend::Auto);
     }
 
     /// `--from`/`--to` of the sync commands take a configured adapter's name.
@@ -2290,7 +2158,7 @@ mod tests {
                 Some(Commands::SyncCommands { from, to, .. })
                 | Some(Commands::SyncMcpServers { from, to, .. })
                 | Some(Commands::SyncPreferences { from, to, .. })
-                | Some(Commands::SyncAll { from, to, .. })
+                | Some(Commands::SyncAll(SyncAllArgs { from, to, .. }))
                 | Some(Commands::SyncStatus { from, to, .. }) => (from, to),
                 _ => unreachable!("{command} parsed to another command"),
             };

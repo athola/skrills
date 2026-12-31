@@ -19,10 +19,12 @@ mod offline;
 mod research;
 mod skill_metrics;
 mod skill_recommendations;
+mod skill_validation;
 pub(crate) mod tools;
 pub use crate::cache::build_dependency_graph;
 pub use skill_metrics::compute_skill_metrics;
 pub use skill_recommendations::rank_skill_recommendations;
+pub use skill_validation::{check_skill, Autofix, CheckedSkill, Repair};
 
 pub(crate) use intelligence::clamp_limit;
 use mcp_registry::build_mcp_registry;
@@ -364,7 +366,7 @@ impl SkillService {
         let mut resources: Vec<Resource> = skills
             .into_iter()
             .map(|s| {
-                let uri = format!("skill://skrills/{}/{}", s.source.label(), s.name);
+                let uri = s.uri();
                 Resource::new(uri, s.name.clone())
                     .with_description(format!(
                         "Skill from {} [location: {}]",

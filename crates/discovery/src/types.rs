@@ -223,6 +223,12 @@ pub struct SkillMeta {
 }
 
 impl SkillMeta {
+    /// The URI the server and the CLI give this skill:
+    /// `skill://skrills/<source>/<name>`.
+    pub fn uri(&self) -> String {
+        format!("skill://skrills/{}/{}", self.source.label(), self.name)
+    }
+
     /// Returns `true` if this skill has a valid (non-empty) description.
     ///
     /// A description is considered valid if it is `Some` and contains

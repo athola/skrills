@@ -1,9 +1,7 @@
+use super::intelligence::build_service;
 use crate::cli::{DependencyDirection, OutputFormat};
 use anyhow::Result;
 use serde_json::json;
-use skrills_discovery::merge_extra_dirs;
-use skrills_server::app::SkillService;
-use skrills_state::{cache_ttl, load_manifest_settings};
 use std::path::PathBuf;
 
 /// Handle the `resolve-dependencies` command.
@@ -14,9 +12,7 @@ pub(crate) fn handle_resolve_dependencies_command(
     transitive: bool,
     format: OutputFormat,
 ) -> Result<()> {
-    let extra_dirs = merge_extra_dirs(&skill_dirs);
-    let ttl = cache_ttl(&load_manifest_settings);
-    let service = SkillService::new_with_ttl(extra_dirs, ttl)?;
+    let service = build_service(skill_dirs)?;
 
     if !service.has_skill(&uri)? {
         anyhow::bail!("Skill not found: {}", uri);

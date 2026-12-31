@@ -19,11 +19,6 @@ pub fn validate_codex(path: &Path, content: &str) -> ValidationResult {
     crate::common::validate_strict(path, content, ValidationTarget::Codex, "Codex CLI").0
 }
 
-/// Check if a skill is Codex-compatible.
-pub fn is_codex_compatible(content: &str) -> bool {
-    crate::common::has_bounded_identity_and_body(content, MAX_NAME_LENGTH, MAX_DESCRIPTION_LENGTH)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -101,18 +96,6 @@ mod tests {
             .any(|i| i.message.contains("exceeds maximum length")));
     }
 
-    #[test]
-    fn test_is_codex_compatible() {
-        assert!(is_codex_compatible(
-            "---\nname: test\ndescription: desc\n---\n# Content"
-        ));
-        assert!(!is_codex_compatible("# No frontmatter"));
-        assert!(!is_codex_compatible("---\nname: test\n---\n# Missing desc"));
-        assert!(!is_codex_compatible(
-            "---\ndescription: desc\n---\n# Missing name"
-        ));
-    }
-
     /// Codex and the Agent Skills spec count characters, not UTF-8 bytes.
     #[test]
     fn codex_counts_name_and_description_length_in_characters() {
@@ -121,7 +104,6 @@ mod tests {
         let content = skrills_test_utils::skill_md(&name, &desc, "# Content\nBody.");
         let result = validate_codex(&PathBuf::from("skill.md"), &content);
         assert!(result.codex_valid, "{:?}", result.issues);
-        assert!(is_codex_compatible(&content));
 
         let over = skrills_test_utils::skill_md("n", &format!("{desc}あ"), "# Content\nBody.");
         let result = validate_codex(&PathBuf::from("skill.md"), &over);

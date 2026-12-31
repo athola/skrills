@@ -14,7 +14,7 @@ pub mod traits;
 pub(crate) mod utils;
 
 pub use claude::ClaudeAdapter;
-pub use codex::CodexAdapter;
+pub use codex::{enable_codex_skills_flag, CodexAdapter};
 pub use config_adapter::ConfigAdapter;
 pub use copilot::{copilot_mcp_config_path, CopilotAdapter};
 pub use cursor::CursorAdapter;

@@ -163,11 +163,6 @@ impl ValidationDetail {
     pub fn is_valid(&self) -> bool {
         self.checks_failed.is_empty()
     }
-
-    /// Total number of checks executed.
-    pub fn total_checks(&self) -> usize {
-        self.checks_passed.len() + self.checks_failed.len()
-    }
 }
 
 /// Summary of validation status across all skills.

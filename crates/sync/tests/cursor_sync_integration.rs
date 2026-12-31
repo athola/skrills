@@ -684,17 +684,6 @@ fn create_adapter_factory_works() {
     assert!(cursor.config_root().starts_with(fixture.home_path()));
 }
 
-#[test]
-fn platform_names_parse_and_unknown_ones_are_refused() {
-    use skrills_sync::Platform;
-
-    for name in ["claude", "codex", "copilot", "cursor"] {
-        assert_eq!(name.parse::<Platform>().unwrap().as_str(), name);
-    }
-    assert!("vscode".parse::<Platform>().is_err());
-    assert!("".parse::<Platform>().is_err());
-}
-
 // ========================================================================
 // Plugin Asset Sync Tests
 // ========================================================================

@@ -177,7 +177,7 @@ skrills sync-status --from claude
 Every `sync`, `sync-all`, `sync-commands`, `sync-mcp-servers`,
 `sync-preferences`, `sync-agents`, `mirror`, TUI sync, MCP sync and
 `prune --apply` snapshots what it is about to overwrite or delete, so a bad
-run can be undone (`sync-pull` writes nothing yet, so it takes no snapshot):
+run can be undone:
 
 ```bash
 skrills sync-rollback            # Restore the most recent snapshot
@@ -826,12 +826,6 @@ commit. `--repo` replaces the `origin` remote, and `--dry-run` changes nothing.
 `skrills serve` offers the same work as [MCP tools](#marketplace-tools), so an
 agent in any MCP client can search, preview and install.
 
-### sync-pull
-
-Not implemented. `skrills sync-pull` without `--source` prints the alternatives
-(`install`, `skill-import`, `sync`, `sync-all`); with
-`--source` it exits with an error.
-
 ### skill-deprecate
 
 Mark a skill as deprecated:
@@ -1048,8 +1042,9 @@ Launch the interactive terminal interface:
 skrills tui
 ```
 
-Asks a few yes/no questions, then mirrors Claude's skills, agents, commands,
-MCP servers and preferences into Codex. `--skill-dir` is accepted but ignored.
+Asks a few yes/no questions, then runs [`mirror`](#mirror) with your answers:
+Claude's skills, agents, commands, MCP servers and preferences go to Codex, and
+`~/.codex/AGENTS.md` is refreshed. `--skill-dir` is accepted but ignored.
 
 ### dashboard
 

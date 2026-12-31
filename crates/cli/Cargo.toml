@@ -48,7 +48,6 @@ time.workspace = true
 sha2.workspace = true
 rmcp.workspace = true
 hex = "0.4.3"
-indexmap = "2.13.0"
 skrills-snapshot = { path = "../snapshot", version = "0.10.0" }
 skrills-discovery = { path = "../discovery", version = "0.10.0" }
 skrills-state = { path = "../state", version = "0.10.0" }

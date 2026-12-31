@@ -15,80 +15,16 @@
 
 use super::paths::agents_dir;
 use super::utils::{stash_frontmatter, take_stash};
-use crate::adapters::utils::hash_content;
-use crate::adapters::utils::sanitize_name_kebab;
-use crate::common::{Command, ContentFormat};
+use crate::adapters::utils::{read_markdown_dir, sanitize_name_kebab};
+use crate::common::Command;
 use crate::report::{SkipReason, WriteReport};
 use crate::Result;
-use std::fs;
 use std::path::Path;
 
 /// Reads all agents from `.cursor/agents/*.md`.
 pub fn read_agents(root: &Path) -> Result<Vec<Command>> {
-    let dir = agents_dir(root);
-    if !dir.exists() {
-        return Ok(vec![]);
-    }
-
-    let mut agents = Vec::new();
-
-    for entry in fs::read_dir(&dir)? {
-        let entry = match entry {
-            Ok(entry) => entry,
-            Err(e) => {
-                tracing::warn!(error = %e, "Skipping unreadable directory entry");
-                continue;
-            }
-        };
-        let path = entry.path();
-
-        // `file_type` does not follow links: a linked file could be any file
-        // on disk, and it would be copied into every other tool.
-        if !entry.file_type().is_ok_and(|t| t.is_file()) {
-            continue;
-        }
-        if path
-            .file_name()
-            .is_some_and(|n| n.to_string_lossy().starts_with('.'))
-        {
-            continue;
-        }
-
-        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-        if ext != "md" {
-            continue;
-        }
-
-        let name = path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("unknown")
-            .to_string();
-
-        let Some((content, modified)) = crate::adapters::utils::read_item_file(&path) else {
-            continue;
-        };
-        // A copy this crate wrote gets its Claude-only lines back.
-        let content = match std::str::from_utf8(&content).ok().and_then(restore_agent) {
-            Some(restored) => restored.into_bytes(),
-            None => content,
-        };
-        let hash = hash_content(&content);
-
-        agents.push(Command {
-            name,
-            content,
-            source_path: path,
-            modified,
-            hash,
-            modules: vec![],
-            content_format: ContentFormat::default(),
-            plugin_origin: None,
-        });
-    }
-
-    agents.sort_by(|a, b| a.name.cmp(&b.name));
-    Ok(agents)
+    // A copy this crate wrote gets its Claude-only lines back.
+    read_markdown_dir(&agents_dir(root), restore_agent)
 }
 
 /// Writes agents to `.cursor/agents/{name}.md`.

@@ -1,17 +1,17 @@
 //! The skill marketplace commands (issue #206) as a user runs them, with an
 //! index on disk and no network.
 
+mod common;
+
+use common::skrills_cmd;
 use std::fs;
 use std::path::Path;
-use std::process::{Command, Output, Stdio};
+use std::process::{Output, Stdio};
 
 fn skrills(home: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_skrills"))
+    skrills_cmd(home)
         .args(args)
-        .env("HOME", home)
         .env("SKRILLS_OFFLINE", "1")
-        .env_remove("XDG_CONFIG_HOME")
-        .env_remove("COPILOT_HOME")
         .stdin(Stdio::null())
         .output()
         .expect("spawn skrills")

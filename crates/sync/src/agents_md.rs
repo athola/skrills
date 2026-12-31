@@ -27,13 +27,6 @@ pub const AGENTS_AGENT_SECTION_START: &str = "<!-- available_agents:start -->";
 /// End marker for available agents.
 pub const AGENTS_AGENT_SECTION_END: &str = "<!-- available_agents:end -->";
 
-fn is_hidden_rel_path(rel: &Path) -> bool {
-    rel.components().any(|c| match c {
-        std::path::Component::Normal(s) => s.to_string_lossy().starts_with('.'),
-        _ => false,
-    })
-}
-
 fn mirror_path_if_changed(src: &Path, dest_root: &Path, rel: &Path) -> Result<bool> {
     let dest = dest_root.join(rel);
     if let Some(parent) = dest.parent() {
@@ -283,7 +276,7 @@ pub fn sync_agents_only_from_claude(
                 return false;
             }
             let rel = e.path().strip_prefix(claude_root).unwrap_or(e.path());
-            !is_hidden_rel_path(rel)
+            !crate::adapters::utils::is_hidden_path(rel)
         })
     {
         let entry = match entry {

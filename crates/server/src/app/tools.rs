@@ -3,7 +3,7 @@
 //! This module contains the MCP tool handlers that are exposed as callable tools
 //! to the LLM. Each handler processes arguments and returns a `CallToolResult`.
 
-use super::SkillService;
+use super::{check_skill, Autofix, CheckedSkill, Repair, SkillService};
 use crate::handler::{bool_arg, bool_arg_or, invalid_params};
 use crate::mcp_result::{tool_err, tool_ok, tool_result};
 use crate::skill_trace::{self, ClientTarget as TraceTarget, TraceInstallOptions};
@@ -62,9 +62,7 @@ impl SkillService {
         &self,
         args: JsonMap<String, Value>,
     ) -> Result<CallToolResult> {
-        use skrills_validate::{
-            autofix_frontmatter, validate_skill, AutofixOptions, ValidationTarget as VT,
-        };
+        use skrills_validate::ValidationTarget as VT;
 
         let target_str = args
             .get("target")
@@ -95,6 +93,12 @@ impl SkillService {
                 )))
             }
         };
+        // Keep a backup: this rewrites files in place on a tool call.
+        let mode = if autofix {
+            Autofix::Write { backup: true }
+        } else {
+            Autofix::Off
+        };
         let checks_claude = matches!(validation_target, VT::Claude | VT::Both | VT::All);
         let checks_codex = matches!(validation_target, VT::Codex | VT::Both | VT::All);
         let checks_copilot = matches!(validation_target, VT::Copilot | VT::All);
@@ -114,51 +118,28 @@ impl SkillService {
         let mut autofix_failures = 0usize;
 
         for meta in &skills {
-            let mut content = match fs::read_to_string(&meta.path) {
-                Ok(c) => c,
+            let CheckedSkill {
+                content,
+                result,
+                repair,
+            } = match check_skill(meta, validation_target, mode) {
+                Ok(checked) => checked,
                 Err(e) => {
                     tracing::warn!(path = %meta.path.display(), error = %e, "Failed to read skill file during validation, skipping");
                     unreadable.push(unreadable_skill(&meta.path, &e));
                     continue;
                 }
             };
-            let mut result = validate_skill(&meta.path, &content, validation_target);
-            let mut autofixed_skill = false;
-            let mut autofix_error = None;
-
-            if autofix
-                && ((checks_codex && !result.codex_valid)
-                    || (checks_copilot && !result.copilot_valid))
-                && !skrills_discovery::cleanup::is_managed_skill(meta)
-            {
-                // Keep a backup: this rewrites files in place on a tool call.
-                let opts = AutofixOptions {
-                    create_backup: true,
-                    write_changes: true,
-                    // The directory name, not the discovery key `bad/SKILL.md`.
-                    suggested_name: meta
-                        .path
-                        .parent()
-                        .and_then(|dir| dir.file_name())
-                        .map(|name| name.to_string_lossy().into_owned()),
-                    suggested_description: None,
-                };
-                match autofix_frontmatter(&meta.path, &content, &opts) {
-                    Ok(fix_result) => {
-                        if fix_result.modified {
-                            autofixed += 1;
-                            autofixed_skill = true;
-                            content = fs::read_to_string(&meta.path).unwrap_or(content);
-                            result = validate_skill(&meta.path, &content, validation_target);
-                        }
-                    }
-                    Err(e) => {
-                        tracing::warn!(path = %meta.path.display(), error = %e, "Autofix failed for skill");
-                        autofix_failures += 1;
-                        autofix_error = Some(e);
-                    }
+            let autofixed_skill = repair == Repair::Fixed;
+            autofixed += usize::from(autofixed_skill);
+            let autofix_error = match repair {
+                Repair::Failed(e) => {
+                    tracing::warn!(path = %meta.path.display(), error = %e, "Autofix failed for skill");
+                    autofix_failures += 1;
+                    Some(e)
                 }
-            }
+                _ => None,
+            };
 
             // Check dependencies if requested
             let mut dependency_issues = Vec::new();
@@ -571,19 +552,16 @@ impl SkillService {
 
         let skip_existing_commands = bool_arg(Some(&args), "skip_existing_commands")?;
 
-        // One rule for every caller, so `sync-all`, `sync-to-cursor` and the CLI
-        // cannot drift apart again.
-        let delivery = skrills_sync::skill_delivery(from, to);
         let params = SyncParams {
-            from: Some(from.to_string()),
             dry_run,
             sync_commands: true,
             skip_existing_commands,
             sync_mcp_servers: true,
             sync_preferences: true,
-            sync_skills: delivery.sync_skills,
             include_marketplace,
-            full_plugin_mirror: delivery.full_plugin_mirror,
+            // One rule for every caller, so `sync-all`, `sync-to-cursor` and the CLI
+            // cannot drift apart again.
+            full_plugin_mirror: skrills_sync::full_plugin_mirror(&to.into()),
             exclude_plugins: skrills_sync::excluded_plugins(),
             ..Default::default()
         };
@@ -828,7 +806,6 @@ impl SkillService {
         let dry_run = bool_arg(Some(&args), "dry_run")?;
 
         let params = SyncParams {
-            from: Some("copilot".to_string()),
             dry_run,
             sync_commands: true,
             sync_mcp_servers: true,
@@ -868,7 +845,6 @@ impl SkillService {
         let dry_run = bool_arg(Some(&args), "dry_run")?;
 
         let params = SyncParams {
-            from: Some(from.to_string()),
             dry_run,
             sync_commands: true,
             sync_mcp_servers: true,
@@ -899,7 +875,6 @@ impl SkillService {
         let dry_run = bool_arg(Some(&args), "dry_run")?;
 
         let params = SyncParams {
-            from: Some("cursor".to_string()),
             dry_run,
             sync_commands: true,
             sync_mcp_servers: true,
@@ -937,17 +912,14 @@ impl SkillService {
             from,
             &[Platform::Claude, Platform::Codex, Platform::Copilot],
         )?;
-        let delivery = skrills_sync::skill_delivery(from, Platform::Cursor);
         let params = SyncParams {
-            from: Some(from.to_string()),
             dry_run,
             sync_commands: true,
             sync_mcp_servers: true,
             sync_preferences: false, // Cursor preferences are not yet mapped
-            sync_skills: delivery.sync_skills,
             sync_agents: true,
             sync_instructions: true,
-            full_plugin_mirror: delivery.full_plugin_mirror,
+            full_plugin_mirror: skrills_sync::full_plugin_mirror(&Platform::Cursor.into()),
             exclude_plugins: skrills_sync::excluded_plugins(),
             ..Default::default()
         };
@@ -980,13 +952,12 @@ impl SkillService {
         let include_marketplace = bool_arg(Some(&args), "include_marketplace")?;
 
         // Cursor gets plugin skills from the plugin mirror, as in sync-all.
-        let delivery = skrills_sync::skill_delivery(from, to);
+        let full_plugin_mirror = skrills_sync::full_plugin_mirror(&to.into());
         let params = SyncParams {
-            from: Some(from.to_string()),
             dry_run,
-            sync_skills: delivery.sync_skills,
-            full_plugin_mirror: delivery.full_plugin_mirror,
-            sync_plugin_assets: delivery.full_plugin_mirror,
+            sync_skills: true,
+            full_plugin_mirror,
+            sync_plugin_assets: full_plugin_mirror,
             include_marketplace,
             exclude_plugins: skrills_sync::excluded_plugins(),
             ..SyncParams::none()

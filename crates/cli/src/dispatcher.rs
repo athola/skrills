@@ -11,34 +11,31 @@
 //! line, the logic belongs in `crate::commands::foo` (or a new
 //! handler under `crate::commands`).
 
-use crate::cli::{
-    CertAction, Cli, Commands, CreateSkillArgs, OutdatedArgs, RecommendSkillsSmartArgs, SetupArgs,
-};
+use crate::cli::{CertAction, Cli, Commands, CreateSkillArgs, OutdatedArgs, SetupArgs};
 use crate::commands::{
-    check_phases, handle_agent_command, handle_analyze_command,
-    handle_analyze_project_context_command, handle_cert_install_command, handle_cert_renew_command,
-    handle_cert_status_command, handle_create_skill_command, handle_create_skill_template_command,
+    handle_agent_command, handle_analyze_command, handle_analyze_project_context_command,
+    handle_cert_install_command, handle_cert_renew_command, handle_cert_status_command,
+    handle_create_skill_command, handle_create_skill_template_command,
     handle_export_analytics_command, handle_import_analytics_command, handle_install_command,
     handle_marketplace_command, handle_metrics_command, handle_mirror_command,
     handle_multi_cli_agent_command, handle_outdated_command, handle_pre_commit_validate_command,
     handle_prune_command, handle_publish_command, handle_recommend_command,
     handle_recommend_skills_smart_command, handle_resolve_dependencies_command,
     handle_search_marketplace_command, handle_search_skills_command,
-    handle_search_skills_github_command, handle_serve_command, handle_setup_command,
-    handle_skill_catalog_command, handle_skill_deprecate_command, handle_skill_diff_command,
-    handle_skill_import_command, handle_skill_profile_command, handle_skill_rollback_command,
-    handle_skill_score_command, handle_skill_usage_report_command,
-    handle_suggest_new_skills_command, handle_sync_agents_command, handle_sync_all_command,
-    handle_sync_command, handle_sync_pull_command, handle_sync_rollback_command,
-    handle_sync_status_command, handle_validate_command, run_sync_with_adapters,
-    skipped_commands_note, sync_category, ServeOptions, SetupOptions, SmartRecommendOptions,
-    SyncAllArgs,
+    handle_search_skills_github_command, handle_serve_command, handle_skill_catalog_command,
+    handle_skill_deprecate_command, handle_skill_diff_command, handle_skill_import_command,
+    handle_skill_profile_command, handle_skill_rollback_command, handle_skill_score_command,
+    handle_skill_usage_report_command, handle_suggest_new_skills_command,
+    handle_sync_agents_command, handle_sync_all_command, handle_sync_command,
+    handle_sync_rollback_command, handle_sync_status_command, handle_validate_command,
+    sync_category, ServeOptions,
 };
 use crate::doctor::doctor_report;
 use crate::tui::tui_flow;
 use anyhow::Result;
 use clap::Parser;
 use skrills_discovery::merge_extra_dirs;
+use skrills_setup::SetupOptions;
 use skrills_sync::SyncParams;
 
 /// Whether stdin and stdout are both a terminal.
@@ -94,7 +91,7 @@ pub fn run() -> Result<()> {
         );
     }
     let is_setup = matches!(command_ref, Some(Commands::Setup(_)));
-    let is_batch = matches!(command_ref, Some(Commands::SyncAll { .. }));
+    let is_batch = matches!(command_ref, Some(Commands::SyncAll(_)));
 
     // The first-run prompt asks a question, so it needs a person at both
     // ends. With stdout piped (a script, `--format json | jq`, CI) its banner
@@ -107,9 +104,7 @@ pub fn run() -> Result<()> {
         if first_run {
             if let Ok(true) = skrills_setup::prompt_first_run_setup() {
                 // Run interactive setup
-                let config = skrills_setup::interactive_setup(
-                    None, None, false, false, false, false, false, None, false,
-                )?;
+                let config = skrills_setup::interactive_setup(Default::default())?;
                 skrills_setup::run_setup(config)?;
                 tracing::info!(
                     "you can now use skrills; run your command again or explore 'skrills --help'"
@@ -200,34 +195,23 @@ pub fn run() -> Result<()> {
             skip_existing_commands,
             include_marketplace,
         } => {
-            let target = to.unwrap_or_else(|| from.default_target());
-
             if !skip_existing_commands {
                 tracing::warn!(
                     "syncing commands will overwrite existing files; use --skip-existing-commands to keep existing copies"
                 );
             }
 
-            let params = SyncParams {
-                from: Some(from.as_str().to_string()),
-                dry_run,
-                sync_commands: true,
-                skip_existing_commands,
-                include_marketplace,
-                ..SyncParams::none()
-            };
-
-            let report = run_sync_with_adapters(from, target, &params)?;
-
-            tracing::info!(
-                "{}{}",
-                report.summary,
-                skipped_commands_note(skip_existing_commands, &report)
-            );
-            if dry_run {
-                tracing::info!("(dry run - no changes made)");
-            }
-            check_phases(&report)
+            sync_category(
+                from,
+                to,
+                SyncParams {
+                    dry_run,
+                    sync_commands: true,
+                    skip_existing_commands,
+                    include_marketplace,
+                    ..SyncParams::none()
+                },
+            )
         }
         Commands::SyncMcpServers { from, to, dry_run } => sync_category(
             from,
@@ -247,29 +231,7 @@ pub fn run() -> Result<()> {
                 ..SyncParams::none()
             },
         ),
-        Commands::SyncAll {
-            from,
-            to,
-            dry_run,
-            skip_existing_commands,
-            include_marketplace,
-            exclude_plugins,
-            validate,
-            autofix,
-            keep_versions,
-            interactive,
-        } => handle_sync_all_command(SyncAllArgs {
-            from,
-            to,
-            dry_run,
-            skip_existing_commands,
-            include_marketplace,
-            exclude_plugins,
-            validate,
-            autofix,
-            keep_versions,
-            interactive,
-        }),
+        Commands::SyncAll(args) => handle_sync_all_command(args),
         Commands::SyncStatus { from, to } => handle_sync_status_command(from, to),
         Commands::SyncRollback {
             list,
@@ -277,7 +239,7 @@ pub fn run() -> Result<()> {
             force,
         } => handle_sync_rollback_command(list, snapshot, force),
         Commands::Doctor => doctor_report(),
-        Commands::Tui { skill_dirs } => tui_flow(&merge_extra_dirs(&skill_dirs)),
+        Commands::Tui { .. } => tui_flow(),
         #[cfg(feature = "dashboard")]
         Commands::Dashboard { skill_dirs } => {
             use std::io::IsTerminal;
@@ -301,17 +263,20 @@ pub fn run() -> Result<()> {
             universal,
             mirror_source,
             include_marketplace,
-        }) => handle_setup_command(SetupOptions {
-            client,
-            bin_dir,
-            reinstall,
-            uninstall,
-            add,
-            yes,
-            universal,
-            mirror_source,
-            include_marketplace,
-        }),
+        }) => {
+            let config = skrills_setup::interactive_setup(SetupOptions {
+                client,
+                bin_dir,
+                reinstall,
+                uninstall,
+                add,
+                yes,
+                universal,
+                mirror_source,
+                include_marketplace,
+            })?;
+            skrills_setup::run_setup(config)
+        }
         Commands::Validate {
             skill_dirs,
             target,
@@ -367,27 +332,7 @@ pub fn run() -> Result<()> {
             transitive,
             format,
         } => handle_resolve_dependencies_command(uri, skill_dirs, direction, transitive, format),
-        Commands::RecommendSkillsSmart(RecommendSkillsSmartArgs {
-            uri,
-            prompt,
-            project_dir,
-            limit,
-            include_usage,
-            include_context,
-            auto_persist,
-            format,
-            skill_dirs,
-        }) => handle_recommend_skills_smart_command(SmartRecommendOptions {
-            uri,
-            prompt,
-            project_dir,
-            limit,
-            include_usage,
-            include_context,
-            auto_persist,
-            format,
-            skill_dirs,
-        }),
+        Commands::RecommendSkillsSmart(args) => handle_recommend_skills_smart_command(args),
         Commands::AnalyzeProjectContext {
             project_dir,
             include_git,
@@ -478,13 +423,6 @@ pub fn run() -> Result<()> {
             skill_dirs,
             format,
         } => handle_skill_rollback_command(name, version, skill_dirs, format),
-        Commands::SyncPull {
-            source,
-            skill,
-            target,
-            dry_run,
-            format,
-        } => handle_sync_pull_command(source, skill, target, dry_run, format),
         Commands::SkillProfile {
             name,
             period,
@@ -571,7 +509,7 @@ pub fn run() -> Result<()> {
 }
 
 /// The skill directories the dashboard watches: `--skill-dir` plus
-/// `SKRILLS_SKILL_DIR`, as `tui` and every other command merge them.
+/// `SKRILLS_SKILL_DIR`, as every other command merges them.
 #[cfg_attr(not(feature = "dashboard"), allow(dead_code))]
 fn dashboard_skill_dirs(skill_dirs: &[std::path::PathBuf]) -> Vec<std::path::PathBuf> {
     merge_extra_dirs(skill_dirs)

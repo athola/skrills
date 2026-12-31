@@ -21,7 +21,6 @@ fn skill(name: &str) -> Command {
         source_path: PathBuf::from(format!("/src/{name}/SKILL.md")),
         modified: SystemTime::UNIX_EPOCH,
         modules: Vec::new(),
-        content_format: Default::default(),
         plugin_origin: None,
     }
 }

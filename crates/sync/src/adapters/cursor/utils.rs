@@ -250,20 +250,6 @@ pub fn render_frontmatter(fields: &HashMap<String, String>, body: &str) -> Strin
     result
 }
 
-/// Extracts the `model_hint` value from raw YAML frontmatter.
-///
-/// Returns the hint (e.g., "fast", "standard", "deep") or None if absent.
-#[cfg(test)]
-pub fn extract_model_hint(content: &str) -> Option<String> {
-    let (raw, _, _) = skrills_validate::frontmatter::split_frontmatter(content);
-    raw.and_then(|fm| {
-        fm.lines()
-            .find(|line| line.trim().starts_with("model_hint:"))
-            .and_then(|line| line.split_once(':'))
-            .map(|(_, val)| val.trim().to_string())
-    })
-}
-
 /// Section headings to strip during Cursor export.
 ///
 /// Only strips sections that are purely navigational or meta-informational.
@@ -570,24 +556,6 @@ mod tests {
     #[test]
     fn strip_yaml_quotes_single_char() {
         assert_eq!(strip_yaml_quotes("\""), "\"");
-    }
-
-    #[test]
-    fn extract_model_hint_returns_value() {
-        let content = "---\nname: test\nmodel_hint: fast\n---\n\n# Body\n";
-        assert_eq!(extract_model_hint(content), Some("fast".to_string()));
-    }
-
-    #[test]
-    fn extract_model_hint_missing_returns_none() {
-        let content = "---\nname: test\n---\n\n# Body\n";
-        assert_eq!(extract_model_hint(content), None);
-    }
-
-    #[test]
-    fn extract_model_hint_no_frontmatter_returns_none() {
-        let content = "# Just body\n";
-        assert_eq!(extract_model_hint(content), None);
     }
 
     #[test]

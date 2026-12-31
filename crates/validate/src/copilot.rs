@@ -46,11 +46,6 @@ pub fn validate_copilot(path: &Path, content: &str) -> ValidationResult {
     result
 }
 
-/// Check if a skill is Copilot-compatible.
-pub fn is_copilot_compatible(content: &str) -> bool {
-    crate::common::has_bounded_identity_and_body(content, MAX_NAME_LENGTH, MAX_DESCRIPTION_LENGTH)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -260,36 +255,6 @@ mod tests {
             .any(|i| i.message.contains("no content after frontmatter")));
     }
 
-    // ==========================================
-    // is_copilot_compatible Tests
-    // ==========================================
-
-    #[test]
-    fn given_valid_skill_when_checking_compatibility_then_true() {
-        assert!(is_copilot_compatible(
-            "---\nname: test\ndescription: desc\n---\n# Content"
-        ));
-    }
-
-    #[test]
-    fn given_no_frontmatter_when_checking_compatibility_then_false() {
-        assert!(!is_copilot_compatible("# No frontmatter"));
-    }
-
-    #[test]
-    fn given_missing_description_when_checking_compatibility_then_false() {
-        assert!(!is_copilot_compatible(
-            "---\nname: test\n---\n# Missing desc"
-        ));
-    }
-
-    #[test]
-    fn given_missing_name_when_checking_compatibility_then_false() {
-        assert!(!is_copilot_compatible(
-            "---\ndescription: desc\n---\n# Missing name"
-        ));
-    }
-
     /// Codex and the Agent Skills spec count characters, not UTF-8 bytes.
     #[test]
     fn copilot_counts_name_and_description_length_in_characters() {
@@ -298,7 +263,6 @@ mod tests {
         let content = skrills_test_utils::skill_md(&name, &desc, "# Content\nBody.");
         let result = validate_copilot(&PathBuf::from("skill.md"), &content);
         assert!(result.copilot_valid, "{:?}", result.issues);
-        assert!(is_copilot_compatible(&content));
 
         let over = skrills_test_utils::skill_md("n", &format!("{desc}あ"), "# Content\nBody.");
         let result = validate_copilot(&PathBuf::from("skill.md"), &over);

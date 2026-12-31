@@ -8,9 +8,10 @@
 //! symlinks, and none recorded which plugin an item came from, so
 //! `exclude_plugins` could not filter commands, agents or hooks.
 
-use crate::adapters::utils::is_hidden_path;
-use crate::common::PluginOrigin;
+use crate::adapters::utils::{is_hidden_path, item_files, read_command};
+use crate::common::{Command, PluginOrigin};
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -121,6 +122,46 @@ pub(super) fn latest_plugin_versions_listing(cache_dir: &Path) -> (Vec<PluginVer
         }
     }
     (picked, complete)
+}
+
+/// The `.md` items in the user's own `dir` and in the `kind_dir` directory of
+/// every cached plugin, by name. Of several with one name, the most recently
+/// modified is kept.
+pub(super) fn newest_markdown_items(dir: &Path, cache_dir: &Path, kind_dir: &str) -> Vec<Command> {
+    let mut newest: BTreeMap<String, Command> = BTreeMap::new();
+    let mut keep_newer = |item: Command| match newest.get(&item.name) {
+        Some(existing) if existing.modified >= item.modified => {}
+        _ => {
+            newest.insert(item.name.clone(), item);
+        }
+    };
+
+    for path in item_files(dir, 10) {
+        if path.extension().is_none_or(|ext| ext != "md") {
+            continue;
+        }
+        let name = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("unknown")
+            .to_string();
+        if let Some(item) = read_command(name, &path) {
+            keep_newer(item);
+        }
+    }
+    for (path, origin) in plugin_cache_files(cache_dir, kind_dir) {
+        let Some(name) = path.file_stem().and_then(|s| s.to_str()).map(str::to_owned) else {
+            continue;
+        };
+        if let Some(item) = read_command(name, &path) {
+            keep_newer(Command {
+                plugin_origin: Some(origin),
+                ..item
+            });
+        }
+    }
+
+    newest.into_values().collect()
 }
 
 /// Lists the `.md` files under the top-level `kind_dir` directory (`skills`,

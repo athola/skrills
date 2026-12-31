@@ -5,8 +5,11 @@
 //! `serve` (and the bare `skrills`, which serves) now refuses to start; every
 //! other command keeps the warning and runs.
 
+mod common;
+
+use common::skrills_cmd;
 use std::path::Path;
-use std::process::{Command, Output, Stdio};
+use std::process::{Output, Stdio};
 use std::time::{Duration, Instant};
 
 /// A config file with an unquoted bind address, which TOML rejects.
@@ -25,14 +28,9 @@ fn home_with_broken_config() -> tempfile::TempDir {
 /// Runs `skrills <args>` with stdin closed, killing it after 20 s so a server
 /// that does start fails the test instead of hanging it.
 fn run(home: &Path, args: &[&str]) -> Output {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_skrills"))
+    let mut child = skrills_cmd(home)
         .args(args)
-        .env("HOME", home)
         .env("NO_COLOR", "1")
-        .env_remove("RUST_LOG")
-        .env_remove("SKRILLS_AUTH_TOKEN")
-        .env_remove("SKRILLS_HTTP")
-        .env_remove("SKRILLS_SKILL_DIR")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

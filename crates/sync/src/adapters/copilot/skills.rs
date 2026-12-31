@@ -1,107 +1,39 @@
-//! Skills reading and writing for Copilot adapter.
+//! Skills reading for Copilot adapter.
 
 use super::paths::skills_dir;
-use crate::adapters::utils::{collect_module_files, hash_content, is_hidden_path};
-use crate::common::{Command, ContentFormat};
-use crate::report::WriteReport;
+use crate::adapters::utils::{collect_module_files, item_files, read_command};
+use crate::common::Command;
 use crate::Result;
-use anyhow::Context;
 use std::path::Path;
-use tracing::warn;
-use walkdir::WalkDir;
 
 /// Reads skills from the skills directory.
 pub fn read_skills(root: &Path) -> Result<Vec<Command>> {
     let skills_dir = skills_dir(root);
-    if !skills_dir.exists() {
-        return Ok(Vec::new());
-    }
-
     let mut skills = Vec::new();
-    for entry in WalkDir::new(&skills_dir)
-        .min_depth(1)
-        .max_depth(20)
-        .follow_links(false)
-    {
-        let entry = match entry {
-            Ok(e) => e,
-            Err(e) => {
-                warn!(
-                    path = ?e.path(),
-                    error = %e,
-                    "Failed to read directory entry while scanning skills"
-                );
-                continue;
-            }
-        };
-        if entry.file_type().is_symlink() {
-            continue;
-        }
-        let path = entry.path();
-        if is_hidden_path(path.strip_prefix(&skills_dir).unwrap_or(path)) {
-            continue;
-        }
-        if !entry.file_type().is_file() {
-            continue;
-        }
-
+    for path in item_files(&skills_dir, 20) {
         // Copilot skills are discovered via ~/.copilot/skills/**/SKILL.md
-        let is_skill_md = path.file_name().is_some_and(|n| n == "SKILL.md");
-        if !is_skill_md {
+        if path.file_name().is_none_or(|n| n != "SKILL.md") {
             continue;
         }
 
         // Use the parent directory path relative to skills_dir as the skill identifier.
         // Example: ~/.copilot/skills/pdf-processing/SKILL.md -> "pdf-processing"
         // Example: ~/.copilot/skills/nested/foo/SKILL.md -> "nested/foo"
-        let name = path
-            .parent()
-            .and_then(|p| p.strip_prefix(&skills_dir).ok())
+        let skill_dir = path.parent().unwrap_or(&path);
+        let name = skill_dir
+            .strip_prefix(&skills_dir)
+            .ok()
             .map(skrills_discovery::slash_name)
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "unknown".to_string());
 
-        let Some((content, modified)) = crate::adapters::utils::read_item_file(path) else {
+        let Some(skill) = read_command(name, &path) else {
             continue;
         };
-        let hash = hash_content(&content);
-
-        // Collect companion files from the skill directory
-        let skill_dir = path.parent().unwrap_or(path);
-        let modules = collect_module_files(skill_dir);
-
         skills.push(Command {
-            name,
-            content,
-            source_path: path.to_path_buf(),
-            modified,
-            hash,
-            modules,
-            content_format: ContentFormat::default(),
-            plugin_origin: None,
+            modules: collect_module_files(skill_dir),
+            ..skill
         });
     }
     Ok(skills)
-}
-
-/// Writes skills to the skills directory.
-pub fn write_skills(root: &Path, skills: &[Command]) -> Result<WriteReport> {
-    let dir = skills_dir(root);
-    crate::adapters::utils::create_dir_all(&dir)
-        .with_context(|| format!("Failed to create skills directory: {}", dir.display()))?;
-
-    let mut report = WriteReport::default();
-
-    let mut writer = crate::adapters::utils::BatchWriter::new(&dir);
-    for skill in skills {
-        // Write each skill into ~/.copilot/skills/<skill-name>/SKILL.md
-        let safe_rel_dir = crate::adapters::utils::skill_folder_name(skill);
-        writer
-            .write_skill(skill, &safe_rel_dir, &skill.content, &mut report)
-            .with_context(|| format!("Failed to write skill {}", skill.name))?;
-    }
-
-    // Note: Unlike Codex, Copilot does NOT require config.toml feature flags
-
-    Ok(report)
 }

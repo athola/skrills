@@ -6,13 +6,12 @@
 //! - Skills: Bidirectional sync with Claude/Codex
 //! - MCP servers: Stored in `mcp-config.json` (not `config.json`)
 //! - Preferences: Stored in `config.json`, preserves security fields
-//! - Commands: NOT supported by Copilot (should be skipped)
+//! - Commands: written to Copilot as prompt files
 
 use skrills_sync::{
     adapters::traits::AgentAdapter,
     adapters::{ClaudeAdapter, CodexAdapter, CopilotAdapter},
     orchestrator::{SyncOrchestrator, SyncParams},
-    ContentFormat,
 };
 use std::fs;
 use tempfile::TempDir;
@@ -200,24 +199,11 @@ mod copilot_to_claude_tests {
         let target = ClaudeAdapter::with_root(setup.claude_dir.path().to_path_buf());
 
         let params = SyncParams {
-            from: Some("copilot".to_string()),
-            dry_run: false,
-            force: false,
             sync_skills: true,
-            sync_commands: false, // Copilot has no commands
             sync_mcp_servers: true,
             sync_preferences: true,
-            skip_existing_commands: false,
-            sync_agents: false,
-            sync_hooks: false,
             sync_instructions: true,
-            skip_existing_instructions: false,
-            include_marketplace: false,
-            sync_plugin_assets: false,
-            interactive: false,
-            exclude_plugins: vec![],
-            full_plugin_mirror: false,
-            keep_versions: false,
+            ..SyncParams::none()
         };
 
         let orchestrator = SyncOrchestrator::new(source, target);
@@ -256,24 +242,9 @@ mod copilot_to_claude_tests {
         let target = ClaudeAdapter::with_root(setup.claude_dir.path().to_path_buf());
 
         let params = SyncParams {
-            from: Some("copilot".to_string()),
-            dry_run: false,
-            force: false,
-            sync_skills: false,
-            sync_commands: false,
             sync_mcp_servers: true,
-            sync_preferences: false,
-            skip_existing_commands: false,
-            sync_agents: false,
-            sync_hooks: false,
             sync_instructions: true,
-            skip_existing_instructions: false,
-            include_marketplace: false,
-            sync_plugin_assets: false,
-            interactive: false,
-            exclude_plugins: vec![],
-            full_plugin_mirror: false,
-            keep_versions: false,
+            ..SyncParams::none()
         };
 
         let orchestrator = SyncOrchestrator::new(source, target);
@@ -286,54 +257,6 @@ mod copilot_to_claude_tests {
             report.mcp_servers.written > 0,
             "MCP servers should be written: got {}",
             report.mcp_servers.written
-        );
-    }
-
-    #[test]
-    fn test_copilot_commands_not_synced() {
-        /*
-        GIVEN a sync from Copilot to Claude
-        WHEN requesting command sync
-        THEN commands should be skipped (Copilot has no commands)
-        AND the sync should still succeed
-        */
-        let setup = CopilotSyncTestSetup::new().unwrap();
-
-        setup.setup_copilot_config(setup.copilot_dir.path());
-
-        let source = CopilotAdapter::with_root(setup.copilot_dir.path().to_path_buf());
-        let target = ClaudeAdapter::with_root(setup.claude_dir.path().to_path_buf());
-
-        let params = SyncParams {
-            from: Some("copilot".to_string()),
-            dry_run: false,
-            force: false,
-            sync_skills: false,
-            sync_commands: true, // Requesting commands
-            sync_mcp_servers: false,
-            sync_preferences: false,
-            skip_existing_commands: false,
-            sync_agents: false,
-            sync_hooks: false,
-            sync_instructions: true,
-            skip_existing_instructions: false,
-            include_marketplace: false,
-            sync_plugin_assets: false,
-            interactive: false,
-            exclude_plugins: vec![],
-            full_plugin_mirror: false,
-            keep_versions: false,
-        };
-
-        let orchestrator = SyncOrchestrator::new(source, target);
-        let result = orchestrator.sync(&params);
-
-        let report = result.expect("Sync should succeed even with no commands");
-
-        // No commands should be written (Copilot doesn't support them)
-        assert_eq!(
-            report.commands.written, 0,
-            "No commands should be written from Copilot"
         );
     }
 }
@@ -358,24 +281,11 @@ mod claude_to_copilot_tests {
         let target = CopilotAdapter::with_root(setup.copilot_dir.path().to_path_buf());
 
         let params = SyncParams {
-            from: Some("claude".to_string()),
-            dry_run: false,
-            force: false,
             sync_skills: true,
-            sync_commands: false, // Copilot doesn't support commands
             sync_mcp_servers: true,
             sync_preferences: true,
-            skip_existing_commands: false,
-            sync_agents: false,
-            sync_hooks: false,
             sync_instructions: true,
-            skip_existing_instructions: false,
-            include_marketplace: false,
-            sync_plugin_assets: false,
-            interactive: false,
-            exclude_plugins: vec![],
-            full_plugin_mirror: false,
-            keep_versions: false,
+            ..SyncParams::none()
         };
 
         let orchestrator = SyncOrchestrator::new(source, target);
@@ -413,24 +323,9 @@ mod claude_to_copilot_tests {
         let target = CopilotAdapter::with_root(setup.copilot_dir.path().to_path_buf());
 
         let params = SyncParams {
-            from: Some("claude".to_string()),
-            dry_run: false,
-            force: false,
-            sync_skills: false,
-            sync_commands: false,
             sync_mcp_servers: true,
-            sync_preferences: false,
-            skip_existing_commands: false,
-            sync_agents: false,
-            sync_hooks: false,
             sync_instructions: true,
-            skip_existing_instructions: false,
-            include_marketplace: false,
-            sync_plugin_assets: false,
-            interactive: false,
-            exclude_plugins: vec![],
-            full_plugin_mirror: false,
-            keep_versions: false,
+            ..SyncParams::none()
         };
 
         let orchestrator = SyncOrchestrator::new(source, target);
@@ -468,24 +363,9 @@ mod claude_to_copilot_tests {
         let target = CopilotAdapter::with_root(setup.copilot_dir.path().to_path_buf());
 
         let params = SyncParams {
-            from: Some("claude".to_string()),
-            dry_run: false,
-            force: false,
-            sync_skills: false,
             sync_commands: true, // Requesting commands
-            sync_mcp_servers: false,
-            sync_preferences: false,
-            skip_existing_commands: false,
-            sync_agents: false,
-            sync_hooks: false,
             sync_instructions: true,
-            skip_existing_instructions: false,
-            include_marketplace: false,
-            sync_plugin_assets: false,
-            interactive: false,
-            exclude_plugins: vec![],
-            full_plugin_mirror: false,
-            keep_versions: false,
+            ..SyncParams::none()
         };
 
         let orchestrator = SyncOrchestrator::new(source, target);
@@ -525,24 +405,11 @@ mod copilot_to_codex_tests {
         let target = CodexAdapter::with_root(setup.codex_dir.path().to_path_buf());
 
         let params = SyncParams {
-            from: Some("copilot".to_string()),
-            dry_run: false,
-            force: false,
             sync_skills: true,
-            sync_commands: false,
             sync_mcp_servers: true,
             sync_preferences: true,
-            skip_existing_commands: false,
-            sync_agents: false,
-            sync_hooks: false,
             sync_instructions: true,
-            skip_existing_instructions: false,
-            include_marketplace: false,
-            sync_plugin_assets: false,
-            interactive: false,
-            exclude_plugins: vec![],
-            full_plugin_mirror: false,
-            keep_versions: false,
+            ..SyncParams::none()
         };
 
         let orchestrator = SyncOrchestrator::new(source, target);
@@ -574,24 +441,9 @@ mod copilot_to_codex_tests {
         let target = CopilotAdapter::with_root(setup.copilot_dir.path().to_path_buf());
 
         let params = SyncParams {
-            from: Some("codex".to_string()),
-            dry_run: false,
-            force: false,
             sync_skills: true,
-            sync_commands: false,
-            sync_mcp_servers: false,
-            sync_preferences: false,
-            skip_existing_commands: false,
-            sync_agents: false,
-            sync_hooks: false,
             sync_instructions: true,
-            skip_existing_instructions: false,
-            include_marketplace: false,
-            sync_plugin_assets: false,
-            interactive: false,
-            exclude_plugins: vec![],
-            full_plugin_mirror: false,
-            keep_versions: false,
+            ..SyncParams::none()
         };
 
         let orchestrator = SyncOrchestrator::new(source, target);
@@ -628,24 +480,12 @@ mod copilot_dry_run_tests {
         let target = ClaudeAdapter::with_root(setup.claude_dir.path().to_path_buf());
 
         let params = SyncParams {
-            from: Some("copilot".to_string()),
             dry_run: true, // Enable dry run
-            force: false,
             sync_skills: true,
-            sync_commands: false,
             sync_mcp_servers: true,
             sync_preferences: true,
-            skip_existing_commands: false,
-            sync_agents: false,
-            sync_hooks: false,
             sync_instructions: true,
-            skip_existing_instructions: false,
-            include_marketplace: false,
-            sync_plugin_assets: false,
-            interactive: false,
-            exclude_plugins: vec![],
-            full_plugin_mirror: false,
-            keep_versions: false,
+            ..SyncParams::none()
         };
 
         let orchestrator = SyncOrchestrator::new(source, target);
@@ -665,32 +505,6 @@ mod copilot_dry_run_tests {
             target_entries.is_empty(),
             "Target should be empty after dry run"
         );
-    }
-}
-
-#[cfg(test)]
-mod copilot_adapter_field_support_tests {
-    use super::*;
-
-    #[test]
-    fn test_copilot_field_support() {
-        /*
-        GIVEN a CopilotAdapter
-        WHEN checking field support
-        THEN commands are supported (written as prompt files)
-        AND skills, mcp_servers, preferences should be supported
-        */
-        let tmp = TempDir::new().unwrap();
-        let adapter = CopilotAdapter::with_root(tmp.path().to_path_buf());
-
-        let support = adapter.read_support();
-
-        // Commands are synced as prompt files, and the orchestrator skips a
-        // field declared `false`, so the flag has to say so.
-        assert!(support.commands, "Copilot writes commands as prompt files");
-        assert!(support.skills, "Copilot should support skills");
-        assert!(support.mcp_servers, "Copilot should support MCP servers");
-        assert!(support.preferences, "Copilot should support preferences");
     }
 }
 
@@ -721,8 +535,6 @@ mod copilot_security_tests {
             modified: SystemTime::now(),
             hash: "abc123".to_string(),
             modules: Vec::new(),
-
-            content_format: ContentFormat::default(),
             plugin_origin: None,
         };
 
@@ -769,8 +581,6 @@ mod copilot_security_tests {
             modified: SystemTime::now(),
             hash: "def456".to_string(),
             modules: Vec::new(),
-
-            content_format: ContentFormat::default(),
             plugin_origin: None,
         };
 
@@ -802,8 +612,6 @@ mod copilot_security_tests {
             modified: SystemTime::now(),
             hash: "ghi789".to_string(),
             modules: Vec::new(),
-
-            content_format: ContentFormat::default(),
             plugin_origin: None,
         };
 
@@ -905,24 +713,9 @@ This is a test agent for Copilot.
         let target = CopilotAdapter::with_root(copilot_dir.path().to_path_buf());
 
         let params = SyncParams {
-            from: Some("claude".to_string()),
-            dry_run: false,
-            force: false,
-            sync_skills: false,
-            sync_commands: false,
-            sync_mcp_servers: false,
-            sync_preferences: false,
-            skip_existing_commands: false,
             sync_agents: true, // Enable agent sync
-            sync_hooks: false,
             sync_instructions: true,
-            skip_existing_instructions: false,
-            include_marketplace: false,
-            sync_plugin_assets: false,
-            interactive: false,
-            exclude_plugins: vec![],
-            full_plugin_mirror: false,
-            keep_versions: false,
+            ..SyncParams::none()
         };
 
         let orchestrator = SyncOrchestrator::new(source, target);
@@ -980,24 +773,9 @@ This is a test agent for Copilot.
         let target = ClaudeAdapter::with_root(claude_dir.path().to_path_buf());
 
         let params = SyncParams {
-            from: Some("copilot".to_string()),
-            dry_run: false,
-            force: false,
-            sync_skills: false,
-            sync_commands: false,
-            sync_mcp_servers: false,
-            sync_preferences: false,
-            skip_existing_commands: false,
             sync_agents: true,
-            sync_hooks: false,
             sync_instructions: true,
-            skip_existing_instructions: false,
-            include_marketplace: false,
-            sync_plugin_assets: false,
-            interactive: false,
-            exclude_plugins: vec![],
-            full_plugin_mirror: false,
-            keep_versions: false,
+            ..SyncParams::none()
         };
 
         let orchestrator = SyncOrchestrator::new(source, target);
@@ -1038,24 +816,8 @@ This is a test agent for Copilot.
         let target = CopilotAdapter::with_root(copilot_dir.path().to_path_buf());
 
         let params = SyncParams {
-            from: Some("claude".to_string()),
-            dry_run: false,
-            force: false,
-            sync_skills: false,
-            sync_commands: false,
-            sync_mcp_servers: false,
-            sync_preferences: false,
-            skip_existing_commands: false,
-            sync_agents: false, // Explicitly disabled
-            sync_hooks: false,
             sync_instructions: true,
-            skip_existing_instructions: false,
-            include_marketplace: false,
-            sync_plugin_assets: false,
-            interactive: false,
-            exclude_plugins: vec![],
-            full_plugin_mirror: false,
-            keep_versions: false,
+            ..SyncParams::none()
         };
 
         let orchestrator = SyncOrchestrator::new(source, target);
@@ -1094,24 +856,10 @@ This is a test agent for Copilot.
         let target = CopilotAdapter::with_root(copilot_dir.path().to_path_buf());
 
         let params = SyncParams {
-            from: Some("claude".to_string()),
             dry_run: true, // Enable dry run
-            force: false,
-            sync_skills: false,
-            sync_commands: false,
-            sync_mcp_servers: false,
-            sync_preferences: false,
-            skip_existing_commands: false,
             sync_agents: true,
-            sync_hooks: false,
             sync_instructions: true,
-            skip_existing_instructions: false,
-            include_marketplace: false,
-            sync_plugin_assets: false,
-            interactive: false,
-            exclude_plugins: vec![],
-            full_plugin_mirror: false,
-            keep_versions: false,
+            ..SyncParams::none()
         };
 
         let orchestrator = SyncOrchestrator::new(source, target);
@@ -1150,24 +898,9 @@ This is a test agent for Copilot.
         let target = CodexAdapter::with_root(codex_dir.path().to_path_buf());
 
         let params = SyncParams {
-            from: Some("claude".to_string()),
-            dry_run: false,
-            force: false,
-            sync_skills: false,
-            sync_commands: false,
-            sync_mcp_servers: false,
-            sync_preferences: false,
-            skip_existing_commands: false,
             sync_agents: true, // Sync agents (will be converted to skills)
-            sync_hooks: false,
             sync_instructions: true,
-            skip_existing_instructions: false,
-            include_marketplace: false,
-            sync_plugin_assets: false,
-            interactive: false,
-            exclude_plugins: vec![],
-            full_plugin_mirror: false,
-            keep_versions: false,
+            ..SyncParams::none()
         };
 
         let orchestrator = SyncOrchestrator::new(source, target);
@@ -1211,24 +944,12 @@ This is a test agent for Copilot.
         let target = CopilotAdapter::with_root(setup.copilot_dir.path().to_path_buf());
 
         let params = SyncParams {
-            from: Some("claude".to_string()),
-            dry_run: false,
-            force: false,
             sync_skills: true,
-            sync_commands: false, // Copilot doesn't support commands
             sync_mcp_servers: true,
             sync_preferences: true,
-            skip_existing_commands: false,
             sync_agents: true,
-            sync_hooks: false,
             sync_instructions: true,
-            skip_existing_instructions: false,
-            include_marketplace: false,
-            sync_plugin_assets: false,
-            interactive: false,
-            exclude_plugins: vec![],
-            full_plugin_mirror: false,
-            keep_versions: false,
+            ..SyncParams::none()
         };
 
         let orchestrator = SyncOrchestrator::new(source, target);

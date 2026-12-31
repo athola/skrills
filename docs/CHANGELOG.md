@@ -10,7 +10,7 @@
 
 - **Cold-window: types that keep their own rules (#221)**: Breaking for library users. `skrills_snapshot`: `Alert` and `Hint` are built with `Alert::new` and `Hint::new`, which refuse an empty fingerprint and out-of-range signals, as does reading them from JSON; `AlertCounts` and the CSS class names of `Severity` and `ResearchChannel` live here now. `skrills_analyze`: the fields of `TickInput`, `AlertState` and `AlertHistory` are private behind methods, and the panicking `with_*` threshold builders are gone in favour of `try_with_*`. `skrills_dashboard`: `ColdWindowState` fields are private and `category_label_pub` is gone. `skrills_server`: `ColdWindowDashboardState` fields are private; use its constructors. `skrills_discovery`: `DiscoveryError::Io` and `InvalidYaml` carry the `path` of the agent file, and their messages name it. Error matching on `parse_agent_config`, which has no path, no longer finds a `DiscoveryError`.
 
-- **Cold-window: distinct types for look-alike values (#220)**: Breaking for library users. `skrills_snapshot` adds `BudgetCeiling`, `TokenTotal`, `Fingerprint`, `Score` and `LoadRatio`, so a token total passed where a budget belongs no longer compiles. They replace the bare `u64`, `String` and `f64` in `Alert.fingerprint`, `ResearchFinding.fingerprint`, `ScoredHint.score`, `TokenLedger.total`, `ResearchBudget::should_query`, `LayeredAlertPolicy`, `AlertPolicy::budget_ceiling`, `ColdWindowEngine::with_defaults` and `with_budget_ceiling`, `AlertHistory.fingerprints`, `DiffField::TokenTotal`, `MultiSignalScorer::score_one`, `BucketedBudget::try_dispatch` and the cadence load thresholds. Each serializes as the bare value, so the JSON is unchanged. The browser's hint list now orders a hint whose score is not a number as the terminal's does.
+- **Cold-window: distinct types for look-alike values (#220)**: Breaking for library users. `skrills_snapshot` adds `BudgetCeiling`, `TokenTotal`, `Fingerprint`, `Score` and `LoadRatio`, so a token total passed where a budget belongs no longer compiles. They replace the bare `u64`, `String` and `f64` in `Alert.fingerprint`, `ResearchFinding.fingerprint`, `ScoredHint.score`, `TokenLedger.total`, `LayeredAlertPolicy`, `AlertPolicy::budget_ceiling`, `ColdWindowEngine::with_defaults` and `with_budget_ceiling`, `AlertHistory.fingerprints`, `BucketedBudget::try_dispatch` and the cadence load thresholds. Each serializes as the bare value, so the JSON is unchanged. The browser's hint list now orders a hint whose score is not a number as the terminal's does.
 
 - **Security: plugin README links**: when sync writes a manifest for a plugin that has none, it no longer takes the description from a `README.md` that links outside the plugin or is not a regular file.
 
@@ -29,6 +29,44 @@
 - **Removed: deprecated library items**: Breaking for library users. These were deprecated in 0.9.0 and 0.9.1 and had no callers. `skrills_intelligence`: the behavioural pipeline (`usage::behavioral`, `recommend::comparative`, `create::empirical` and everything they exported). `skrills_analyze`: `ResolveError::VersionConflict`, `ResolutionResult.success`, `WarningKind::FileReadFailed`. `skrills_tome`: `TomeError::PdfNotFound`, `DEFAULT_GROUP_WINDOW`. `skrills_metrics`: `MetricsError::ChannelSend`. `create-skill --method empirical` never used the pipeline and still reports that it is not implemented; the CLI reference now says so.
 
 - **Removed: unused library items**: Breaking for library users, without a prior deprecation. Nothing in skrills called these. `skrills_state`: `ValidationCache`, `CachedValidation`, `Staleness`, `staleness_indicator`, `content_hash` (`human_age` stays), so the crate no longer depends on `rusqlite`, `sha2` or `hex`. `skrills_metrics`: the `baseline` module and `MetricsCollector::collect_metric_values`. `skrills_analyze`: `cold_window::{ActivityRing, ACTIVITY_RING_CAPACITY}` and `ColdWindowEngine::{subscriber_count, record_activity, activity_snapshot}`. `skrills_discovery`: `DiscoveryConfig`, `Diagnostics`, `IncludedSkill`, `SkippedSkill`, `default_roots` (use `skill_roots`), `default_roots_auto`, `read_prefix`, `agents_manifest`, `tokenize_prompt`, `trigram_counts`, `cosine_similarity`, `trigram_similarity_checked`, `DEFAULT_EMBED_PREVIEW_BYTES`, `DEFAULT_EMBED_THRESHOLD`, `trigram_similarity` (fuzzy matching lives in `skrills_intelligence::recommend::similarity`). `skrills_sync`: `models::OpenAiModel`. `skrills_subagents`: `SubagentService::with_store`. `skrills_tome`: `BucketedBudget::with_fingerprint_ttl`, `default_persistence_path`, `QUOTA_FILE_NAME`, `DEFAULT_RESEARCH_RATE_PER_HOUR`, and the `url` dependency. `skrills`: `config::apply_config_to_env` (use `try_apply_config_to_env`).
+
+- **Removed: commands, routes and tool actions that did nothing**: Breaking if you call them.
+  - `skrills sync-pull` only printed advice. Use `skill-import`, or `install` with a marketplace.
+  - `GET /api/metrics/rules/analytics`, `/rules/top` and `/rules/{rule}` were always empty, because nothing recorded rule triggers.
+  - `track-citations` over MCP keeps only `track`, so `title` is required. `forward` and `backward` read a table nothing filled.
+  - The `stream` argument of `run-subagent` had no effect. It is still accepted.
+  - `skill-profile --format json` no longer has `avg_tokens` and `success_rate`, which were always null.
+
+- **Analytics cache holds no prompt text**: skrills saved command history, keywords from prompts and pairs of skills used together in `~/.skrills/analytics_cache.json` and in exports, and never read them. It no longer collects them. An older file still loads, and keeps its prompt text until the cache is saved again (`skrills export-analytics --force-rebuild`) or deleted.
+
+- **Subagent run records drop `async_mode`**: skrills reads older `runs.json` files. Skrills 0.10 or earlier cannot read a newer one and moves it aside, so back up `~/.codex/subagents/runs.json` before a downgrade.
+
+- **`create-skill --method empirical`** says at once that it is not implemented. It read your sessions first.
+
+- **`tui` runs `mirror`** with your answers. It now refreshes `~/.codex/AGENTS.md` and prints the same summary and warnings, and no longer lists MCP tool filters.
+
+- **`sync-commands` honours `SKRILLS_EXCLUDE_PLUGINS`** as the other sync commands do. An empty list of commands, agents, prompts or skills no longer creates an empty folder in the target.
+
+- **Fix: `setup` and Codex's skills flag**: it is set when `features` is an inline table or its header has a comment, and the comments in `config.toml` stay.
+
+- **`validate --watch`** ends on Ctrl+C with status 130, where it was 0.
+
+- **Removed: more unused library items**: Breaking for library users, without a prior deprecation. Nothing in skrills used these.
+  - `skrills_analyze`: `SnapshotDiff`, `DiffField`, `FieldwiseDiff`, `diff_snapshots`, `alert_history`, `last_snapshot`, `CadenceStrategy`, `BaselineWindow`, `TokenSource`, `AttributedBreakdown`, `count_tokens_attributed`, the warning and count helpers, `DependencyFileList`, `list_dependency_files`, `add_dependencies`, `has_cycle`.
+  - `skrills_dashboard`: `AlertAction`, `HintAction`, `ResearchAction`, `SkillInfo::{source, uri}`.
+  - `skrills_discovery`: `resolve_skill`, `load_priority_override`, `priority_with_override`, `discover_skills_with_depth`, `extract_refs_from_agents`, `parse_agent_config`, `suggest_cleanup`, `AgentMeta::requires_tools`, `DEFAULT_AGENT_RUN_TEMPLATE`.
+  - `skrills_intelligence`: `CreateSkillRequest`, `CreateSkillResult`, `generate_skill_sync` (`generate_skill_with_llm` takes the name, description and project), `fetch_skill_content`, `search_skills_advanced`, `get_available_cli`, `is_cli_available`, `Confidence`, `Scorer`, `ScorerError`, `rank_with_pins`, the `MultiSignalScorer` builders, `RecommendationSignal::{CoUsed, SimilarityMatch}`, `CommandEntry`, `PromptAffinity`, the command history parsers.
+  - `skrills_metrics`: rule triggers, `subscribe`, `flush_to_disk`, `ValidationDetail::total_checks`.
+  - `skrills_server`: the API response wrappers, `total_estimated_tokens` and the `test-support` feature.
+  - `skrills_setup`: `Client` is now `skrills_sync::Platform`, and `interactive_setup` takes `SetupOptions`.
+  - `skrills_snapshot`: `ResearchBudget`.
+  - `skrills_state`: `is_online`, `check_connectivity_with_timeout`, `env_diag`, `runtime_overrides_path`.
+  - `skrills_subagents`: `AdapterConfig::from_env`, `AgentRegistry::requires_cli`, `RunRequest::async_mode`, `BackendAdapter::{status, history}`, three `AdapterCapabilities` flags, `CliError::ProcessFailed`, `SubagentError::{Completed, Storage}`.
+  - `skrills_sync`: the `validation` module (use `skrills_validate`), `skill_delivery`, `skill_delivery_for` and `SkillDelivery` (use `full_plugin_mirror`), `sync_between_with_decider`, `SyncParams::from`, `ContentFormat`, `CommonConfig`, `Artifact`, `ClaudeModel`, `Preferences::custom`, `read_all`, `Platform::is_*`, `SyncReport::{total_synced, total_skipped}`, `SkipReason::{PathNotFound, ExcludedByConfig, guidance}`, `SyncError::TokenBudgetExceeded`.
+  - `skrills_tome`: `Citation` and its queries, `ResearchSession`, `all_principles`, `should_query`, `ALL_CHANNELS`, cache `stats` and `purge_expired`.
+  - `skrills_validate`: `is_codex_compatible`, `is_copilot_compatible`, `WatchEvent`, and `is_claude_valid`, `is_codex_valid`, `is_copilot_valid` and `is_valid_for_all` (read the fields), and the `libc` dependency.
+
+- **Removed: duplicate workflows and make targets**: the integration-test and dependency-monitor workflows ran what CI and the daily audit already run. `make verify`, `test-setup`, `coverage`, the `demo-*` targets no one ran and the `plugin-*-direct` targets are gone (`make plugin-doctor` stays).
 
 - **Removed: `depends` frontmatter resolver**: Breaking for library users. No command or tool used it. `skrills_analyze::resolve` and everything it exported (including the `SkillSource` re-export), and `DeclaredDependency`, `NormalizedDependency`, `SkillFrontmatter.depends`, `normalized_dependencies` and `parsed_version` in `skrills_validate`, are gone. A `depends` field is kept in `SkillFrontmatter.extra`. Dependencies between skills still come from their links. ADR 0002 is marked withdrawn.
 
@@ -176,7 +214,7 @@
 
 - **CI**: yanked and unmaintained dependencies fail the build, `install.ps1` runs under Windows PowerShell 5.1, and the `validate-skills` action no longer adds empty annotations on macOS runners.
 
-- **Library: API changes**: Breaking for library users. `skrills_sync`: `AgentAdapter::mirrored_skill_folders` takes the plugin assets still to be written and returns a `HashSet<String>`, empty by default. `skrills_validate`: `watch::validate_changed_file` returns `Option<anyhow::Result<ValidationResult>>`, and `watch::collect_debounced_paths` is gone. `skrills_setup`: `is_setup` returns an error for a config it cannot read. New: `skrills_setup::check_first_run` and `skrills_intelligence::usage::read_codex_skills_history` report a file that does not parse, which `is_first_run` and `parse_codex_skills_history` still pass over. New in `skrills_sync`: `snapshot::RollbackReport::skipped_in_use` and `skipped_empty`, `MirrorReport::warnings`, `excluded_plugins`, `write_private_file`, `copilot_mcp_config_path` and `copilot_server_entry`.
+- **Library: API changes**: Breaking for library users. `skrills_sync`: `AgentAdapter::mirrored_skill_folders` takes the plugin assets still to be written and returns a `HashSet<String>`, empty by default. `skrills_validate`: `watch::validate_changed_file` returns `Option<anyhow::Result<ValidationResult>>`, and `watch::collect_debounced_paths` is gone. `skrills_setup`: `is_setup` returns an error for a config it cannot read. New: `skrills_setup::check_first_run` and `skrills_intelligence::usage::read_codex_skills_history` report a file that does not parse. They replace `is_first_run` and `parse_codex_skills_history`. New in `skrills_sync`: `snapshot::RollbackReport::skipped_in_use` and `skipped_empty`, `MirrorReport::warnings`, `excluded_plugins`, `write_private_file`, `copilot_mcp_config_path` and `copilot_server_entry`.
 
 - **Fix: sync from Codex** validates and counts skills in `~/.agents/skills` as well as `~/.codex/skills`, so `--autofix` can now rewrite files there.
 

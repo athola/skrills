@@ -24,8 +24,6 @@ use std::sync::Arc;
 /// ```
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SyncParams {
-    /// Source agent name: "claude", "codex", or "auto"
-    pub from: Option<String>,
     /// Perform dry run (preview only)
     pub dry_run: bool,
     /// Override the `skip_existing_*` flags.
@@ -92,7 +90,6 @@ pub struct SyncParams {
 impl Default for SyncParams {
     fn default() -> Self {
         Self {
-            from: None,
             dry_run: false,
             force: false,
             sync_skills: true,
@@ -334,16 +331,6 @@ pub fn sync_between(
     sync_between_endpoints(&from.into(), &to.into(), params)
 }
 
-/// [`sync_between`] that answers `params.interactive` with `decider`.
-pub fn sync_between_with_decider(
-    from: crate::Platform,
-    to: crate::Platform,
-    params: &SyncParams,
-    decider: Arc<dyn ItemDecider>,
-) -> Result<SyncReport> {
-    sync_between_endpoints_with_decider(&from.into(), &to.into(), params, decider)
-}
-
 /// [`sync_between`] for endpoints, which may be configured adapters.
 pub fn sync_between_endpoints(
     from: &crate::SyncEndpoint,
@@ -434,7 +421,6 @@ pub fn sync_claude_skills_to_codex(
         .with_marketplace_skills(include_marketplace);
     let target = crate::adapters::CodexAdapter::with_home(home);
     let params = SyncParams {
-        from: Some("claude".to_string()),
         dry_run,
         sync_skills: true,
         sync_commands: false,

@@ -540,6 +540,33 @@ fn validate_skills_tool_autofix_names_a_skill_after_its_directory() {
     }
 }
 
+/// Autofix would have to replace the bytes it cannot decode, so a skill that
+/// is not UTF-8 is an error and its file is left as it was.
+#[test]
+fn check_skill_leaves_a_file_that_is_not_utf8_alone() {
+    let temp = tempdir().unwrap();
+    let dir = temp.path().join("latin");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("SKILL.md");
+    let bytes = b"A caf\xe9 skill without frontmatter\n";
+    std::fs::write(&path, bytes).unwrap();
+    let root = skrills_discovery::SkillRoot {
+        root: temp.path().to_path_buf(),
+        source: skrills_discovery::SkillSource::Codex,
+    };
+    let skills = skrills_discovery::discover_skills(&[root], None).unwrap();
+
+    let error = check_skill(
+        &skills[0],
+        skrills_validate::ValidationTarget::Codex,
+        Autofix::Write { backup: false },
+    )
+    .unwrap_err();
+
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+}
+
 fn skill_diff(service: &SkillService, name: &str) -> rmcp::model::CallToolResult {
     service
         .skill_diff_tool(args(json!({"name": name})))

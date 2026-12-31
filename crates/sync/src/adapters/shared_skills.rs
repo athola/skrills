@@ -249,7 +249,6 @@ mod tests {
             modified: SystemTime::UNIX_EPOCH,
             hash: crate::adapters::utils::hash_content(content.as_bytes()),
             modules: Vec::new(),
-            content_format: Default::default(),
             plugin_origin: None,
         }
     }

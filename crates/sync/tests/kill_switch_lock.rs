@@ -35,7 +35,6 @@ fn dummy_command(name: &str) -> Command {
         modified: SystemTime::now(),
         hash: "dummy".to_string(),
         modules: Vec::new(),
-        content_format: Default::default(),
         plugin_origin: None,
     }
 }

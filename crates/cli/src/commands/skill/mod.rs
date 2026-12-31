@@ -11,7 +11,6 @@ mod profiling;
 mod prune;
 mod rollback;
 mod scoring;
-mod sync_pull;
 mod usage_report;
 
 pub(crate) use catalog::handle_skill_catalog_command;
@@ -22,7 +21,6 @@ pub(crate) use profiling::handle_skill_profile_command;
 pub(crate) use prune::handle_prune_command;
 pub(crate) use rollback::handle_skill_rollback_command;
 pub(crate) use scoring::handle_skill_score_command;
-pub(crate) use sync_pull::handle_sync_pull_command;
 pub(crate) use usage_report::handle_skill_usage_report_command;
 
 use anyhow::{bail, Result};
@@ -144,8 +142,6 @@ pub struct SkillStats {
     pub name: String,
     pub invocations: u64,
     pub last_used: Option<String>,
-    pub avg_tokens: Option<f64>,
-    pub success_rate: Option<f64>,
 }
 
 /// Result of skill profile operation.
@@ -219,16 +215,6 @@ pub struct SkillScoreResult {
     pub total_score: u8,
     pub breakdown: ScoreBreakdown,
     pub suggestions: Vec<String>,
-}
-
-/// Result of sync-pull operation.
-#[derive(Debug, Serialize, Deserialize)]
-pub struct SyncPullResult {
-    pub source: Option<String>,
-    pub target: String,
-    pub skills_pulled: usize,
-    pub dry_run: bool,
-    pub message: String,
 }
 
 #[cfg(test)]

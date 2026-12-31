@@ -28,7 +28,6 @@ fn windsurf() -> SyncEndpoint {
 
 fn sync_params() -> SyncParams {
     SyncParams {
-        from: Some("claude".to_string()),
         ..Default::default()
     }
 }
@@ -127,7 +126,6 @@ fn a_custom_adapter_can_be_the_source_of_a_sync() {
     write_adapter_file(home.path(), "windsurf.toml", SKILLS_AND_COMMANDS_ONLY);
     put(&home.path().join(".windsurf/workflows/ship.md"), "# Ship\n");
     let params = SyncParams {
-        from: Some("windsurf".to_string()),
         ..Default::default()
     };
 

@@ -7,7 +7,6 @@ use skrills_discovery::cleanup::{
 use skrills_discovery::{discover_every_copy, discover_skills, SkillMeta};
 use skrills_intelligence::{load_or_build_analytics, CliDirs, Harness, LoadScanner, SkillLoad};
 use std::collections::BTreeMap;
-use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 
 use crate::cli::OutputFormat;
@@ -97,7 +96,7 @@ pub(crate) fn handle_prune_command(
 ) -> Result<()> {
     // Checked before any work: a script that forgot `--yes` should fail
     // immediately, not after mining every session log.
-    if apply && !yes && !is_interactive() {
+    if apply && !yes && !crate::dispatcher::is_interactive_terminal() {
         bail!("--apply asks for confirmation and there is no terminal to ask on; pass --yes to skip the prompt");
     }
 
@@ -173,10 +172,6 @@ fn history_caveat(history: &History, now: u64, days: u32) -> Option<String> {
         ));
     }
     (!gaps.is_empty()).then(|| gaps.join(" "))
-}
-
-fn is_interactive() -> bool {
-    std::io::stdin().is_terminal() && std::io::stdout().is_terminal()
 }
 
 /// Usage mined from session history. Without any, every skill would look

@@ -1229,7 +1229,6 @@ mod tests {
             created_at: "2025-01-01T00:00:00".to_string(),
         };
         assert!(!detail.is_valid());
-        assert_eq!(detail.total_checks(), 3);
 
         let valid_detail = ValidationDetail {
             id: 2,
@@ -1239,7 +1238,6 @@ mod tests {
             created_at: "2025-01-01T00:00:00".to_string(),
         };
         assert!(valid_detail.is_valid());
-        assert_eq!(valid_detail.total_checks(), 1);
     }
 
     #[test]

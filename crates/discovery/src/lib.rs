@@ -63,7 +63,7 @@ pub mod types;
 pub use copilot::{choose_copilot_root, copilot_config_root};
 pub use lookup::{
     agent_roots, collect_agents, collect_skills, merge_extra_dirs, read_skill, relative_path,
-    resolve_agent, skill_diff_roots, skill_roots_from_env, DEFAULT_AGENT_RUN_TEMPLATE,
+    resolve_agent, skill_diff_roots, skill_roots_from_env,
 };
 pub use scanner::{
     default_priority, discover_agents, discover_every_copy, discover_rules, discover_skills,

@@ -1,33 +1,17 @@
 //! Offline mode (issue #205): local commands work with `SKRILLS_OFFLINE=1`,
 //! and network-backed ones say why they cannot run instead of trying.
 
-use std::fs;
+mod common;
+
+use common::{home_with_one_skill, skrills_cmd};
 use std::path::Path;
-use std::process::{Command, Output};
-
-const SKILL: &str =
-    "---\nname: alpha\ndescription: A skill that validates for every target\n---\n# Alpha\n\nUse this skill offline.\n";
-
-fn home_with_one_skill() -> tempfile::TempDir {
-    let home = tempfile::tempdir().unwrap();
-    let skill = home.path().join(".claude/skills/alpha/SKILL.md");
-    fs::create_dir_all(skill.parent().unwrap()).unwrap();
-    fs::write(skill, SKILL).unwrap();
-    home
-}
+use std::process::Output;
 
 /// Runs the binary with HOME in a tempdir. `SKRILLS_OFFLINE` is set only when
 /// `offline_env` is true, so the `--offline` flag can be tested on its own.
 fn run(home: &Path, offline_env: bool, args: &[&str]) -> Output {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_skrills"));
-    command
-        .args(args)
-        .env("HOME", home)
-        .env_remove("XDG_CACHE_HOME")
-        .env_remove("XDG_CONFIG_HOME")
-        .env_remove("SKRILLS_SKILL_DIR")
-        .env("SKRILLS_INCLUDE_CLAUDE", "1")
-        .env_remove("SKRILLS_OFFLINE");
+    let mut command = skrills_cmd(home);
+    command.args(args).env("SKRILLS_INCLUDE_CLAUDE", "1");
     if offline_env {
         command.env("SKRILLS_OFFLINE", "1");
     }

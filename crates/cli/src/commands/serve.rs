@@ -37,43 +37,11 @@ fn persist_analytics_on_exit() {
         default_analytics_cache_path, load_or_build_analytics, save_analytics,
     };
 
-    tracing::info!(target: "skrills::serve", "Persisting analytics on server exit...");
-
-    match load_or_build_analytics(false, true) {
-        Ok(analytics) => {
-            if let Some(cache_path) = default_analytics_cache_path() {
-                match save_analytics(&analytics, &cache_path) {
-                    Ok(()) => {
-                        tracing::info!(
-                            target: "skrills::serve",
-                            path = %cache_path.display(),
-                            "Analytics persisted successfully on exit"
-                        );
-                    }
-                    Err(e) => {
-                        tracing::warn!(
-                            target: "skrills::serve",
-                            path = %cache_path.display(),
-                            error = %e,
-                            "Failed to persist analytics on exit"
-                        );
-                    }
-                }
-            } else {
-                tracing::warn!(
-                    target: "skrills::serve",
-                    "Cannot persist analytics: no cache path available"
-                );
-            }
-        }
-        Err(e) => {
-            tracing::warn!(
-                target: "skrills::serve",
-                error = %e,
-                "Failed to build analytics for exit persistence"
-            );
-        }
-    }
+    super::intelligence::persist_analytics(
+        || load_or_build_analytics(false, true),
+        default_analytics_cache_path(),
+        save_analytics,
+    );
 }
 
 /// The `serve` flags, one field per flag, so the call site names each one

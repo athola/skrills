@@ -19,46 +19,17 @@
 
 use super::paths::rules_dir;
 use super::utils::{parse_frontmatter, render_frontmatter};
-use crate::adapters::utils::sanitize_name_kebab;
-use crate::adapters::utils::{hash_content, is_hidden_path};
-use crate::common::{Command, ContentFormat};
+use crate::adapters::utils::{item_files, read_command, sanitize_name_kebab};
+use crate::common::Command;
 use crate::report::WriteReport;
 use crate::Result;
 use std::path::Path;
-use walkdir::WalkDir;
 
 /// Reads all rules from `.cursor/rules/` (both `.mdc` and `.md` files).
 pub fn read_rules(root: &Path) -> Result<Vec<Command>> {
     let dir = rules_dir(root);
-    if !dir.exists() {
-        return Ok(vec![]);
-    }
-
     let mut rules = Vec::new();
-
-    for entry in WalkDir::new(&dir)
-        .min_depth(1)
-        .max_depth(5)
-        .follow_links(false)
-    {
-        let entry = match entry {
-            Ok(e) => e,
-            Err(e) => {
-                tracing::warn!(
-                    error = %e,
-                    "Skipping rules directory entry due to traversal error"
-                );
-                continue;
-            }
-        };
-
-        let path = entry.path();
-        // `file_type` does not follow links: a linked rule could be any file
-        // on disk, and it would be copied into every other tool.
-        if !entry.file_type().is_file() || is_hidden_path(path.strip_prefix(&dir).unwrap_or(path)) {
-            continue;
-        }
-
+    for path in item_files(&dir, 5) {
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
         if ext != "mdc" && ext != "md" {
             continue;
@@ -79,21 +50,7 @@ pub fn read_rules(root: &Path) -> Result<Vec<Command>> {
                     .to_string()
             });
 
-        let Some((content, modified)) = crate::adapters::utils::read_item_file(path) else {
-            continue;
-        };
-        let hash = hash_content(&content);
-
-        rules.push(Command {
-            name,
-            content,
-            source_path: path.to_path_buf(),
-            modified,
-            hash,
-            modules: vec![],
-            content_format: ContentFormat::default(),
-            plugin_origin: None,
-        });
+        rules.extend(read_command(name, &path));
     }
 
     rules.sort_by(|a, b| a.name.cmp(&b.name));

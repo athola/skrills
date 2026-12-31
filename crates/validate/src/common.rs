@@ -105,8 +105,7 @@ impl ValidationIssue {
 
 /// Result of validating a single skill.
 ///
-/// Validity flags are managed internally through `add_issue()` to ensure consistency.
-/// Use the getter methods (`is_claude_valid()`, etc.) to check validity status.
+/// `add_issue()` keeps the validity flags in step with the issues.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ValidationResult {
     /// Path to the skill file.
@@ -116,16 +115,10 @@ pub struct ValidationResult {
     /// Issues found during validation.
     pub issues: Vec<ValidationIssue>,
     /// Whether the skill is valid for Claude Code.
-    /// Use `is_claude_valid()` for read access; modified only via `add_issue()`.
-    #[doc(hidden)]
     pub claude_valid: bool,
     /// Whether the skill is valid for Codex CLI.
-    /// Use `is_codex_valid()` for read access; modified only via `add_issue()`.
-    #[doc(hidden)]
     pub codex_valid: bool,
     /// Whether the skill is valid for GitHub Copilot CLI.
-    /// Use `is_copilot_valid()` for read access; modified only via `add_issue()`.
-    #[doc(hidden)]
     pub copilot_valid: bool,
     /// The target this result was validated against. A flag for a target that
     /// was never checked stays `true`, so summaries consult this to avoid
@@ -158,30 +151,6 @@ impl ValidationResult {
             }
             Some(checked) => checked == target,
         }
-    }
-
-    /// Returns whether the skill is valid for Claude Code.
-    #[inline]
-    pub fn is_claude_valid(&self) -> bool {
-        self.claude_valid
-    }
-
-    /// Returns whether the skill is valid for Codex CLI.
-    #[inline]
-    pub fn is_codex_valid(&self) -> bool {
-        self.codex_valid
-    }
-
-    /// Returns whether the skill is valid for GitHub Copilot CLI.
-    #[inline]
-    pub fn is_copilot_valid(&self) -> bool {
-        self.copilot_valid
-    }
-
-    /// Returns whether the skill is valid for all targets.
-    #[inline]
-    pub fn is_valid_for_all(&self) -> bool {
-        self.claude_valid && self.codex_valid && self.copilot_valid
     }
 
     /// Add an issue to the result, updating validity flags if it's an error.
@@ -325,30 +294,6 @@ pub(crate) fn validate_strict(
         return (result, None);
     }
     (result, Some(parsed))
-}
-
-/// Shared rule behind `is_codex_compatible` and `is_copilot_compatible`: the
-/// skill parses, has a non-empty name and description within the given
-/// lengths, and has a body after the frontmatter.
-pub(crate) fn has_bounded_identity_and_body(
-    content: &str,
-    max_name_len: usize,
-    max_description_len: usize,
-) -> bool {
-    let Ok(parsed) = parse_frontmatter(content) else {
-        return false;
-    };
-    let Some(fm) = parsed.frontmatter else {
-        return false;
-    };
-    let within = |field: &Option<String>, max: usize| {
-        field
-            .as_ref()
-            .is_some_and(|value| !value.is_empty() && value.chars().count() <= max)
-    };
-    within(&fm.name, max_name_len)
-        && within(&fm.description, max_description_len)
-        && !parsed.content.trim().is_empty()
 }
 
 #[cfg(test)]
@@ -660,9 +605,9 @@ mod tests {
 
                 if severity != Severity::Error {
                     // Warnings and info never invalidate
-                    assert!(result.is_claude_valid());
-                    assert!(result.is_codex_valid());
-                    assert!(result.is_copilot_valid());
+                    assert!(result.claude_valid);
+                    assert!(result.codex_valid);
+                    assert!(result.copilot_valid);
                 }
             }
 

@@ -1,10 +1,9 @@
 //! Command lines that run an agent spec through Codex or Claude Code
 //! non-interactively.
 //!
-//! `skrills agent`, `skrills multi-cli-agent`, the server's
-//! `DEFAULT_AGENT_RUN_TEMPLATE`, the MCP subagent CLI backend and skill
-//! generation build their Codex argv here, so the sandbox policy cannot drift
-//! between them. Codex flags were checked against the Codex CLI
+//! `skrills agent`, `skrills multi-cli-agent`, the MCP subagent CLI backend and
+//! skill generation build their Codex argv here, so the sandbox policy cannot
+//! drift between them. Codex flags were checked against the Codex CLI
 //! source (`codex-rs/utils/cli/src/shared_options.rs`,
 //! `codex-rs/exec/src/cli.rs`): `exec` takes `--sandbox <mode>` and
 //! `--dangerously-bypass-approvals-and-sandbox` (alias `--yolo`), always runs

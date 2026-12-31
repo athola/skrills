@@ -3,7 +3,7 @@
 use super::*;
 use crate::adapters::utils::hash_content;
 use crate::adapters::utils::test_helpers::make_command;
-use crate::common::{ContentFormat, McpServer, McpTransport, Preferences};
+use crate::common::{McpServer, McpTransport, Preferences};
 use std::collections::HashMap;
 use std::fs;
 use std::time::SystemTime;
@@ -231,8 +231,6 @@ fn write_skills_creates_directories() {
         modified: SystemTime::now(),
         hash: "hash".to_string(),
         modules: Vec::new(),
-
-        content_format: ContentFormat::default(),
         plugin_origin: None,
     };
 
@@ -257,8 +255,6 @@ fn write_skills_skips_unchanged() {
         modified: SystemTime::now(),
         hash: hash_content(content),
         modules: Vec::new(),
-
-        content_format: ContentFormat::default(),
         plugin_origin: None,
     };
 
@@ -279,8 +275,6 @@ fn write_skills_no_config_toml_created() {
         modified: SystemTime::now(),
         hash: "hash".to_string(),
         modules: Vec::new(),
-
-        content_format: ContentFormat::default(),
         plugin_origin: None,
     };
 
@@ -676,7 +670,6 @@ fn write_preferences_creates_config_json() {
 
     let prefs = Preferences {
         model: Some("gpt-4o".to_string()),
-        custom: HashMap::new(),
     };
 
     let report = adapter.write_preferences(&prefs).unwrap();
@@ -706,7 +699,6 @@ fn write_preferences_preserves_trusted_folders() {
     let adapter = CopilotAdapter::with_root(tmp.path().to_path_buf());
     let prefs = Preferences {
         model: Some("gpt-4o".to_string()),
-        custom: HashMap::new(),
     };
 
     adapter.write_preferences(&prefs).unwrap();
@@ -736,7 +728,6 @@ fn write_preferences_preserves_allowed_urls() {
     let adapter = CopilotAdapter::with_root(tmp.path().to_path_buf());
     let prefs = Preferences {
         model: Some("new-model".to_string()),
-        custom: HashMap::new(),
     };
 
     adapter.write_preferences(&prefs).unwrap();
@@ -758,7 +749,6 @@ fn write_preferences_invalid_existing_json_returns_error() {
     let adapter = CopilotAdapter::with_root(tmp.path().to_path_buf());
     let prefs = Preferences {
         model: Some("gpt-4o".to_string()),
-        custom: HashMap::new(),
     };
 
     let result = adapter.write_preferences(&prefs);
@@ -821,8 +811,6 @@ fn skills_roundtrip() {
         modified: SystemTime::now(),
         hash: "hash123".to_string(),
         modules: Vec::new(),
-
-        content_format: ContentFormat::default(),
         plugin_origin: None,
     };
 
@@ -959,8 +947,6 @@ fn write_agents_creates_agent_files() {
         modified: SystemTime::now(),
         hash: "abc".to_string(),
         modules: Vec::new(),
-
-        content_format: ContentFormat::default(),
         plugin_origin: None,
     }];
 
@@ -989,8 +975,6 @@ fn write_agents_skips_unchanged() {
         modified: SystemTime::now(),
         hash: "abc".to_string(),
         modules: Vec::new(),
-
-        content_format: ContentFormat::default(),
         plugin_origin: None,
     }];
 
@@ -1146,8 +1130,6 @@ fn write_skills_sanitizes_path_traversal_in_names() {
         modified: SystemTime::now(),
         hash: "evil".to_string(),
         modules: Vec::new(),
-
-        content_format: ContentFormat::default(),
         plugin_origin: None,
     };
 
@@ -1185,8 +1167,6 @@ fn write_skills_sanitizes_absolute_paths() {
         modified: SystemTime::now(),
         hash: "abs".to_string(),
         modules: Vec::new(),
-
-        content_format: ContentFormat::default(),
         plugin_origin: None,
     };
 

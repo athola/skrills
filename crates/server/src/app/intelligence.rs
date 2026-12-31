@@ -4,7 +4,7 @@
 //! per ADR-0001. These methods provide smart recommendations, project context analysis,
 //! skill gap detection, and skill creation capabilities.
 
-use crate::handler::{bool_arg, invalid_params, run_blocking};
+use crate::handler::{bool_arg, invalid_params, required_str, run_blocking};
 use crate::mcp_result::{tool_ok, tool_result};
 use anyhow::{anyhow, Result};
 use rmcp::model::{CallToolResult, ContentBlock};
@@ -76,7 +76,7 @@ impl SkillService {
         let (skills, _) = self.current_skills_with_dups()?;
         let mut path_to_uri: HashMap<PathBuf, String> = HashMap::new();
         for meta in &skills {
-            let uri = format!("skill://skrills/{}/{}", meta.source.label(), meta.name);
+            let uri = meta.uri();
             path_to_uri.insert(meta.path.clone(), uri.clone());
             if let Ok(canonical) = meta.path.canonicalize() {
                 path_to_uri.insert(canonical, uri.clone());
@@ -127,7 +127,7 @@ impl SkillService {
         for meta in &skills {
             if let Ok(content) = fs::read_to_string(&meta.path) {
                 let analysis = analyze_skill(&meta.path, &content);
-                let skill_uri = format!("skill://skrills/{}/{}", meta.source.label(), meta.name);
+                let skill_uri = meta.uri();
                 quality_scores.insert(skill_uri, analysis.quality_score);
             }
         }
@@ -173,7 +173,7 @@ impl SkillService {
                 query.split_whitespace().map(|s| s.to_lowercase()).collect();
 
             for meta in &skills {
-                let skill_uri = format!("skill://skrills/{}/{}", meta.source.label(), meta.name);
+                let skill_uri = meta.uri();
                 if seen_uris.contains(&skill_uri) {
                     continue;
                 }
@@ -202,7 +202,7 @@ impl SkillService {
         // If no URI or prompt, recommend based on project context and usage
         if uri.is_none() && prompt.is_none() {
             for meta in &skills {
-                let skill_uri = format!("skill://skrills/{}/{}", meta.source.label(), meta.name);
+                let skill_uri = meta.uri();
                 if seen_uris.contains(&skill_uri) {
                     continue;
                 }
@@ -493,10 +493,7 @@ impl SkillService {
     ) -> Result<CallToolResult> {
         use skrills_intelligence::{analyze_project, generate_skill_with_llm, CreationMethod};
 
-        let name = args
-            .get("name")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| invalid_params("Missing required parameter: name"))?;
+        let name = required_str(&args, "name")?;
 
         // Security: Reject path traversal attempts and hidden files
         if name.contains("..") {
@@ -520,10 +517,7 @@ impl SkillService {
                 "Invalid name: use a simple directory name without path separators",
             ));
         }
-        let description = args
-            .get("description")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| invalid_params("Missing required parameter: description"))?;
+        let description = required_str(&args, "description")?;
         let method_str = args
             .get("method")
             .and_then(|v| v.as_str())
@@ -669,10 +663,7 @@ impl SkillService {
         &self,
         args: JsonMap<String, Value>,
     ) -> Result<CallToolResult> {
-        let query = args
-            .get("query")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| invalid_params("Missing required parameter: query"))?;
+        let query = required_str(&args, "query")?;
         let limit = clamp_limit(args.get("limit").and_then(|v| v.as_u64()), 10);
 
         let (results, notice) = search_github_cached(query, limit).await?;
@@ -736,10 +727,7 @@ impl SkillService {
         use anyhow::Context;
         use skrills_intelligence::{find_similar_skills, SkillInfo, DEFAULT_THRESHOLD};
 
-        let query = args
-            .get("query")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| invalid_params("Missing required parameter: query"))?;
+        let query = required_str(&args, "query")?;
 
         // Validate and clamp threshold to valid range [0.0, 1.0]
         let threshold = args
@@ -779,7 +767,7 @@ impl SkillService {
         let skill_infos: Vec<(String, String, Option<String>)> = skills
             .iter()
             .map(|meta| {
-                let uri = format!("skill://skrills/{}/{}", meta.source.label(), meta.name);
+                let uri = meta.uri();
                 let desc = if include_description {
                     meta.description.clone()
                 } else {

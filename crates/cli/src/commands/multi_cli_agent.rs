@@ -8,7 +8,6 @@ use super::agent::{
 };
 use crate::cli::AgentBackend;
 use anyhow::{anyhow, Result};
-use indexmap::IndexMap;
 use skrills_discovery::{collect_agents, merge_extra_dirs, resolve_agent};
 use skrills_subagents::launch::{claude_print_args, display_command, CodexSandbox};
 use std::path::PathBuf;
@@ -35,11 +34,6 @@ fn is_executable(path: &std::path::Path) -> bool {
 #[cfg(not(unix))]
 fn is_executable(path: &std::path::Path) -> bool {
     path.is_file() || path.with_extension("exe").is_file()
-}
-
-/// Find the first available binary from a list of candidates.
-fn find_binary<'a>(candidates: &'a [&'a str]) -> Option<&'a str> {
-    candidates.iter().copied().find(|bin| is_available(bin))
 }
 
 /// The arguments the Claude CLI is run with for the agent at `agent_path`.
@@ -83,39 +77,36 @@ fn run_with_claude(bin: &str, agent_path: &AgentPath, timeout: Option<Duration>)
     run_agent_cli(cmd, "claude", timeout)
 }
 
-/// Picks the backend to run.
+/// The backends `--backend auto` tries, in order.
+const AUTO_BACKENDS: [AgentBackend; 2] = [AgentBackend::Claude, AgentBackend::Codex];
+
+/// Picks the backend to run, given whether a binary is on the `$PATH`.
 ///
 /// `--backend auto` takes the first available backend in priority order. An
 /// explicit `--backend` is honoured or refused: falling back from `claude`,
 /// chosen for its permission prompts, to a Codex run is not a substitution
 /// to make behind a warning.
-fn select_backend<'a>(
+fn select_backend(
     requested: AgentBackend,
-    backends: &'a IndexMap<AgentBackend, &'a [&'a str]>,
-    find: impl Fn(&'a [&'a str]) -> Option<&'a str>,
-) -> Result<(AgentBackend, &'a str)> {
-    if !matches!(requested, AgentBackend::Auto) {
-        let candidates = backends.get(&requested).copied().unwrap_or(&[]);
-        return find(candidates).map(|bin| (requested, bin)).ok_or_else(|| {
-            anyhow!(
-                "requested backend '{}' is not available (looked for: {}); \
-                     install it or pass --backend auto",
-                requested.as_str(),
-                candidates.join(", ")
-            )
-        });
+    is_available: impl Fn(&str) -> bool,
+) -> Result<AgentBackend> {
+    if requested != AgentBackend::Auto {
+        let name = requested.as_str();
+        if is_available(name) {
+            return Ok(requested);
+        }
+        return Err(anyhow!(
+            "requested backend '{name}' is not available (looked for: {name}); \
+             install it or pass --backend auto"
+        ));
     }
-    backends
-        .iter()
-        .find_map(|(kind, candidates)| find(candidates).map(|bin| (*kind, bin)))
+    AUTO_BACKENDS
+        .into_iter()
+        .find(|backend| is_available(backend.as_str()))
         .ok_or_else(|| {
             anyhow!(
                 "no CLI backend available (tried: {})",
-                backends
-                    .keys()
-                    .map(|b| b.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ")
+                AUTO_BACKENDS.map(AgentBackend::as_str).join(", ")
             )
         })
 }
@@ -141,13 +132,12 @@ pub(crate) fn handle_multi_cli_agent_command(
         agent_path.as_str()
     );
 
-    let backends = backend.backends();
-    let (backend_kind, bin) = select_backend(backend, &backends, find_binary)?;
+    let backend_kind = select_backend(backend, is_available)?;
+    let bin = backend_kind.as_str();
     let sandbox = codex_sandbox(dangerously_bypass_sandbox);
     check_bypass_backend(backend_kind, sandbox)?;
 
-    let backend_label = backend_kind.as_str();
-    println!("Backend: {backend_label} ({bin})");
+    println!("Backend: {bin} ({bin})");
 
     if dry_run {
         println!("Agent path: {}", agent_path.as_str());
@@ -171,53 +161,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn resolve_backends_claude_prefers_claude_first() {
-        let backends = AgentBackend::Claude.backends();
-        let keys: Vec<_> = backends.keys().collect();
-        assert_eq!(keys, vec![&AgentBackend::Claude, &AgentBackend::Codex]);
-    }
-
-    #[test]
-    fn resolve_backends_codex_prefers_codex_first() {
-        let backends = AgentBackend::Codex.backends();
-        let keys: Vec<_> = backends.keys().collect();
-        assert_eq!(keys, vec![&AgentBackend::Codex, &AgentBackend::Claude]);
-    }
-
-    #[test]
-    fn resolve_backends_auto_defaults_to_claude_first() {
-        let backends = AgentBackend::Auto.backends();
-        let keys: Vec<_> = backends.keys().collect();
-        assert_eq!(keys, vec![&AgentBackend::Claude, &AgentBackend::Codex]);
-    }
-
-    #[test]
-    fn resolve_backends_always_returns_two_entries() {
-        for variant in [
-            AgentBackend::Auto,
-            AgentBackend::Claude,
-            AgentBackend::Codex,
-        ] {
-            let backends = variant.backends();
-            assert_eq!(backends.len(), 2, "should always have two backend entries");
-        }
-    }
-
-    #[test]
-    fn find_binary_returns_none_for_nonexistent() {
-        let result = find_binary(&["absolutely-nonexistent-binary-12345"]);
-        assert!(result.is_none());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn find_binary_returns_first_available() {
-        // "sh" should exist on any Unix system
-        let result = find_binary(&["absolutely-nonexistent-binary-12345", "sh"]);
-        assert_eq!(result, Some("sh"));
-    }
-
-    #[test]
     fn is_available_returns_false_for_nonexistent() {
         assert!(!is_available("absolutely-nonexistent-binary-12345"));
     }
@@ -228,53 +171,15 @@ mod tests {
         assert!(is_available("sh"));
     }
 
-    #[test]
-    fn find_binary_returns_none_for_empty_candidates() {
-        let result = find_binary(&[]);
-        assert!(result.is_none());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn find_binary_returns_first_when_all_available() {
-        // Both "sh" and "bash" should exist, first one wins
-        let result = find_binary(&["sh", "bash"]);
-        assert_eq!(result, Some("sh"));
-    }
-
-    #[test]
-    fn resolve_backends_each_entry_has_nonempty_candidates() {
-        for variant in [
-            AgentBackend::Auto,
-            AgentBackend::Claude,
-            AgentBackend::Codex,
-        ] {
-            for (backend_kind, candidates) in &variant.backends() {
-                assert!(
-                    !candidates.is_empty(),
-                    "backend '{}' should have at least one candidate binary",
-                    backend_kind.as_str()
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn agent_backend_default_is_auto() {
-        assert!(matches!(AgentBackend::default(), AgentBackend::Auto));
-    }
-
-    fn only<'a>(present: &'a [&'a str]) -> impl Fn(&'a [&'a str]) -> Option<&'a str> {
-        move |candidates: &'a [&'a str]| candidates.iter().copied().find(|c| present.contains(c))
+    fn only<'a>(present: &'a [&'a str]) -> impl Fn(&str) -> bool + 'a {
+        move |bin| present.contains(&bin)
     }
 
     /// SA-48: `--backend claude` with Claude missing ran Codex without
     /// sandbox or approvals after a warning.
     #[test]
     fn an_explicit_backend_that_is_missing_is_refused_not_replaced() {
-        let backends = AgentBackend::Claude.backends();
-
-        let err = select_backend(AgentBackend::Claude, &backends, only(&["codex"]))
+        let err = select_backend(AgentBackend::Claude, only(&["codex"]))
             .unwrap_err()
             .to_string();
 
@@ -283,24 +188,24 @@ mod tests {
 
     #[test]
     fn an_explicit_backend_that_is_present_is_used() {
-        let backends = AgentBackend::Codex.backends();
-        let (kind, bin) =
-            select_backend(AgentBackend::Codex, &backends, only(&["claude", "codex"])).unwrap();
+        let kind = select_backend(AgentBackend::Codex, only(&["claude", "codex"])).unwrap();
         assert_eq!(kind, AgentBackend::Codex);
-        assert_eq!(bin, "codex");
     }
 
     #[test]
-    fn auto_falls_back_to_the_next_available_backend() {
-        let backends = AgentBackend::Auto.backends();
-        let (kind, _) = select_backend(AgentBackend::Auto, &backends, only(&["codex"])).unwrap();
-        assert_eq!(kind, AgentBackend::Codex);
+    fn auto_prefers_claude_and_falls_back_to_codex() {
+        for (present, expected) in [
+            (&["codex", "claude"][..], AgentBackend::Claude),
+            (&["codex"], AgentBackend::Codex),
+        ] {
+            let kind = select_backend(AgentBackend::Auto, only(present)).unwrap();
+            assert_eq!(kind, expected);
+        }
     }
 
     #[test]
     fn auto_with_nothing_installed_is_an_error() {
-        let backends = AgentBackend::Auto.backends();
-        assert!(select_backend(AgentBackend::Auto, &backends, only(&[])).is_err());
+        assert!(select_backend(AgentBackend::Auto, only(&[])).is_err());
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! Trait definition for agent adapters.
 
-use crate::common::{Command, CommonConfig, McpServer, PluginAsset, Preferences};
+use crate::common::{Command, McpServer, PluginAsset, Preferences};
 use crate::report::WriteReport;
 use crate::Result;
 use std::collections::HashMap;
@@ -94,20 +94,6 @@ pub trait AgentAdapter: Send + Sync {
     /// (like Claude) need to override this.
     fn read_plugin_assets(&self, _full_mirror: bool) -> Result<Vec<PluginAsset>> {
         Ok(vec![])
-    }
-
-    /// Read complete configuration
-    fn read_all(&self) -> Result<CommonConfig> {
-        Ok(CommonConfig {
-            commands: self.read_commands(false)?,
-            mcp_servers: self.read_mcp_servers()?,
-            preferences: self.read_preferences()?,
-            skills: self.read_skills()?,
-            hooks: self.read_hooks()?,
-            agents: self.read_agents()?,
-            instructions: self.read_instructions()?,
-            plugin_assets: self.read_plugin_assets(false)?,
-        })
     }
 
     // --- Write operations ---

@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use clap::{ArgAction, Args};
 
-use super::{CreateSkillMethod, OutputFormat, Platform};
+use super::{CreateSkillMethod, OutputFormat, Platform, SyncEndpoint};
 
 /// Arguments of `create-skill`.
 #[derive(Debug, Args)]
@@ -111,4 +111,50 @@ pub struct OutdatedArgs {
     /// Output format: text or json.
     #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
     pub format: OutputFormat,
+}
+
+/// Arguments of `sync-all`.
+#[derive(Debug, Clone, Args)]
+pub struct SyncAllArgs {
+    /// Source CLI: claude, codex, copilot, cursor, or an adapter name from
+    /// `~/.skrills/adapters`.
+    #[arg(long, default_value_t = SyncEndpoint::Builtin(Platform::Claude))]
+    pub from: SyncEndpoint,
+    /// Target CLI: claude, codex, copilot, cursor, or an adapter name from
+    /// `~/.skrills/adapters`. If omitted, syncs to every other built-in
+    /// CLI; configured adapters are synced only when named here.
+    #[arg(long)]
+    pub to: Option<SyncEndpoint>,
+    /// Preview changes without writing.
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Do not overwrite existing commands on target side.
+    #[arg(long, default_value_t = false)]
+    pub skip_existing_commands: bool,
+    /// Include marketplace content (uninstalled plugins).
+    #[arg(long, env = "SKRILLS_INCLUDE_MARKETPLACE", default_value_t = false)]
+    pub include_marketplace: bool,
+    /// Exclude plugins by name (comma-separated). Skills and assets from
+    /// these plugins will not be synced to the target.
+    #[arg(long, value_delimiter = ',', env = "SKRILLS_EXCLUDE_PLUGINS")]
+    pub exclude_plugins: Vec<String>,
+    /// Validate the source skills for the strictest target before
+    /// syncing. Any error aborts every target, with nothing written.
+    #[arg(long)]
+    pub validate: bool,
+    /// Fix the source skills first (add missing frontmatter), then
+    /// validate as --validate does. With --dry-run, nothing is rewritten.
+    #[arg(long)]
+    pub autofix: bool,
+    /// Keep files from older plugin versions and superseded skill copies
+    /// in the target. By default sync overwrites with the latest cached
+    /// version and removes what that version no longer ships.
+    #[arg(long)]
+    pub keep_versions: bool,
+    /// Show a diff for each new or changed item and ask whether to write
+    /// it; only accepted items are written, and a rejected change leaves
+    /// the target's copy alone. Needs a terminal. With --dry-run nothing
+    /// is written, so nothing is asked.
+    #[arg(long)]
+    pub interactive: bool,
 }

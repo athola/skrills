@@ -42,9 +42,7 @@ pub mod watch;
 pub use autofix::{
     autofix_frontmatter, scaffold_body, to_kebab_case, AutofixOptions, AutofixResult,
 };
-pub use codex::is_codex_compatible;
 pub use common::{Severity, ValidationIssue, ValidationResult, ValidationTarget};
-pub use copilot::is_copilot_compatible;
 pub use frontmatter::{
     generate_frontmatter, has_frontmatter, parse_frontmatter, ParsedSkill, SkillFrontmatter,
 };

@@ -136,11 +136,6 @@ fn format_metrics_human(metrics: &SkillMetrics) -> Result<String, std::fmt::Erro
 #[cfg(test)]
 mod tests {
     use super::*;
-    use skrills_server::app::{
-        DependencyStats, HubSkill, MetricsValidationSummary, QualityDistribution, SkillTokenInfo,
-        TokenStats,
-    };
-    use std::collections::HashMap;
     use std::fs;
     use tempfile::tempdir;
 
@@ -264,92 +259,6 @@ skill(high-quality)
 
         // THEN it should succeed and process all 3 skills
         result.expect("metrics command with multiple skills should succeed");
-    }
-
-    #[test]
-    fn test_skill_metrics_serialization() {
-        // GIVEN a complete SkillMetrics struct
-        let metrics = SkillMetrics {
-            total_skills: 10,
-            by_source: {
-                let mut m = HashMap::new();
-                m.insert("codex".into(), 6);
-                m.insert("claude".into(), 4);
-                m
-            },
-            by_quality: QualityDistribution {
-                high: 5,
-                medium: 3,
-                low: 2,
-            },
-            dependency_stats: DependencyStats {
-                total_dependencies: 15,
-                avg_per_skill: 1.5,
-                orphan_count: 2,
-                hub_skills: vec![HubSkill {
-                    uri: "skill://skrills/codex/core".into(),
-                    dependent_count: 5,
-                }],
-            },
-            token_stats: TokenStats {
-                total_tokens: 10000,
-                avg_per_skill: 1000,
-                largest_skill: Some(SkillTokenInfo {
-                    uri: "skill://skrills/codex/big".into(),
-                    tokens: 2500,
-                }),
-            },
-            validation_summary: None,
-        };
-
-        // WHEN serializing to JSON
-        let json = serde_json::to_string(&metrics).unwrap();
-
-        // THEN it should contain expected fields
-        assert!(json.contains("\"total_skills\":10"));
-        assert!(json.contains("\"high\":5"));
-        assert!(json.contains("\"total_dependencies\":15"));
-        assert!(json.contains("\"total_tokens\":10000"));
-        // validation_summary should be skipped when None
-        assert!(!json.contains("validation_summary"));
-    }
-
-    #[test]
-    fn test_skill_metrics_with_validation_serialization() {
-        // GIVEN a SkillMetrics struct with validation
-        let metrics = SkillMetrics {
-            total_skills: 5,
-            by_source: HashMap::new(),
-            by_quality: QualityDistribution {
-                high: 3,
-                medium: 1,
-                low: 1,
-            },
-            dependency_stats: DependencyStats {
-                total_dependencies: 0,
-                avg_per_skill: 0.0,
-                orphan_count: 5,
-                hub_skills: vec![],
-            },
-            token_stats: TokenStats {
-                total_tokens: 2500,
-                avg_per_skill: 500,
-                largest_skill: None,
-            },
-            validation_summary: Some(MetricsValidationSummary {
-                passing: 4,
-                with_errors: 0,
-                with_warnings: 1,
-            }),
-        };
-
-        // WHEN serializing to JSON
-        let json = serde_json::to_string(&metrics).unwrap();
-
-        // THEN it should contain validation_summary
-        assert!(json.contains("\"passing\":4"));
-        assert!(json.contains("\"with_errors\":0"));
-        assert!(json.contains("\"with_warnings\":1"));
     }
 
     fn discovered(dir: &std::path::Path) -> Vec<skrills_discovery::SkillMeta> {

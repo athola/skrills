@@ -3,9 +3,9 @@
 use super::traits::{AgentAdapter, FieldSupport};
 #[cfg(test)]
 use super::utils::hash_content;
-use crate::common::{Command, McpServer, PluginAsset, Preferences};
 #[cfg(test)]
-use crate::common::{ContentFormat, McpTransport};
+use crate::common::McpTransport;
+use crate::common::{Command, McpServer, PluginAsset, Preferences};
 use crate::report::WriteReport;
 use crate::Result;
 use anyhow::Context;
@@ -342,8 +342,6 @@ mod tests {
             modified: SystemTime::now(),
             hash: "abc123".to_string(),
             modules: Vec::new(),
-
-            content_format: ContentFormat::default(),
             plugin_origin: None,
         }];
 
@@ -370,8 +368,6 @@ mod tests {
             modified: SystemTime::now(),
             hash: hash.clone(),
             modules: Vec::new(),
-
-            content_format: ContentFormat::default(),
             plugin_origin: None,
         }];
         adapter.write_commands(&commands).unwrap();
@@ -384,8 +380,6 @@ mod tests {
             modified: SystemTime::now(),
             hash,
             modules: Vec::new(),
-
-            content_format: ContentFormat::default(),
             plugin_origin: None,
         }];
         let report = adapter.write_commands(&commands2).unwrap();
@@ -508,7 +502,6 @@ mod tests {
 
         let prefs = Preferences {
             model: Some("claude-3-sonnet-20240229".to_string()),
-            custom: HashMap::new(),
         };
 
         let report = adapter.write_preferences(&prefs).unwrap();
@@ -534,8 +527,6 @@ mod tests {
             modified: SystemTime::now(),
             hash: "hash".to_string(),
             modules: Vec::new(),
-
-            content_format: ContentFormat::default(),
             plugin_origin: None,
         };
 
@@ -644,7 +635,6 @@ mod tests {
         let adapter = ClaudeAdapter::with_root(tmp.path().to_path_buf());
         let prefs = Preferences {
             model: Some("claude-3".to_string()),
-            custom: HashMap::new(),
         };
 
         let result = adapter.write_preferences(&prefs);
@@ -904,7 +894,6 @@ mod tests {
             modified: SystemTime::now(),
             hash: String::new(),
             modules: Vec::new(),
-            content_format: ContentFormat::Markdown,
             plugin_origin: None,
         };
 
@@ -932,7 +921,6 @@ mod tests {
             modified: SystemTime::now(),
             hash: String::new(),
             modules: Vec::new(),
-            content_format: ContentFormat::Json,
             plugin_origin: None,
         };
 

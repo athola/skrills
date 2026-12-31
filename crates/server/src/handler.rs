@@ -75,7 +75,6 @@ fn sync_one(request: &CallToolRequestParams, params: SyncParams) -> Result<CallT
     let args = SyncToolArgs::from_request(request)?;
     let (from, to) = args.pair()?;
     let params = SyncParams {
-        from: Some(args.from.clone()),
         dry_run: args.dry_run,
         skip_existing_commands: args.skip_existing_commands,
         include_marketplace: args.include_marketplace,
@@ -536,16 +535,13 @@ impl ServerHandler for SkillService {
 
                         let (from, to) = args.pair()?;
 
-                        // Same rule as sync-all, so the preview matches the run.
-                        let delivery = skrills_sync::skill_delivery(from, to);
                         let params = SyncParams {
-                            from: Some(args.from.clone()),
                             dry_run: true, // Always dry run for status
                             sync_commands: true,
                             sync_mcp_servers: true,
                             sync_preferences: true,
-                            sync_skills: delivery.sync_skills,
-                            full_plugin_mirror: delivery.full_plugin_mirror,
+                            // Same rule as sync-all, so the preview matches the run.
+                            full_plugin_mirror: skrills_sync::full_plugin_mirror(&to.into()),
                             sync_agents: true,
                             sync_instructions: true,
                             exclude_plugins: skrills_sync::excluded_plugins(),
@@ -1742,7 +1738,7 @@ mod tests {
     }
 
     /// Plugin skills reach Cursor through the plugin mirror, so these tools
-    /// follow `skill_delivery` as `sync-all` does.
+    /// follow `full_plugin_mirror` as `sync-all` does.
     #[test]
     fn cursor_skill_sync_and_status_carry_plugin_skills_in_the_mirror() {
         let _guard = test_support::env_guard();

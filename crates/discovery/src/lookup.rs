@@ -8,10 +8,6 @@ use skrills_state::{env_include_claude, env_include_marketplace, extra_dirs_from
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// Command template used to launch an agent specification: the command
-/// `skrills agent` runs, with `{}` for the agent file path. Built by
-/// `skrills_subagents::launch`; a test keeps the two equal.
-pub const DEFAULT_AGENT_RUN_TEMPLATE: &str = r#"codex exec --sandbox workspace-write "Load the agent spec file at the path \"{}\" and execute its instructions""#;
 /// Determines the skill root directories based on configuration and environment.
 pub fn skill_roots_from_env(extra_dirs: &[PathBuf]) -> Result<Vec<SkillRoot>> {
     Ok(crate::scanner::skill_roots(

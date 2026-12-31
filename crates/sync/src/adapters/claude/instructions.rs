@@ -6,8 +6,8 @@
 //! is left exactly as the user wrote it. The sync used to replace the whole
 //! file with the source's rules.
 
-use crate::adapters::utils::hash_content;
-use crate::common::{Command, ContentFormat};
+use crate::adapters::utils::item_command;
+use crate::common::Command;
 use crate::report::{SkipReason, WriteReport};
 use crate::Result;
 
@@ -40,7 +40,6 @@ pub(crate) fn read_instructions_at(path: &Path) -> Result<Vec<Command>> {
     }
     let metadata = fs::metadata(path)?;
     let modified = metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-    let hash = hash_content(&content);
 
     // Use "CLAUDE" as the instruction name (derived from CLAUDE.md)
     let name = path
@@ -49,17 +48,7 @@ pub(crate) fn read_instructions_at(path: &Path) -> Result<Vec<Command>> {
         .unwrap_or("CLAUDE")
         .to_string();
 
-    Ok(vec![Command {
-        name,
-        content,
-        source_path: path.to_path_buf(),
-        modified,
-        hash,
-        modules: Vec::new(),
-
-        content_format: ContentFormat::default(),
-        plugin_origin: None,
-    }])
+    Ok(vec![item_command(name, path, content, modified)])
 }
 
 /// Opens the skrills-managed block in CLAUDE.md.

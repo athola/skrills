@@ -3,11 +3,9 @@
 use skrills_sync::adapters::traits::AgentAdapter;
 use skrills_sync::common::McpTransport;
 use skrills_sync::{
-    validate_skill_for_sync, ClaudeAdapter, CodexAdapter, Command, CopilotAdapter, CursorAdapter,
-    Decision, ItemChange, McpServer, SkipReason, SyncOrchestrator, SyncParams, SyncReport,
-    SyncValidationOptions, WriteReport,
+    ClaudeAdapter, CodexAdapter, Command, CopilotAdapter, CursorAdapter, Decision, ItemChange,
+    McpServer, SkipReason, SyncOrchestrator, SyncParams, SyncReport, WriteReport,
 };
-use skrills_validate::ValidationTarget;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -463,26 +461,4 @@ fn a_dry_run_to_codex_skips_the_servers_the_sync_skips() {
         format!("{:?}", real.skipped)
     );
     assert_eq!(preview.action_needed, real.action_needed);
-}
-
-/// A skill found by discovery is keyed `dir/SKILL.md`, which is not a name.
-#[test]
-fn autofix_does_not_name_a_skill_after_its_key() {
-    let skill = Command::new(
-        "tools/review/SKILL.md".into(),
-        b"# Review\n\nReviews code.\n".to_vec(),
-        PathBuf::from("/src/tools/review/SKILL.md"),
-    );
-
-    let result = validate_skill_for_sync(
-        &skill,
-        ValidationTarget::Codex,
-        &SyncValidationOptions { autofix: true },
-    );
-
-    let fixed = result
-        .autofix
-        .expect("a missing frontmatter is fixed")
-        .content;
-    assert!(fixed.contains("name: review\n"), "{fixed}");
 }

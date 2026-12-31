@@ -8,7 +8,7 @@
 //! source with no servers emptied the target. Writers now merge through
 //! [`merge_servers`].
 
-use crate::common::{McpServer, McpTransport};
+use crate::common::{McpServer, McpTransport, Preferences};
 use crate::report::{SkipReason, WriteReport};
 use crate::Result;
 use anyhow::anyhow;
@@ -43,18 +43,22 @@ pub(crate) enum Dialect {
     Cursor,
 }
 
-/// Reads a JSON config file whose root must be an object, or `{}` when the
-/// file does not exist.
+/// Reads a JSON config file, or `{}` when the file does not exist.
+pub(crate) fn read_json(path: &Path) -> Result<Value> {
+    match std::fs::read_to_string(path) {
+        Ok(content) => serde_json::from_str(&content)
+            .map_err(|e| anyhow!("Failed to parse {} as JSON: {e}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Value::Object(Map::new())),
+        Err(e) => Err(anyhow!("Failed to read {}: {e}", path.display())),
+    }
+}
+
+/// [`read_json`] for a file about to be edited: its root must be an object.
 ///
 /// A root that parses but is not an object (`[]`, a bare string) used to reach
 /// `value["key"] = ...`, which panics inside the MCP server process.
 pub(crate) fn load_object(path: &Path) -> Result<Value> {
-    let value = match std::fs::read_to_string(path) {
-        Ok(content) => serde_json::from_str::<Value>(&content)
-            .map_err(|e| anyhow!("Failed to parse {} as JSON: {e}", path.display()))?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Value::Object(Map::new()),
-        Err(e) => return Err(anyhow!("Failed to read {}: {e}", path.display())),
-    };
+    let value = read_json(path)?;
     if !value.is_object() {
         return Err(anyhow!(
             "Expected a JSON object at the root of {}, found {}; refusing to overwrite it",
@@ -75,6 +79,46 @@ pub(crate) fn write_json_config(path: &Path, config: &Value) -> Result<bool> {
     let json = serde_json::to_string_pretty(config)?;
     crate::adapters::utils::write_config(path, json.as_bytes(), true)
         .map_err(|e| anyhow!("Failed to write {}: {e}", path.display()))
+}
+
+/// The strings in the array at `entry[key]`; anything else is left out.
+pub(crate) fn strings_at(entry: &Value, key: &str) -> Vec<String> {
+    let items = entry.get(key).and_then(Value::as_array);
+    items
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_str().map(String::from))
+        .collect()
+}
+
+/// The string values of the object at `entry[key]`, or `None` when it is not
+/// an object.
+pub(crate) fn string_table_at(entry: &Value, key: &str) -> Option<HashMap<String, String>> {
+    let table = entry.get(key)?.as_object()?;
+    Some(
+        table
+            .iter()
+            .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
+            .collect(),
+    )
+}
+
+/// Whether a server entry lacks `disabled: true`.
+pub(crate) fn is_enabled(entry: &Value) -> bool {
+    !entry
+        .get("disabled")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
+/// The preferences of a JSON config: its top-level `model`.
+pub(crate) fn read_preferences(path: &Path) -> Result<Preferences> {
+    Ok(Preferences {
+        model: read_json(path)?
+            .get("model")
+            .and_then(Value::as_str)
+            .map(String::from),
+    })
 }
 
 /// Sets the top-level `model` key of a JSON config, leaving every other key

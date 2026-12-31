@@ -10,68 +10,51 @@
 use anyhow::{anyhow, Context, Result};
 use inquire::{Confirm, Select, Text};
 use skrills_sync::redact::describe_toml_error;
-use skrills_sync::{copilot_mcp_config_path, copilot_server_entry, McpServer, SkipReason};
+/// A client setup can configure: any platform skrills syncs.
+pub use skrills_sync::Platform as Client;
+use skrills_sync::{
+    copilot_mcp_config_path, copilot_server_entry, enable_codex_skills_flag, McpServer, SkipReason,
+};
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// Supported client types.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Client {
-    Claude,
-    Codex,
-    Copilot,
-    Cursor,
+/// Returns the default base directory for `client`.
+///
+/// For Copilot, the directory the sync adapter resolves, so setup and
+/// sync write to the same place Copilot CLI reads.
+fn base_dir(client: Client) -> Result<PathBuf> {
+    let home = dirs::home_dir().ok_or_else(|| anyhow!("Cannot determine home directory"))?;
+    Ok(match client {
+        Client::Claude => home.join(".claude"),
+        Client::Codex => home.join(".codex"),
+        Client::Copilot => {
+            use skrills_sync::adapters::traits::AgentAdapter;
+            skrills_sync::CopilotAdapter::new()?.config_root()
+        }
+        Client::Cursor => home.join(".cursor"),
+    })
 }
 
-impl Client {
-    /// Returns the default base directory for this client.
-    ///
-    /// For Copilot, the directory the sync adapter resolves, so setup and
-    /// sync write to the same place Copilot CLI reads.
-    pub fn base_dir(&self) -> Result<PathBuf> {
-        let home = dirs::home_dir().ok_or_else(|| anyhow!("Cannot determine home directory"))?;
-        Ok(match self {
-            Client::Claude => home.join(".claude"),
-            Client::Codex => home.join(".codex"),
-            Client::Copilot => {
-                use skrills_sync::adapters::traits::AgentAdapter;
-                skrills_sync::CopilotAdapter::new()?.config_root()
-            }
-            Client::Cursor => home.join(".cursor"),
-        })
-    }
+/// Returns the default binary directory for `client`.
+fn default_bin_dir(client: Client) -> Result<PathBuf> {
+    Ok(base_dir(client)?.join("bin"))
+}
 
-    /// Returns the default binary directory for this client.
-    pub fn default_bin_dir(&self) -> Result<PathBuf> {
-        Ok(self.base_dir()?.join("bin"))
-    }
-
-    /// Returns the name as a string.
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            Client::Claude => "claude",
-            Client::Codex => "codex",
-            Client::Copilot => "copilot",
-            Client::Cursor => "cursor",
-        }
-    }
-
-    /// Parses from string.
-    pub(crate) fn from_str(s: &str) -> Result<Self> {
-        match s.to_lowercase().as_str() {
-            "claude" => Ok(Client::Claude),
-            "codex" => Ok(Client::Codex),
-            "copilot" => Ok(Client::Copilot),
-            "cursor" => Ok(Client::Cursor),
-            _ => Err(anyhow!(
-                "Invalid client: {}. Must be 'claude', 'codex', 'copilot', 'cursor', 'both' \
-                 (claude and codex) or 'all'",
-                s
-            )),
-        }
-    }
+/// The `skrills setup` flags. A `client` or `bin_dir` left out is asked for,
+/// unless `yes` is set.
+#[derive(Debug, Default)]
+pub struct SetupOptions {
+    pub client: Option<String>,
+    pub bin_dir: Option<PathBuf>,
+    pub reinstall: bool,
+    pub uninstall: bool,
+    pub add: bool,
+    pub yes: bool,
+    pub universal: bool,
+    pub mirror_source: Option<PathBuf>,
+    pub include_marketplace: bool,
 }
 
 /// Configuration for a setup operation.
@@ -109,7 +92,7 @@ pub fn is_setup(client: Client) -> Result<bool> {
 
 /// The `skrills` MCP server entry in `client`'s config, if there is one.
 fn registration(client: Client) -> Result<Option<serde_json::Value>> {
-    let base_dir = client.base_dir()?;
+    let base_dir = base_dir(client)?;
     match client {
         Client::Claude => {
             // `claude mcp add --scope user` records the server in ~/.claude.json;
@@ -168,16 +151,9 @@ fn setup_state() -> SetupState {
     state
 }
 
-/// Detects if this is the first run (no setup for any client).
-///
-/// A client whose config cannot be read or parsed counts as not set up. Use
-/// [`check_first_run`] to be told about it instead.
-pub fn is_first_run() -> Result<bool> {
-    Ok(setup_state().done.is_empty())
-}
-
-/// [`is_first_run`], but fails when no client is known to be set up and a
-/// config that may hold a registration cannot be read or parsed.
+/// Detects if this is the first run (no setup for any client). Fails when no
+/// client is known to be set up and a config that may hold a registration
+/// cannot be read or parsed.
 pub fn check_first_run() -> Result<bool> {
     let state = setup_state();
     if !state.done.is_empty() {
@@ -201,90 +177,68 @@ pub fn prompt_first_run_setup() -> Result<bool> {
         .context("Failed to get user confirmation")
 }
 
-/// Interactive setup flow.
-#[allow(clippy::too_many_arguments)]
-pub fn interactive_setup(
-    client_arg: Option<String>,
-    bin_dir_arg: Option<PathBuf>,
-    reinstall: bool,
-    uninstall: bool,
-    add: bool,
-    yes: bool,
-    universal: bool,
-    mirror_source: Option<PathBuf>,
-    include_marketplace: bool,
-) -> Result<SetupConfig> {
+/// Interactive setup flow: asks for what `options` leaves open.
+pub fn interactive_setup(options: SetupOptions) -> Result<SetupConfig> {
+    let clients = options.client.as_deref().map(parse_clients).transpose()?;
+    let ask_bin_dir = options.bin_dir.is_none();
+    let mut config = SetupConfig {
+        clients: clients.unwrap_or_default(),
+        bin_dir: options.bin_dir.unwrap_or_default(),
+        reinstall: options.reinstall,
+        uninstall: options.uninstall,
+        add: options.add,
+        yes: options.yes,
+        universal: options.universal,
+        mirror_source: options.mirror_source,
+        include_marketplace: options.include_marketplace,
+    };
     // Uninstall removes what is configured, so it has nothing to ask here:
     // `run_setup` detects the clients and confirms each one.
-    if uninstall {
-        let clients = client_arg.as_deref().map(parse_clients).transpose()?;
-        return Ok(SetupConfig {
-            clients: clients.unwrap_or_default(),
-            bin_dir: bin_dir_arg.unwrap_or_default(),
-            reinstall,
-            uninstall,
-            add,
-            yes,
-            universal,
-            mirror_source,
-            include_marketplace,
-        });
+    if config.uninstall {
+        return Ok(config);
     }
 
-    let clients = if let Some(ref client_str) = client_arg {
-        parse_clients(client_str)?
-    } else if !yes {
-        prompt_clients(add)?
-    } else {
-        return Err(anyhow!("--client required in non-interactive mode (--yes)"));
-    };
+    if config.clients.is_empty() {
+        if config.yes {
+            return Err(anyhow!("--client required in non-interactive mode (--yes)"));
+        }
+        config.clients = prompt_clients(config.add)?;
+    }
 
-    // Determine bin_dir
-    let bin_dir = if let Some(dir) = bin_dir_arg {
-        dir
-    } else if !yes {
-        prompt_bin_dir(&clients)?
-    } else {
-        // Use default for first client
-        clients[0].default_bin_dir()?
-    };
+    if ask_bin_dir {
+        config.bin_dir = if config.yes {
+            // Use default for first client
+            default_bin_dir(config.clients[0])?
+        } else {
+            prompt_bin_dir(&config.clients)?
+        };
+    }
     // Clients start the registered command from directories of their own.
-    let bin_dir = std::path::absolute(&bin_dir)
-        .with_context(|| format!("Invalid binary directory: {}", bin_dir.display()))?;
+    config.bin_dir = std::path::absolute(&config.bin_dir)
+        .with_context(|| format!("Invalid binary directory: {}", config.bin_dir.display()))?;
 
     // Prompt for universal sync if not specified
-    let universal = if !yes && !universal {
-        Confirm::new("Sync skills to universal ~/.agents/skills directory?")
+    if !config.yes && !config.universal {
+        config.universal = Confirm::new("Sync skills to universal ~/.agents/skills directory?")
             .with_default(false)
-            .prompt()?
-    } else {
-        universal
-    };
+            .prompt()?;
+    }
 
-    Ok(SetupConfig {
-        clients,
-        bin_dir,
-        reinstall,
-        uninstall,
-        add,
-        yes,
-        universal,
-        mirror_source,
-        include_marketplace,
-    })
+    Ok(config)
 }
 
 /// Parses client string into a list of clients.
 fn parse_clients(s: &str) -> Result<Vec<Client>> {
     match s.to_lowercase().as_str() {
         "both" => Ok(vec![Client::Claude, Client::Codex]),
-        "all" => Ok(vec![
-            Client::Claude,
-            Client::Codex,
-            Client::Copilot,
-            Client::Cursor,
-        ]),
-        _ => Ok(vec![Client::from_str(s)?]),
+        "all" => Ok(Client::ALL.to_vec()),
+        name => match name.parse() {
+            Ok(client) => Ok(vec![client]),
+            Err(_) => Err(anyhow!(
+                "Invalid client: {s}. Must be 'claude', 'codex', 'copilot', 'cursor', 'both' \
+                 (claude and codex) or 'all'"
+            )),
+        },
     }
 }
 
@@ -332,12 +286,7 @@ fn prompt_clients(add_mode: bool) -> Result<Vec<Client>> {
             Select::new("Which client would you like to set up?", options.clone()).prompt()?;
 
         match selection {
-            "All" => Ok(vec![
-                Client::Claude,
-                Client::Codex,
-                Client::Copilot,
-                Client::Cursor,
-            ]),
+            "All" => Ok(Client::ALL.to_vec()),
             other => Ok(vec![parse_client_selection(other)?]),
         }
     }
@@ -345,7 +294,7 @@ fn prompt_clients(add_mode: bool) -> Result<Vec<Client>> {
 
 /// Prompts user for binary installation directory.
 fn prompt_bin_dir(clients: &[Client]) -> Result<PathBuf> {
-    let default = clients[0].default_bin_dir()?;
+    let default = default_bin_dir(clients[0])?;
     let default_str = default.display().to_string();
 
     let input = Text::new("Binary installation directory")
@@ -470,7 +419,7 @@ fn setup_client(
                         );
                     }
                     if client == Client::Copilot {
-                        remove_legacy_copilot_entry(&client.base_dir()?);
+                        remove_legacy_copilot_entry(&base_dir(client)?);
                     }
                     return Ok(());
                 }
@@ -563,15 +512,9 @@ fn registered_binary(
 /// The directories setup and the install scripts put `skrills` in unless told
 /// otherwise.
 fn install_dirs() -> Vec<PathBuf> {
-    let clients = [
-        Client::Claude,
-        Client::Codex,
-        Client::Copilot,
-        Client::Cursor,
-    ];
-    clients
-        .iter()
-        .filter_map(|client| client.default_bin_dir().ok())
+    Client::ALL
+        .into_iter()
+        .filter_map(|client| default_bin_dir(client).ok())
         .chain(dirs::home_dir().map(|home| home.join(".skrills/bin")))
         .collect()
 }
@@ -997,16 +940,6 @@ fn setup_codex(bin_dir: &Path, current_exe: &Path, replace: bool) -> Result<()> 
 /// Comment setup writes directly above the `[mcp_servers.skrills]` header.
 const CODEX_MCP_COMMENT: &str = "# Skrills MCP server for skill management";
 
-/// Whether a config.toml line is a table or array-of-tables header.
-fn is_toml_header(line: &str) -> bool {
-    let trimmed = line.trim();
-    trimmed.starts_with('[')
-        && trimmed
-            .split('#')
-            .next()
-            .is_some_and(|code| code.trim_end().ends_with(']'))
-}
-
 /// Renders the `[mcp_servers.skrills]` table. The path goes through the TOML
 /// serializer so backslashes and quotes in it are escaped.
 fn codex_mcp_entry(skrills_bin: &Path) -> String {
@@ -1204,7 +1137,7 @@ fn cut_codex_mcp_lines(content: &str) -> Option<String> {
 
 /// Sets up GitHub Copilot integration.
 fn setup_copilot(bin_dir: &Path, current_exe: &Path, replace: bool) -> Result<()> {
-    let base_dir = Client::Copilot.base_dir()?;
+    let base_dir = base_dir(Client::Copilot)?;
     fs::create_dir_all(&base_dir).context("Failed to create copilot directory")?;
     let target_bin = install_binary(bin_dir, current_exe)?;
 
@@ -1222,7 +1155,7 @@ fn setup_copilot(bin_dir: &Path, current_exe: &Path, replace: bool) -> Result<()
 
 /// Sets up Cursor IDE integration.
 fn setup_cursor(bin_dir: &Path, current_exe: &Path, replace: bool) -> Result<()> {
-    let base_dir = Client::Cursor.base_dir()?;
+    let base_dir = base_dir(Client::Cursor)?;
     fs::create_dir_all(&base_dir).context("Failed to create .cursor directory")?;
     let target_bin = install_binary(bin_dir, current_exe)?;
     register_cursor_mcp(&base_dir, &target_bin, replace)
@@ -1271,107 +1204,15 @@ fn remove_legacy_copilot_entry(base_dir: &Path) {
     }
 }
 
-/// Whether the `[features]` table already sets `skills = true`, in any of the
-/// forms TOML allows (table, dotted key or inline table).
-fn codex_skills_feature_on(table: &toml::Table) -> bool {
-    table
-        .get("features")
-        .and_then(|f| f.get("skills"))
-        .and_then(|v| v.as_bool())
-        == Some(true)
-}
-
-/// Whether a `[features]`-table line assigns the `skills` key itself, not a
-/// key that merely starts with `skills` such as `skills_dir`.
-fn is_skills_key_line(line: &str) -> bool {
-    let Some((key, _)) = line.split_once('=') else {
-        return false;
-    };
-    let key = key.trim().trim_matches('"').trim_matches('\'');
-    key == "skills"
-}
-
 /// Ensure the experimental Codex skills feature flag is enabled in `config.toml`.
 ///
 /// Codex loads skills only when `[features] skills = true` is set. The file is
-/// left untouched when the flag is already on, and an edit that would leave a
-/// file Codex cannot parse is refused with an error instead of written.
-pub fn ensure_codex_skills_feature_enabled(config_path: &Path) -> Result<()> {
-    let content = if config_path.exists() {
-        fs::read_to_string(config_path)?
-    } else {
-        String::new()
-    };
-
-    let original: Option<toml::Table> = toml::from_str(&content).ok();
-    if original.as_ref().is_some_and(codex_skills_feature_on) {
+/// left untouched when the flag is already on.
+fn ensure_codex_skills_feature_enabled(config_path: &Path) -> Result<()> {
+    let content = read_if_present(config_path)?.unwrap_or_default();
+    let Some(updated) = enable_codex_skills_flag(&content)? else {
         return Ok(());
-    }
-
-    let input_lines: Vec<&str> = content.lines().collect();
-    let mut out: Vec<String> = Vec::with_capacity(input_lines.len() + 4);
-    let mut found_features = false;
-
-    let mut i = 0usize;
-    while i < input_lines.len() {
-        let line = input_lines[i];
-        if line.trim() == "[features]" {
-            found_features = true;
-            out.push(line.to_string());
-            i += 1;
-
-            let mut saw_skills = false;
-            while i < input_lines.len() && !is_toml_header(input_lines[i]) {
-                let cur = input_lines[i];
-                if is_skills_key_line(cur) {
-                    saw_skills = true;
-                    out.push("skills = true".to_string());
-                } else {
-                    out.push(cur.to_string());
-                }
-                i += 1;
-            }
-
-            if !saw_skills {
-                // Keep the flag next to the header rather than after any
-                // trailing blank lines that separate the next table.
-                let insert_at = out
-                    .iter()
-                    .rposition(|l| !l.trim().is_empty())
-                    .map_or(out.len(), |idx| idx + 1);
-                out.insert(insert_at, "skills = true".to_string());
-            }
-            continue;
-        }
-
-        out.push(line.to_string());
-        i += 1;
-    }
-
-    if !found_features {
-        if out.last().is_some_and(|l| !l.trim().is_empty()) {
-            out.push(String::new());
-        }
-        out.push("[features]".to_string());
-        out.push("skills = true".to_string());
-    }
-
-    let updated = out.join("\n") + "\n";
-    let parsed: toml::Table = toml::from_str(&updated).map_err(|e| {
-        anyhow!(
-            "could not enable `[features] skills = true` in {} without breaking it ({}); \
-             add it by hand",
-            config_path.display(),
-            describe_toml_error(e.message(), e.span(), &updated)
-        )
-    })?;
-    if !codex_skills_feature_on(&parsed) {
-        return Err(anyhow!(
-            "could not enable `[features] skills = true` in {}; add it by hand",
-            config_path.display()
-        ));
-    }
-
+    };
     write_user_file(config_path, &updated)?;
     // Logged rather than printed: this also runs under the MCP stdio
     // transport, where anything on stdout corrupts the JSON-RPC stream.
@@ -1484,12 +1325,7 @@ fn run_uninstall(config: &SetupConfig, claude: ClaudeCli) -> Result<()> {
     let mut failures = Vec::new();
     let clients = if config.clients.is_empty() {
         let mut found = Vec::new();
-        for client in [
-            Client::Claude,
-            Client::Codex,
-            Client::Copilot,
-            Client::Cursor,
-        ] {
+        for client in Client::ALL {
             match has_traces(client) {
                 Ok(true) => found.push(client),
                 Ok(false) => {}
@@ -1525,7 +1361,7 @@ fn run_uninstall(config: &SetupConfig, claude: ClaudeCli) -> Result<()> {
 /// Whether uninstall has a registration to remove for `client`, counting the
 /// ones only older releases or an interrupted setup leave.
 fn has_traces(client: Client) -> Result<bool> {
-    let base_dir = client.base_dir()?;
+    let base_dir = base_dir(client)?;
     Ok(is_setup(client)?
         || match client {
             Client::Claude => claude_backup_path(&base_dir.with_file_name(".claude.json")).exists(),
@@ -1680,14 +1516,14 @@ fn uninstall_codex() -> Result<()> {
 
 /// Uninstalls Copilot configuration.
 fn uninstall_copilot() -> Result<()> {
-    let base_dir = Client::Copilot.base_dir()?;
+    let base_dir = base_dir(Client::Copilot)?;
     unregister_json_mcp(&copilot_mcp_config_path(&base_dir))?;
     unregister_json_mcp(&legacy_copilot_config(&base_dir))
 }
 
 /// Uninstalls Cursor configuration.
 fn uninstall_cursor() -> Result<()> {
-    unregister_json_mcp(&Client::Cursor.base_dir()?.join("mcp.json"))
+    unregister_json_mcp(&base_dir(Client::Cursor)?.join("mcp.json"))
 }
 
 /// Prints next steps for the clients that are set up.

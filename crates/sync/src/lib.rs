@@ -5,9 +5,6 @@
 //! tool described by a custom adapter file (`~/.skrills/adapters/<name>.toml`,
 //! see [`SyncEndpoint`]) using a pluggable adapter architecture.
 //!
-//! Includes validation to ensure skills are compatible with their
-//! target CLI before syncing.
-//!
 //! # Examples
 //!
 //! ```
@@ -152,7 +149,6 @@ pub mod redact;
 pub mod report;
 pub mod snapshot;
 pub mod text_diff;
-pub mod validation;
 pub mod write_session;
 
 pub use agents_md::{
@@ -171,24 +167,18 @@ pub use adapter_config::{
     McpLocation,
 };
 pub use adapters::{
-    copilot_mcp_config_path, copilot_server_entry, write_private_file, AgentAdapter, ClaudeAdapter,
-    CodexAdapter, ConfigAdapter, CopilotAdapter, CursorAdapter, FieldSupport, MirrorOptions,
+    copilot_mcp_config_path, copilot_server_entry, enable_codex_skills_flag, write_private_file,
+    AgentAdapter, ClaudeAdapter, CodexAdapter, ConfigAdapter, CopilotAdapter, CursorAdapter,
+    FieldSupport, MirrorOptions,
 };
-pub use common::{
-    Artifact, Command, CommonConfig, ContentFormat, McpServer, PluginAsset, Preferences,
-};
+pub use common::{Command, McpServer, PluginAsset, Preferences};
 pub use endpoint::SyncEndpoint;
 pub use models::transform_model;
 pub use orchestrator::{
     create_adapter, create_endpoint_adapter, create_endpoint_source_adapter, create_source_adapter,
     excluded_plugins, sync_between, sync_between_endpoints, sync_between_endpoints_with_decider,
-    sync_between_with_decider, sync_claude_skills_to_codex, SyncOrchestrator, SyncParams,
+    sync_claude_skills_to_codex, SyncOrchestrator, SyncParams,
 };
 pub use platform::{Platform, UnknownPlatform};
-pub use platform_routing::{skill_delivery, skill_delivery_for, SkillDelivery};
+pub use platform_routing::full_plugin_mirror;
 pub use report::{SkipReason, SyncReport, WriteReport};
-pub use validation::{
-    apply_autofix_to_skill, skill_is_codex_compatible, skill_is_copilot_compatible,
-    validate_skill_for_sync, validate_skills_for_sync, SkillValidationResult,
-    SyncValidationOptions, ValidationReport,
-};

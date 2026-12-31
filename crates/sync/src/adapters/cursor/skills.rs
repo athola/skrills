@@ -23,8 +23,8 @@ use super::paths::skills_dir;
 use super::utils::{
     parse_frontmatter, restore_skill, stash_frontmatter, strip_yaml_quotes, trim_skill_body,
 };
-use crate::adapters::utils::{collect_module_files, hash_content};
-use crate::common::{Command, ContentFormat, PluginOrigin};
+use crate::adapters::utils::{collect_module_files, read_restored_command};
+use crate::common::{Command, PluginOrigin};
 use crate::report::{SkipReason, WriteReport};
 use crate::Result;
 use std::fs;
@@ -228,27 +228,13 @@ pub fn read_skills(root: &Path) -> Result<Vec<Command>> {
             .unwrap_or("unknown")
             .to_string();
 
-        let Some((content, modified)) = crate::adapters::utils::read_item_file(&skill_md) else {
+        // A copy this crate wrote gets its original frontmatter back.
+        let Some(skill) = read_restored_command(name, &skill_md, restore_skill) else {
             continue;
         };
-        // A copy this crate wrote gets its original frontmatter back.
-        let content = match std::str::from_utf8(&content).ok().and_then(restore_skill) {
-            Some(restored) => restored.into_bytes(),
-            None => content,
-        };
-        let hash = hash_content(&content);
-
-        let modules = collect_module_files(&path);
-
         skills.push(Command {
-            name,
-            content,
-            source_path: skill_md,
-            modified,
-            hash,
-            modules,
-            content_format: ContentFormat::default(),
-            plugin_origin: None,
+            modules: collect_module_files(&path),
+            ..skill
         });
     }
 

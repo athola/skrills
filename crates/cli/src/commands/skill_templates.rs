@@ -9,8 +9,7 @@
 use crate::cli::{OutputFormat, Platform};
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::json;
-pub(crate) use skrills_marketplace::user_skills_dir as default_target_dir;
-use skrills_marketplace::validation_target;
+use skrills_marketplace::{user_skills_dir, validation_target};
 use skrills_validate::{generate_frontmatter, validate_skill, Severity};
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
@@ -160,7 +159,7 @@ pub(crate) fn create_from_template(request: &TemplateRequest) -> Result<Template
     )?;
     let root = match &request.target_dir {
         Some(dir) => dir.clone(),
-        None => default_target_dir(&skrills_state::home_dir()?, request.target),
+        None => user_skills_dir(&skrills_state::home_dir()?, request.target),
     };
     let skill_dir = root.join(&request.name);
     let path = skill_dir.join("SKILL.md");
@@ -453,15 +452,15 @@ mod tests {
     fn default_directory_follows_the_target_cli() {
         let home = Path::new("/home/dev");
         assert_eq!(
-            default_target_dir(home, Platform::Claude),
+            user_skills_dir(home, Platform::Claude),
             home.join(".claude/skills")
         );
         assert_eq!(
-            default_target_dir(home, Platform::Codex),
+            user_skills_dir(home, Platform::Codex),
             home.join(".agents/skills")
         );
         assert_eq!(
-            default_target_dir(home, Platform::Cursor),
+            user_skills_dir(home, Platform::Cursor),
             home.join(".cursor/skills")
         );
     }
@@ -478,10 +477,10 @@ mod tests {
 
         let plain = {
             let _unset = skrills_test_utils::set_env_var("COPILOT_HOME", None);
-            default_target_dir(home.path(), Platform::Copilot)
+            user_skills_dir(home.path(), Platform::Copilot)
         };
         let _set = skrills_test_utils::set_env_var("COPILOT_HOME", copilot_home.path().to_str());
-        let overridden = default_target_dir(home.path(), Platform::Copilot);
+        let overridden = user_skills_dir(home.path(), Platform::Copilot);
 
         assert_eq!(plain, home.path().join(".copilot/skills"));
         assert_eq!(overridden, copilot_home.path().join("skills"));

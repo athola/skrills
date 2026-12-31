@@ -3,8 +3,8 @@
 use serde::{Deserialize, Serialize};
 
 /// A tool skrills syncs. Its lowercase name (`claude`, `codex`, `copilot`,
-/// `cursor`) is the spelling used on the command line, in MCP tool
-/// arguments and in [`crate::SyncParams::from`].
+/// `cursor`) is the spelling used on the command line and in MCP
+/// tool arguments.
 ///
 /// ```
 /// use skrills_sync::Platform;
@@ -61,26 +61,6 @@ impl Platform {
     pub fn other_targets(self) -> Vec<Self> {
         Self::ALL.into_iter().filter(|p| *p != self).collect()
     }
-
-    /// Whether this is Claude.
-    pub fn is_claude(self) -> bool {
-        self == Self::Claude
-    }
-
-    /// Whether this is Codex.
-    pub fn is_codex(self) -> bool {
-        self == Self::Codex
-    }
-
-    /// Whether this is Copilot.
-    pub fn is_copilot(self) -> bool {
-        self == Self::Copilot
-    }
-
-    /// Whether this is Cursor.
-    pub fn is_cursor(self) -> bool {
-        self == Self::Cursor
-    }
 }
 
 impl std::fmt::Display for Platform {
@@ -118,6 +98,7 @@ mod tests {
         }
         assert_eq!("CLAUDE".parse::<Platform>(), Ok(Platform::Claude));
         assert!("vscode".parse::<Platform>().is_err());
+        assert!("".parse::<Platform>().is_err());
     }
 
     #[test]
@@ -134,16 +115,6 @@ mod tests {
             let others = platform.other_targets();
             assert_eq!(others.len(), 3);
             assert!(!others.contains(&platform));
-        }
-    }
-
-    #[test]
-    fn predicates_match_only_their_own_platform() {
-        for platform in Platform::ALL {
-            assert_eq!(platform.is_claude(), platform == Platform::Claude);
-            assert_eq!(platform.is_codex(), platform == Platform::Codex);
-            assert_eq!(platform.is_copilot(), platform == Platform::Copilot);
-            assert_eq!(platform.is_cursor(), platform == Platform::Cursor);
         }
     }
 
