@@ -39,7 +39,7 @@ use axum::response::{Html, IntoResponse};
 use axum::routing::get;
 use axum::Router;
 use futures::Stream;
-use skrills_snapshot::{AlertCounts, ResearchQuota, WindowSnapshot};
+use skrills_snapshot::{format_token_count, AlertCounts, ResearchQuota, WindowSnapshot};
 use skrills_tome::dispatcher::BucketedBudget;
 use tokio::sync::{broadcast, watch};
 
@@ -77,12 +77,6 @@ pub struct ColdWindowDashboardState {
     bus: broadcast::Sender<Arc<WindowSnapshot>>,
     /// Token-budget ceiling for the status bar's progress display.
     budget_ceiling: u64,
-    /// Optional static research-quota snapshot.
-    ///
-    /// Used as the fallback when no live `quota_source` is wired.
-    /// When a source is present, the SSE loop overwrites this field
-    /// per-tick from `quota_source.quota_snapshot()`.
-    research_quota: Option<ResearchQuota>,
     /// Optional live quota source (the dispatcher, typically). When
     /// present, the SSE loop snapshots the pair from this on every
     /// tick so the dashboard reflects drains in real time.
@@ -99,7 +93,6 @@ impl ColdWindowDashboardState {
         Self {
             bus,
             budget_ceiling,
-            research_quota: None,
             quota_source: None,
             shutdown: None,
         }
@@ -112,16 +105,8 @@ impl ColdWindowDashboardState {
         self
     }
 
-    /// Show a fixed research quota. A live source, if one is attached,
-    /// takes precedence.
-    pub fn with_research_quota(mut self, quota: ResearchQuota) -> Self {
-        self.research_quota = Some(quota);
-        self
-    }
-
     /// Attach a live quota source whose `quota_snapshot()` will be
-    /// queried each tick. Replaces any previously-attached source
-    /// or static `research_quota` value.
+    /// queried each tick. Replaces any previously-attached source.
     pub fn with_research_quota_source<S>(mut self, source: S) -> Self
     where
         S: ResearchQuotaSource + 'static,
@@ -177,7 +162,6 @@ async fn serve_dashboard_sse(
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
     let mut rx = state.bus.subscribe();
     let budget_ceiling = state.budget_ceiling;
-    let static_quota = state.research_quota;
     let quota_source = state.quota_source.clone();
     let mut shutdown = state.shutdown.clone();
     let stopping = async move {
@@ -199,12 +183,7 @@ async fn serve_dashboard_sse(
             };
             match received {
                 Ok(snap) => {
-                    // Prefer the live dispatcher snapshot over the
-                    // static fallback so drains are visible in real time.
-                    let research_quota = quota_source
-                        .as_ref()
-                        .map(|q| q.quota_snapshot())
-                        .or(static_quota);
+                    let research_quota = quota_source.as_ref().map(|q| q.quota_snapshot());
                     for event in render_snapshot_events(&snap, budget_ceiling, research_quota) {
                         yield Ok::<Event, Infallible>(event);
                     }
@@ -283,12 +262,7 @@ fn render_alert_fragment(snap: &WindowSnapshot) -> String {
         return r#"<span class="empty">no active alerts</span>"#.to_string();
     }
     let mut sorted = snap.alerts.iter().collect::<Vec<_>>();
-    sorted.sort_by(|a, b| {
-        a.severity
-            .rank()
-            .cmp(&b.severity.rank())
-            .then(b.fired_at_ms.cmp(&a.fired_at_ms))
-    });
+    sorted.sort_by(|a, b| a.display_order(b));
     let mut out = String::from("<ul>");
     for alert in sorted {
         let class = alert.severity.css_class();
@@ -380,7 +354,7 @@ fn render_status_fragment(
     budget_ceiling: u64,
     research_quota: Option<ResearchQuota>,
 ) -> String {
-    let cadence = cadence_label(snap);
+    let cadence = snap.cadence_label();
     let token_label = format!(
         "{} / {}",
         format_token_count(snap.token_ledger.total.get()),
@@ -410,18 +384,6 @@ fn render_status_fragment(
     format!(
         r#"<strong>{cadence}</strong>  ·  <span>{token_label}</span><span class="budget-bar"><span class="budget-fill {bar_class} fill-{bar_step}"></span></span>  ·  <span>{alerts_label}</span>{quota_label}"#
     )
-}
-
-fn cadence_label(snap: &WindowSnapshot) -> String {
-    snap.cadence_label()
-}
-
-fn format_token_count(n: u64) -> String {
-    if n >= 1_000 {
-        format!("{:.1}K", (n as f64) / 1_000.0)
-    } else {
-        n.to_string()
-    }
 }
 
 /// Minimal HTML escaper for user-provided text. Covers the OWASP
@@ -944,9 +906,8 @@ mod tests {
         drop(tx);
     }
 
-    /// A synthetic quota source returns the value we plugged in,
-    /// regardless of the static `research_quota` field. Constructor
-    /// takes `(used, total)` to match [`ResearchQuota::new`].
+    /// A synthetic quota source that returns the value we plugged in.
+    /// Constructor takes `(used, total)` to match [`ResearchQuota::new`].
     struct StaticQuota(u32, u32);
     impl ResearchQuotaSource for StaticQuota {
         fn quota_snapshot(&self) -> ResearchQuota {
@@ -957,7 +918,7 @@ mod tests {
     #[tokio::test]
     async fn dashboard_quota_reflects_live_source_snapshot() {
         // With a live quota source attached, the SSE-rendered status
-        // fragment uses `source.quota_snapshot()`, not the static fallback.
+        // fragment uses `source.quota_snapshot()`.
         // We bind an ephemeral port so we can subscribe via the real
         // handler stack AND send a snapshot strictly after the handler
         // has subscribed (broadcast only delivers to receivers that
@@ -1010,26 +971,6 @@ mod tests {
             body.contains("quota: 0/7"),
             "expected drained-quota label '0/7' in SSE body:\n{body}"
         );
-    }
-
-    #[test]
-    fn live_quota_source_overrides_static_quota_in_sse_loop() {
-        // The quota-resolution policy is "live source
-        // first, static field as fallback". This pins the policy
-        // independent of axum/tokio plumbing so future SSE refactors
-        // can't silently regress the priority.
-        let (tx, _rx) = broadcast::channel::<Arc<WindowSnapshot>>(1);
-        let state = ColdWindowDashboardState::new(tx, 100_000)
-            .with_research_quota_source(StaticQuota(7, 7));
-        // Pretend we also had a stale static value. The policy in the
-        // SSE handler is `quota_source.or(static_quota)`; we mirror it
-        // here against the same fields the handler reads.
-        let resolved = state
-            .quota_source
-            .as_ref()
-            .map(|q| q.quota_snapshot())
-            .or(state.research_quota);
-        assert_eq!(resolved, Some(ResearchQuota::new(7, 7)));
     }
 
     // ---------- SSE Lagged-arm coverage ----------
@@ -1095,32 +1036,5 @@ mod tests {
         assert_eq!(q.total(), 5);
         assert_eq!(q.used(), 0);
         assert_eq!(q.available(), 5);
-    }
-
-    #[tokio::test]
-    async fn dashboard_html_route_returns_200_with_script_link() {
-        use axum::body::Body;
-        use http_body_util::BodyExt;
-        use tower::ServiceExt;
-
-        let (tx, _rx) = broadcast::channel(16);
-        let state = ColdWindowDashboardState::new(tx, 100_000);
-        let app = cold_window_routes(state);
-
-        let response = app
-            .oneshot(
-                axum::http::Request::builder()
-                    .uri("/dashboard")
-                    .header(axum::http::header::HOST, "127.0.0.1")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), axum::http::StatusCode::OK);
-        let bytes = response.into_body().collect().await.unwrap().to_bytes();
-        let body = String::from_utf8(bytes.to_vec()).unwrap();
-        assert!(body.contains(r#"<script src="/static/cold_window.js"></script>"#));
-        assert!(body.contains("alert-body"));
     }
 }

@@ -51,7 +51,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
-use skrills_snapshot::{Fingerprint, ResearchBudget, ResearchChannel, WindowSnapshot};
+use skrills_snapshot::{Fingerprint, ResearchChannel};
 
 use crate::error::TomeResult;
 
@@ -219,18 +219,6 @@ impl DispatchEntry {
         now.duration_since(self.last_dispatched) < ttl
     }
 }
-
-/// Every research channel, for the "could any channel fire?" probe.
-/// `channel_confidence` matches exhaustively, so a new
-/// `ResearchChannel` variant breaks the build there before it can be
-/// missing here unnoticed.
-const ALL_CHANNELS: [ResearchChannel; 5] = [
-    ResearchChannel::GitHub,
-    ResearchChannel::Paper,
-    ResearchChannel::HackerNews,
-    ResearchChannel::Lobsters,
-    ResearchChannel::Triz,
-];
 
 /// State protected by a single mutex so that the
 /// dedup-then-token-bucket sequence in `try_dispatch` is atomic.
@@ -504,44 +492,6 @@ impl BucketedBudget {
     }
 }
 
-impl ResearchBudget for BucketedBudget {
-    /// Probe whether at least one channel could fire for
-    /// `topic_fingerprint` right now. **This is a non-consuming
-    /// probe**: it neither decrements the bucket nor records a
-    /// dispatch. Callers that want to actually fetch must follow up
-    /// with [`BucketedBudget::try_dispatch`], which performs the
-    /// authoritative atomic dedup-and-consume. Repeatedly calling
-    /// `should_query` without a follow-up `try_dispatch` is allowed
-    /// and does not exhaust quota, it is intentionally cheap so the
-    /// cold-window engine can poll it.
-    ///
-    /// The trait's per-channel ignorance (no channel argument) is
-    /// resolved by treating it as a "is any channel allowed?" probe:
-    /// `true` means at least one channel would pass the same dedup and
-    /// inhibit checks `try_dispatch` applies, and a token is available.
-    fn should_query(
-        &self,
-        _snapshot: &WindowSnapshot,
-        topic_fingerprint: &Fingerprint,
-        _last_query: Option<Instant>,
-    ) -> bool {
-        let now = Instant::now();
-        let now_ms_opt = (self.clock)();
-        let mut inner = self.inner.lock();
-        let entry = inner.in_flight.get(topic_fingerprint);
-        let any_channel_open = ALL_CHANNELS
-            .iter()
-            .any(|c| self.window_verdict(entry, *c, now).is_none());
-        if !any_channel_open {
-            return false;
-        }
-        if let Some(now_ms) = now_ms_opt {
-            inner.bucket.refill(now_ms);
-        }
-        inner.bucket.available >= 1.0
-    }
-}
-
 /// Verdict returned by [`BucketedBudget::try_dispatch`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DispatchVerdict {
@@ -635,13 +585,8 @@ fn bootstrap_ms(now_ms_opt: Option<u64>) -> u64 {
 mod tests {
     use super::*;
 
-    use skrills_test_utils::cold_window_fixtures::WindowSnapshotBuilder;
     use std::sync::atomic::{AtomicBool, Ordering};
     use tempfile::TempDir;
-
-    fn empty_snapshot() -> WindowSnapshot {
-        WindowSnapshotBuilder::empty().build()
-    }
 
     #[test]
     fn fresh_bucket_allows_capacity_dispatches() {
@@ -800,25 +745,6 @@ mod tests {
     }
 
     #[test]
-    fn should_query_implements_research_budget_trait() {
-        let budget: Box<dyn ResearchBudget> = Box::new(BucketedBudget::in_memory(5));
-        let snap = empty_snapshot();
-        assert!(budget.should_query(&snap, &"novel-fp".into(), None));
-    }
-
-    #[test]
-    fn should_query_does_not_consume_tokens() {
-        // should_query must be a non-consuming probe. Hammering
-        // it 1000x must not exhaust quota.
-        let budget = BucketedBudget::in_memory(2);
-        let snap = empty_snapshot();
-        for _ in 0..1000 {
-            assert!(budget.should_query(&snap, &"novel-fp".into(), None));
-        }
-        assert!((budget.current_state().available - 2.0).abs() < 1e-6);
-    }
-
-    #[test]
     fn expired_fingerprint_forgets_channels_from_the_previous_window() {
         // IN-8: once the TTL lapses, the channels seen in the old
         // window must not dedup or inhibit requests in the new one.
@@ -845,26 +771,6 @@ mod tests {
             DispatchVerdict::Allowed,
             "GitHub has not run in this window"
         );
-    }
-
-    #[test]
-    fn should_query_is_true_while_a_higher_confidence_channel_can_still_fire() {
-        // IN-57: after a Triz dispatch, GitHub would still be allowed,
-        // so the "can any channel fire?" probe must say yes.
-        let budget = BucketedBudget::in_memory(100);
-        let snap = empty_snapshot();
-        assert_eq!(
-            budget.try_dispatch(&"fp".into(), ResearchChannel::Triz),
-            DispatchVerdict::Allowed
-        );
-        assert!(budget.should_query(&snap, &"fp".into(), None));
-        assert_eq!(
-            budget.try_dispatch(&"fp".into(), ResearchChannel::GitHub),
-            DispatchVerdict::Allowed
-        );
-        // GitHub is the top channel: every other channel is now
-        // inhibited and GitHub itself is a duplicate.
-        assert!(!budget.should_query(&snap, &"fp".into(), None));
     }
 
     #[test]

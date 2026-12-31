@@ -47,6 +47,7 @@ use skrills_dashboard::cold_window::{
     AlertPane, ColdWindowState, FocusTarget, HintPane, HintPaneState, ResearchPane,
     ResearchPaneState, StatusBar,
 };
+use skrills_server::api::cold_window::ResearchQuotaSource;
 use skrills_server::api::{cold_window_routes, ColdWindowDashboardState};
 use skrills_snapshot::{
     Alert, AlertBand, HealthStatus, Hint, HintCategory, HintSignals, LoadSample, PluginHealth,
@@ -212,6 +213,13 @@ fn flatten_buffer(backend: &TestBackend) -> String {
     out
 }
 
+struct FixedQuota;
+impl ResearchQuotaSource for FixedQuota {
+    fn quota_snapshot(&self) -> ResearchQuota {
+        ResearchQuota::new(3, 10)
+    }
+}
+
 /// Drive the real browser surface end-to-end: bind an ephemeral port,
 /// issue a reqwest SSE GET, send a snapshot via the broadcast bus once
 /// the handler has subscribed, and collect bytes until all four named
@@ -219,8 +227,8 @@ fn flatten_buffer(backend: &TestBackend) -> String {
 /// fragments stripped of their tags and decoded entities.
 async fn render_browser_text(snap: Arc<WindowSnapshot>) -> String {
     let (tx, _keep_rx) = broadcast::channel(16);
-    let dash_state = ColdWindowDashboardState::new(tx.clone(), BUDGET)
-        .with_research_quota(ResearchQuota::new(3, 10));
+    let dash_state =
+        ColdWindowDashboardState::new(tx.clone(), BUDGET).with_research_quota_source(FixedQuota);
     let app = cold_window_routes(dash_state);
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

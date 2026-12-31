@@ -9,19 +9,17 @@
 //!
 //! State carried across ticks:
 //!
-//! - **Last snapshot**, used as `prev` by [`AlertPolicy`] (and by
-//!   [`ColdWindowEngine::diff_snapshots`] for callers that ask). The
-//!   [`SnapshotDiff`] strategy does not gate alert evaluation: every
-//!   tick runs the policy, so dwell counters advance on unchanged ticks.
+//! - **Last snapshot**, used as `prev` by [`AlertPolicy`]. Every tick runs the
+//!   policy, so dwell counters advance on unchanged ticks.
 //! - **Alert history**, per-fingerprint dwell counters that drive
 //!   the min-dwell timer in `LayeredAlertPolicy`.
 //! - **Snapshot version**, monotonic, increments per tick.
 //!
-//! The engine uses `Box<dyn TraitName>` for strategies so callers
-//! can swap in custom implementations at runtime. Default
-//! constructors wire up [`LoadAwareCadence`], [`LayeredAlertPolicy`],
-//! [`MultiSignalScorer`] (via the [`DefaultHintScorer`] adapter),
-//! and [`FieldwiseDiff`].
+//! The engine uses `Box<dyn TraitName>` for the alert policy and the hint
+//! scorer so callers can swap in custom implementations at runtime.
+//! Default constructors wire up [`LoadAwareCadence`],
+//! [`LayeredAlertPolicy`], and [`MultiSignalScorer`] (via the
+//! [`DefaultHintScorer`] adapter).
 
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -35,17 +33,16 @@ use skrills_snapshot::{
 };
 
 use super::alert::LayeredAlertPolicy;
-use super::cadence::{CadenceStrategy, LoadAwareCadence};
-use super::diff::FieldwiseDiff;
+use super::cadence::LoadAwareCadence;
 use super::plugin_health::{CollectorOutput, MalformedPlugin};
-use super::traits::{AlertHistory, AlertPolicy, DiffField, HintScorer, SnapshotDiff};
+use super::traits::{AlertHistory, AlertPolicy, HintScorer};
 use super::SNAPSHOT_CHANNEL_CAPACITY;
 
 use tokio::sync::broadcast;
 
-/// First-tick baseline for the snapshot diff. Constructed once and
+/// First-tick baseline for the alert policy. Constructed once and
 /// shared by every engine instance, `WindowSnapshot` is `Send + Sync`
-/// and the diff/alert policy only borrows it immutably (avoids
+/// and the policy only borrows it immutably (avoids
 /// per-tick deep clone of the previous snapshot).
 fn empty_window_snapshot_baseline() -> &'static WindowSnapshot {
     static BASELINE: OnceLock<WindowSnapshot> = OnceLock::new();
@@ -275,10 +272,9 @@ pub const SUBSCRIBERLESS_LOG_INTERVAL: u32 = 100;
 /// must replace it via [`ColdWindowEngine::with_kill_switch`].
 pub struct ColdWindowEngine {
     tx: broadcast::Sender<Arc<WindowSnapshot>>,
-    cadence: Box<dyn CadenceStrategy>,
+    cadence: LoadAwareCadence,
     alert_policy: Box<dyn AlertPolicy>,
     hint_scorer: Box<dyn HintScorer>,
-    diff: Box<dyn SnapshotDiff>,
     state: Arc<Mutex<EngineState>>,
     /// Hard budget for one tick body. If wall-clock exceeds this,
     /// the engine emits a `Severity::Status` alert (or
@@ -311,10 +307,9 @@ impl ColdWindowEngine {
     /// tiers under it instead of leaving them unreachable.
     pub fn with_defaults(budget_ceiling: BudgetCeiling) -> Self {
         Self::with_strategies(
-            Box::new(LoadAwareCadence::new()),
+            LoadAwareCadence::new(),
             Box::new(LayeredAlertPolicy::for_budget(budget_ceiling)),
             default_hint_scorer(),
-            Box::new(FieldwiseDiff::new()),
         )
         .with_budget_ceiling(budget_ceiling)
     }
@@ -325,10 +320,9 @@ impl ColdWindowEngine {
     /// at `u64::MAX` (kill-switch never engages) unless
     /// [`ColdWindowEngine::with_budget_ceiling`] sets it.
     pub fn with_strategies(
-        cadence: Box<dyn CadenceStrategy>,
+        cadence: LoadAwareCadence,
         alert_policy: Box<dyn AlertPolicy>,
         hint_scorer: Box<dyn HintScorer>,
-        diff: Box<dyn SnapshotDiff>,
     ) -> Self {
         let (tx, _) = broadcast::channel(SNAPSHOT_CHANNEL_CAPACITY);
         let budget_ceiling = alert_policy
@@ -339,7 +333,6 @@ impl ColdWindowEngine {
             cadence,
             alert_policy,
             hint_scorer,
-            diff,
             state: Arc::new(Mutex::new(EngineState::default())),
             tick_budget: DEFAULT_TICK_BUDGET,
             kill_switch: KillSwitch::new(),
@@ -390,27 +383,9 @@ impl ColdWindowEngine {
         self.tx.clone()
     }
 
-    /// Snapshot the carried alert history (for tests and the status bar).
-    pub fn alert_history(&self) -> AlertHistory {
-        self.state.lock().alert_history.clone()
-    }
-
-    /// Alertable fields between two snapshots, via the configured
-    /// [`SnapshotDiff`] strategy. `tick` does not compute this itself;
-    /// callers that want the diff ask for it.
-    pub fn diff_snapshots(&self, prev: &WindowSnapshot, curr: &WindowSnapshot) -> Vec<DiffField> {
-        self.diff.is_alertable(prev, curr)
-    }
-
-    /// Most recent snapshot, if any tick has been processed.
-    pub fn last_snapshot(&self) -> Option<Arc<WindowSnapshot>> {
-        self.state.lock().last_snapshot.clone()
-    }
-
     /// Run a single tick: produce a `WindowSnapshot` from the input,
     /// run the alert policy and hint scorer against the carried state,
-    /// broadcast, and return the new snapshot. No snapshot diff is
-    /// computed here.
+    /// broadcast, and return the new snapshot.
     pub fn tick(&self, input: TickInput) -> Arc<WindowSnapshot> {
         let tick_start = Instant::now();
         let TickInput {
@@ -426,7 +401,7 @@ impl ColdWindowEngine {
         // Compute next-tick cadence based on current load.
         let next_tick_ms = self.cadence.next_tick(load_sample).as_millis() as u64;
 
-        // Score hints up front; they're independent of prev/curr diff.
+        // Score hints up front; they don't depend on `prev`.
         let hints = self.hint_scorer.rank(raw_hints);
 
         // Build the candidate snapshot. Alerts come last because
@@ -624,10 +599,9 @@ mod tests {
         // deterministic across machines (some test runners have
         // higher core counts than the fixture's load value).
         let engine = ColdWindowEngine::with_strategies(
-            Box::new(LoadAwareCadence::new().with_cores(4)),
+            LoadAwareCadence::new().with_cores(4),
             Box::new(LayeredAlertPolicy::new(BudgetCeiling::new(100_000))),
             default_hint_scorer(),
-            Box::new(FieldwiseDiff::new()),
         );
         let input = TickInput::empty().with_load_sample(high_load_sample());
         let snap = engine.tick(input);
@@ -659,14 +633,13 @@ mod tests {
         // tier ordering) and min_dwell 1, Warning fires by t=13
         // (65K crosses the 64K warning floor).
         let engine = ColdWindowEngine::with_strategies(
-            Box::new(LoadAwareCadence::new()),
+            LoadAwareCadence::new(),
             Box::new(
                 LayeredAlertPolicy::new(BudgetCeiling::new(80_000))
                     .try_with_min_dwell(1)
                     .unwrap(),
             ),
             default_hint_scorer(),
-            Box::new(FieldwiseDiff::new()),
         );
         let mut warning_fired = false;
         for snap in chaos_sequence(14) {
@@ -688,14 +661,13 @@ mod tests {
     #[test]
     fn alert_history_persists_across_ticks() {
         let engine = ColdWindowEngine::with_strategies(
-            Box::new(LoadAwareCadence::new()),
+            LoadAwareCadence::new(),
             Box::new(
                 LayeredAlertPolicy::new(BudgetCeiling::new(100_000))
                     .try_with_min_dwell(2)
                     .unwrap(),
             ),
             default_hint_scorer(),
-            Box::new(FieldwiseDiff::new()),
         );
 
         // Tick 1: condition crosses Advisory threshold (20K).
@@ -740,15 +712,6 @@ mod tests {
         let _ = engine.tick(input_from_snapshot(&standard_snapshot()));
         let received = rx.recv().await.expect("recv");
         assert_eq!(received.version, 1);
-    }
-
-    #[test]
-    fn last_snapshot_returns_most_recent() {
-        let engine = ColdWindowEngine::with_defaults(BudgetCeiling::new(100_000));
-        assert!(engine.last_snapshot().is_none());
-        let _ = engine.tick(input_from_snapshot(&standard_snapshot()));
-        let last = engine.last_snapshot().expect("last set");
-        assert_eq!(last.version, 1);
     }
 
     #[test]
@@ -899,33 +862,6 @@ mod tests {
         assert_eq!(snap.token_ledger.per_skill.len(), 1);
     }
 
-    struct CountingDiff(Arc<std::sync::atomic::AtomicUsize>);
-    impl SnapshotDiff for CountingDiff {
-        fn is_alertable(&self, _prev: &WindowSnapshot, _curr: &WindowSnapshot) -> Vec<DiffField> {
-            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Vec::new()
-        }
-    }
-
-    #[test]
-    fn tick_does_not_compute_a_diff_nobody_reads() {
-        // IN-63: the per-tick diff was built under the state mutex and
-        // dropped. Callers that want it ask through `diff_snapshots`.
-        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let engine = ColdWindowEngine::with_strategies(
-            Box::new(LoadAwareCadence::new()),
-            Box::new(LayeredAlertPolicy::new(BudgetCeiling::new(100_000))),
-            default_hint_scorer(),
-            Box::new(CountingDiff(Arc::clone(&calls))),
-        );
-        let first = engine.tick(TickInput::empty());
-        let second = engine.tick(TickInput::empty());
-        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
-
-        let _ = engine.diff_snapshots(&first, &second);
-        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
-    }
-
     // ---------- Tick budget overrun ----------
 
     fn slow_input() -> TickInput {
@@ -956,12 +892,11 @@ mod tests {
         // Tight 1-ms tick budget plus a 5-ms sleep inside the policy
         // forces an overrun on every tick. First overrun → STATUS.
         let engine = ColdWindowEngine::with_strategies(
-            Box::new(LoadAwareCadence::new()),
+            LoadAwareCadence::new(),
             Box::new(SlowPolicy {
                 sleep: Duration::from_millis(5),
             }),
             default_hint_scorer(),
-            Box::new(FieldwiseDiff::new()),
         )
         .with_tick_budget(Duration::from_millis(1));
 
@@ -980,12 +915,11 @@ mod tests {
     #[test]
     fn nb2_three_consecutive_overruns_escalate_to_advisory() {
         let engine = ColdWindowEngine::with_strategies(
-            Box::new(LoadAwareCadence::new()),
+            LoadAwareCadence::new(),
             Box::new(SlowPolicy {
                 sleep: Duration::from_millis(3),
             }),
             default_hint_scorer(),
-            Box::new(FieldwiseDiff::new()),
         )
         .with_tick_budget(Duration::from_millis(1));
 
@@ -1064,10 +998,9 @@ mod tests {
     #[test]
     fn with_strategies_takes_kill_switch_ceiling_from_alert_policy() {
         let engine = ColdWindowEngine::with_strategies(
-            Box::new(LoadAwareCadence::new()),
+            LoadAwareCadence::new(),
             Box::new(LayeredAlertPolicy::new(BudgetCeiling::new(80_000))),
             default_hint_scorer(),
-            Box::new(FieldwiseDiff::new()),
         );
         let switch = engine.kill_switch();
         let _ = engine.tick(TickInput::empty().with_token_ledger(TokenLedger {
@@ -1117,12 +1050,12 @@ mod tests {
         // per SUBSCRIBERLESS_LOG_INTERVAL ticks (100). We validate
         // robustness by running >2x the interval.
         let engine = ColdWindowEngine::with_defaults(BudgetCeiling::new(100_000));
-        for _ in 0..(SUBSCRIBERLESS_LOG_INTERVAL * 2 + 5) {
+        for _ in 1..(SUBSCRIBERLESS_LOG_INTERVAL * 2 + 5) {
             let _ = engine.tick(TickInput::empty());
         }
         // Reaching here means no panic, no allocator blowup. Snapshot
         // version counter advanced by full count.
-        let last = engine.last_snapshot().expect("at least one tick");
+        let last = engine.tick(TickInput::empty());
         assert!(last.version >= u64::from(SUBSCRIBERLESS_LOG_INTERVAL * 2 + 5));
     }
 

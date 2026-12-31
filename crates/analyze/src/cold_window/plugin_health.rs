@@ -494,8 +494,7 @@ overall = "ok"
 
     #[test]
     fn collected_plugins_are_returned_in_sorted_order() {
-        // Determinism: tick-to-tick ordering must be stable so the
-        // diff (FieldwiseDiff) doesn't see spurious reorderings.
+        // Determinism: tick-to-tick ordering must be stable.
         let dir = tempdir().unwrap();
         for name in ["zeta", "alpha", "mu"] {
             let p = dir.path().join(name);

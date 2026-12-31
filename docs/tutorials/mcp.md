@@ -228,7 +228,7 @@ To have your client ask before `install-skill` and `publish-skill`, see
 | `query-knowledge-graph` | Query nodes, edges, and stats |
 | `add-knowledge-node` | Add a node (topic, paper, implementation, discussion) |
 | `link-knowledge` | Create a typed edge between two nodes |
-| `track-citations` | Track, query forward/backward citations |
+| `track-citations` | Track a paper for citation monitoring |
 | `resolve-contradiction` | TRIZ contradiction matrix lookup |
 
 ### Other Tools (3)

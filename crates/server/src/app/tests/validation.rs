@@ -1,6 +1,7 @@
 //! Validation tests - Skill validation, autofix, and dependency checking
 
 use super::super::*;
+use super::args;
 use serde_json::json;
 use std::time::Duration;
 use tempfile::tempdir;
@@ -94,12 +95,7 @@ This skill references:
 
     // Validate without dependency checking
     let result_no_deps = service
-        .validate_skills_tool(
-            json!({"target": "both", "check_dependencies": false})
-                .as_object()
-                .cloned()
-                .unwrap(),
-        )
+        .validate_skills_tool(args(json!({"target": "both", "check_dependencies": false})))
         .unwrap();
 
     let structured_no_deps = result_no_deps.structured_content.unwrap();
@@ -113,12 +109,7 @@ This skill references:
 
     // Validate with dependency checking
     let result_with_deps = service
-        .validate_skills_tool(
-            json!({"target": "both", "check_dependencies": true})
-                .as_object()
-                .cloned()
-                .unwrap(),
-        )
+        .validate_skills_tool(args(json!({"target": "both", "check_dependencies": true})))
         .unwrap();
 
     let structured_with_deps = result_with_deps.structured_content.unwrap();
@@ -180,10 +171,6 @@ This skill references:
 // -------------------------------------------------------------------------
 // Review fixes: SA-4, SA-7, SA-19, SA-20, SA-31
 // -------------------------------------------------------------------------
-
-fn args(value: serde_json::Value) -> serde_json::Map<String, serde_json::Value> {
-    value.as_object().cloned().unwrap()
-}
 
 fn write_skill_file(root: &std::path::Path, name: &str, body: &str) -> std::path::PathBuf {
     let dir = root.join(name);
@@ -544,12 +531,7 @@ fn validate_skills_tool_autofix_names_a_skill_after_its_directory() {
 
     let service = SkillService::new_with_ttl(vec![root.clone()], Duration::from_secs(1)).unwrap();
     service
-        .validate_skills_tool(
-            json!({"target": "codex", "autofix": true})
-                .as_object()
-                .cloned()
-                .unwrap(),
-        )
+        .validate_skills_tool(args(json!({"target": "codex", "autofix": true})))
         .unwrap();
 
     for (dir, _) in body {
@@ -560,7 +542,7 @@ fn validate_skills_tool_autofix_names_a_skill_after_its_directory() {
 
 fn skill_diff(service: &SkillService, name: &str) -> rmcp::model::CallToolResult {
     service
-        .skill_diff_tool(json!({"name": name}).as_object().cloned().unwrap())
+        .skill_diff_tool(args(json!({"name": name})))
         .unwrap()
 }
 

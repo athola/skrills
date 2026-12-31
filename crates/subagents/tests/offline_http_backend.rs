@@ -29,15 +29,7 @@ async fn an_http_backend_refuses_to_run_when_the_offline_switch_is_on() {
     })
     .unwrap();
     let store: Arc<dyn RunStore> = Arc::new(MemRunStore::new());
-    let request = RunRequest {
-        backend: BackendKind::Codex,
-        prompt: "hello".into(),
-        template_id: None,
-        output_schema: None,
-        async_mode: false,
-        tracing: false,
-        model: None,
-    };
+    let request = RunRequest::new(BackendKind::Codex, "hello");
 
     let run_id = adapter.run(request, store.clone()).await.unwrap();
 

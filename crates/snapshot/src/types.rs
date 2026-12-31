@@ -70,6 +70,16 @@ impl WindowSnapshot {
     }
 }
 
+/// A token count as both status bars show it: thousands with one decimal.
+#[must_use]
+pub fn format_token_count(n: u64) -> String {
+    if n >= 1_000 {
+        format!("{:.1}K", (n as f64) / 1_000.0)
+    } else {
+        n.to_string()
+    }
+}
+
 /// Research-quota pair surfaced on the status bar.
 ///
 /// Replaces the prior `Option<(u32, u32)>` representation, which was
@@ -333,6 +343,16 @@ impl core::fmt::Display for EmptyFingerprint {
 impl std::error::Error for EmptyFingerprint {}
 
 impl Alert {
+    /// The order both surfaces list alerts in: most severe first, then the
+    /// newest.
+    #[must_use]
+    pub fn display_order(&self, other: &Self) -> std::cmp::Ordering {
+        self.severity
+            .rank()
+            .cmp(&other.severity.rank())
+            .then(other.fired_at_ms.cmp(&self.fired_at_ms))
+    }
+
     /// An alert without a band, first fired at 0 and seen for one tick.
     pub fn new(
         fingerprint: impl Into<Fingerprint>,
@@ -730,24 +750,4 @@ pub struct LoadSample {
     /// Time since the most recent skill / plugin source-file edit
     /// (milliseconds). `None` when no recent edit has been observed.
     pub last_edit_age_ms: Option<u64>,
-}
-
-/// Decide whether the research dispatcher should issue an external
-/// fetch for a given topic fingerprint.
-///
-/// Defines the contract between the cold-window producer
-/// (`skrills_analyze::cold_window`) and the dispatcher
-/// implementation (`skrills_tome::dispatcher::BucketedBudget` in
-/// production). Co-located with [`WindowSnapshot`] because the
-/// trait's argument type lives here and the trait itself is part of
-/// the producer-consumer contract this crate carries.
-pub trait ResearchBudget: Send + Sync {
-    /// Return true when an external fetch is permitted for the given
-    /// fingerprint at this moment, false when the budget refuses.
-    fn should_query(
-        &self,
-        snapshot: &WindowSnapshot,
-        topic_fingerprint: &Fingerprint,
-        last_query: Option<std::time::Instant>,
-    ) -> bool;
 }

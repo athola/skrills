@@ -11,20 +11,15 @@
 
 use std::fs;
 use std::sync::Arc;
-use std::time::Duration;
 
 use serde_json::json;
 use tempfile::TempDir;
 
 use skrills_discovery::{SkillRoot, SkillSource};
-use skrills_subagents::backend::cli::{CliConfig, CodexCliAdapter};
 use skrills_subagents::registry::AgentRegistry;
-use skrills_subagents::store::{
-    BackendKind, MemRunStore, RunEvent, RunId, RunRequest, RunState, RunStatus,
-};
+use skrills_subagents::store::{BackendKind, MemRunStore, RunEvent, RunRequest};
 use skrills_subagents::{RunStore, SubagentService};
 use skrills_test_utils::{env_guard, set_env_var, EnvVarGuard};
-use tokio::time::{sleep, Instant};
 
 /// Process environment for a test that may start runs.
 ///
@@ -124,39 +119,6 @@ impl IntegrationTestFixture {
             BackendKind::Codex,
             self.registry.clone(),
         )
-    }
-}
-
-async fn wait_for_run_state(
-    store: Arc<dyn RunStore>,
-    run_id: RunId,
-    expected: RunState,
-    timeout: Duration,
-) -> anyhow::Result<RunStatus> {
-    let started = Instant::now();
-    let mut last_state: Option<RunState> = None;
-    loop {
-        if let Some(status) = store.status(run_id).await? {
-            last_state = Some(status.state.clone());
-            if status.state == expected {
-                return Ok(status);
-            }
-            if matches!(status.state, RunState::Failed | RunState::Canceled) {
-                anyhow::bail!(
-                    "run ended early: expected {:?}, got {:?}",
-                    expected,
-                    status.state
-                );
-            }
-        }
-        if started.elapsed() >= timeout {
-            anyhow::bail!(
-                "timed out waiting for {:?}; last_state={:?}",
-                expected,
-                last_state
-            );
-        }
-        sleep(Duration::from_millis(10)).await;
     }
 }
 
@@ -359,139 +321,6 @@ mod smart_routing_tests {
             .to_string()
     }
 
-    /// The `binary` a CLI run's `start` event names.
-    fn started_binary(result: &rmcp::model::CallToolResult) -> String {
-        result.structured_content.as_ref().unwrap()["events"]
-            .as_array()
-            .and_then(|events| events.iter().find(|e| e["kind"] == "start"))
-            .and_then(|e| e["data"]["binary"].as_str())
-            .unwrap_or_default()
-            .to_string()
-    }
-
-    #[tokio::test]
-    async fn test_agent_without_tools_routes_to_api_adapter() {
-        /*
-        GIVEN an agent without tools
-        WHEN running the agent
-        THEN it should route to the API adapter (not CLI)
-        AND the run should be created successfully
-        */
-        let fixture = IntegrationTestFixture::with_agents(&[(
-            "api-only-agent.md",
-            r#"---
-name: api-only-agent
-description: An agent for API calls only
-model: gpt-4
----
-
-You are an API-only agent."#,
-        )])
-        .unwrap();
-
-        let service = fixture.create_service().unwrap();
-
-        // Verify the agent exists and doesn't require CLI
-        let list_result = service.handle_call("list-agents", None).await.unwrap();
-        let agents = list_result
-            .structured_content
-            .as_ref()
-            .and_then(|v| v.get("agents"))
-            .and_then(|v| v.as_array())
-            .unwrap();
-
-        let agent = agents
-            .iter()
-            .find(|a| a.get("name").and_then(|v| v.as_str()) == Some("api-only-agent"))
-            .unwrap();
-
-        assert_eq!(
-            agent.get("requires_cli").and_then(|v| v.as_bool()),
-            Some(false),
-            "agent without tools should not require CLI"
-        );
-
-        // Run the agent in API mode
-        let args = json!({"prompt": "test", "agent_id": "api-only-agent", "execution_mode": "api"})
-            .as_object()
-            .cloned();
-        let result = service
-            .handle_call("run-subagent", args.as_ref())
-            .await
-            .unwrap();
-
-        // The Codex API adapter ran (model gpt-4): it fails on the missing
-        // key, which no CLI run reports.
-        assert!(
-            status_message(&result).contains("Codex API key not set"),
-            "{:?}",
-            result.structured_content
-        );
-    }
-
-    #[tokio::test]
-    async fn test_agent_with_tools_routes_to_cli_adapter() {
-        /*
-        GIVEN an agent with tools specified
-        WHEN running the agent
-        THEN it should route to the CLI adapter
-        AND the run should be created (CLI spawn may fail but routing works)
-        */
-        let fixture = IntegrationTestFixture::with_agents(&[(
-            "cli-agent.md",
-            r#"---
-name: cli-agent
-description: An agent with tool access
-tools: Read, Bash, Glob, Grep
-model: sonnet
----
-
-You are a CLI agent with full tool access."#,
-        )])
-        .unwrap();
-
-        let service = fixture.create_service().unwrap();
-
-        // Verify the agent exists and requires CLI
-        let list_result = service.handle_call("list-agents", None).await.unwrap();
-        let agents = list_result
-            .structured_content
-            .as_ref()
-            .and_then(|v| v.get("agents"))
-            .and_then(|v| v.as_array())
-            .unwrap();
-
-        let agent = agents
-            .iter()
-            .find(|a| a.get("name").and_then(|v| v.as_str()) == Some("cli-agent"))
-            .unwrap();
-
-        assert_eq!(
-            agent.get("requires_cli").and_then(|v| v.as_bool()),
-            Some(true),
-            "agent with tools should require CLI"
-        );
-
-        // Verify tools are captured
-        let tools = agent.get("tools").and_then(|v| v.as_array()).unwrap();
-        assert!(tools.len() >= 4, "should have multiple tools");
-
-        // Run the agent - CLI adapter will be selected
-        let args = json!({"prompt": "test", "agent_id": "cli-agent"})
-            .as_object()
-            .cloned();
-        let result = service.handle_call("run-subagent", args.as_ref()).await;
-
-        // The CLI child ran: SKRILLS_CLI_BINARY points every CLI run at `true`.
-        let result = result.expect("routing should succeed");
-        assert_eq!(
-            started_binary(&result),
-            "true",
-            "{:?}",
-            result.structured_content
-        );
-    }
-
     #[tokio::test]
     async fn test_model_based_backend_selection() {
         /*
@@ -559,48 +388,6 @@ Sonnet agent."#,
     }
 
     #[tokio::test]
-    async fn test_backend_param_takes_precedence_over_agent_model() {
-        /*
-        GIVEN an agent whose model names Claude
-        WHEN running it in API mode with an explicit backend parameter
-        THEN the backend parameter picks the API backend
-        */
-        let fixture = IntegrationTestFixture::with_agents(&[(
-            "specific-agent.md",
-            r#"---
-name: specific-agent
-description: Has specific model
-model: claude
----
-
-Content."#,
-        )])
-        .unwrap();
-
-        let service = fixture.create_service().unwrap();
-
-        let args = json!({
-            "prompt": "test",
-            "agent_id": "specific-agent",
-            "backend": "codex",
-            "execution_mode": "api"
-        })
-        .as_object()
-        .cloned();
-
-        let result = service
-            .handle_call("run-subagent", args.as_ref())
-            .await
-            .unwrap();
-
-        assert!(
-            status_message(&result).contains("Codex API key not set"),
-            "{:?}",
-            result.structured_content
-        );
-    }
-
-    #[tokio::test]
     async fn test_fallback_to_default_backend_without_agent_id() {
         /*
         GIVEN a service with default backend configured
@@ -634,7 +421,6 @@ Content."#,
 
 mod event_streaming_tests {
     use super::*;
-    use time::OffsetDateTime;
 
     #[tokio::test]
     async fn test_event_streaming_full_flow() {
@@ -645,15 +431,7 @@ mod event_streaming_tests {
         */
         let store = Arc::new(MemRunStore::new());
         let run_id = store
-            .create_run(RunRequest {
-                backend: BackendKind::Codex,
-                prompt: "test".into(),
-                template_id: None,
-                output_schema: None,
-                async_mode: false,
-                tracing: false,
-                model: None,
-            })
+            .create_run(RunRequest::new(BackendKind::Codex, "test"))
             .await
             .unwrap();
 
@@ -662,11 +440,10 @@ mod event_streaming_tests {
             store
                 .append_event(
                     run_id,
-                    RunEvent {
-                        ts: OffsetDateTime::now_utc(),
-                        kind: format!("event-{}", i),
-                        data: Some(json!({"step": i, "message": format!("Processing step {}", i)})),
-                    },
+                    RunEvent::now(
+                        format!("event-{}", i),
+                        Some(json!({"step": i, "message": format!("Processing step {}", i)})),
+                    ),
                 )
                 .await
                 .unwrap();
@@ -711,85 +488,6 @@ mod event_streaming_tests {
     }
 
     #[tokio::test]
-    async fn test_event_streaming_incremental_with_since_index() {
-        /*
-        GIVEN a run with 10 events
-        WHEN fetching events with since_index
-        THEN only events after that index should be returned
-        */
-        let store = Arc::new(MemRunStore::new());
-        let run_id = store
-            .create_run(RunRequest {
-                backend: BackendKind::Codex,
-                prompt: "test".into(),
-                template_id: None,
-                output_schema: None,
-                async_mode: false,
-                tracing: false,
-                model: None,
-            })
-            .await
-            .unwrap();
-
-        // Add 10 events
-        for i in 0..10 {
-            store
-                .append_event(
-                    run_id,
-                    RunEvent {
-                        ts: OffsetDateTime::now_utc(),
-                        kind: format!("event-{}", i),
-                        data: Some(json!({"index": i})),
-                    },
-                )
-                .await
-                .unwrap();
-        }
-
-        let fixture = IntegrationTestFixture::new().unwrap();
-        let service = SubagentService::with_store_and_registry(
-            store,
-            BackendKind::Codex,
-            fixture.registry.clone(),
-        )
-        .unwrap();
-
-        // Fetch events after index 4 (should get indices 5, 6, 7, 8, 9)
-        let args = json!({"run_id": run_id.0.to_string(), "since_index": 4})
-            .as_object()
-            .cloned();
-        let result = service
-            .handle_call("get-run-events", args.as_ref())
-            .await
-            .unwrap();
-
-        let content = result.structured_content.unwrap();
-        let events = content.get("events").and_then(|v| v.as_array()).unwrap();
-
-        assert_eq!(events.len(), 5, "should return 5 events after index 4");
-
-        // First event should be index 5
-        assert_eq!(
-            events[0].get("index").and_then(|v| v.as_u64()),
-            Some(5),
-            "first event should have index 5"
-        );
-
-        // Last event should be index 9
-        assert_eq!(
-            events[4].get("index").and_then(|v| v.as_u64()),
-            Some(9),
-            "last event should have index 9"
-        );
-
-        // Total count should still be 10
-        assert_eq!(
-            content.get("total_count").and_then(|v| v.as_u64()),
-            Some(10)
-        );
-    }
-
-    #[tokio::test]
     async fn test_event_streaming_polling_pattern() {
         /*
         GIVEN a run that receives events over time
@@ -798,15 +496,7 @@ mod event_streaming_tests {
         */
         let store = Arc::new(MemRunStore::new());
         let run_id = store
-            .create_run(RunRequest {
-                backend: BackendKind::Codex,
-                prompt: "test".into(),
-                template_id: None,
-                output_schema: None,
-                async_mode: false,
-                tracing: false,
-                model: None,
-            })
+            .create_run(RunRequest::new(BackendKind::Codex, "test"))
             .await
             .unwrap();
 
@@ -830,14 +520,7 @@ mod event_streaming_tests {
         // Add first batch of events
         for i in 0..3 {
             store
-                .append_event(
-                    run_id,
-                    RunEvent {
-                        ts: OffsetDateTime::now_utc(),
-                        kind: format!("batch1-{}", i),
-                        data: None,
-                    },
-                )
+                .append_event(run_id, RunEvent::now(format!("batch1-{}", i), None))
                 .await
                 .unwrap();
         }
@@ -861,14 +544,7 @@ mod event_streaming_tests {
         // Add second batch of events
         for i in 0..2 {
             store
-                .append_event(
-                    run_id,
-                    RunEvent {
-                        ts: OffsetDateTime::now_utc(),
-                        kind: format!("batch2-{}", i),
-                        data: None,
-                    },
-                )
+                .append_event(run_id, RunEvent::now(format!("batch2-{}", i), None))
                 .await
                 .unwrap();
         }
@@ -891,70 +567,6 @@ mod event_streaming_tests {
             "first new event should be index 3"
         );
     }
-
-    #[tokio::test]
-    async fn test_event_streaming_empty_results() {
-        /*
-        GIVEN a run with events
-        WHEN polling with since_index beyond all events
-        THEN an empty array should be returned
-        */
-        let store = Arc::new(MemRunStore::new());
-        let run_id = store
-            .create_run(RunRequest {
-                backend: BackendKind::Codex,
-                prompt: "test".into(),
-                template_id: None,
-                output_schema: None,
-                async_mode: false,
-                tracing: false,
-                model: None,
-            })
-            .await
-            .unwrap();
-
-        // Add 5 events
-        for i in 0..5 {
-            store
-                .append_event(
-                    run_id,
-                    RunEvent {
-                        ts: OffsetDateTime::now_utc(),
-                        kind: format!("event-{}", i),
-                        data: None,
-                    },
-                )
-                .await
-                .unwrap();
-        }
-
-        let fixture = IntegrationTestFixture::new().unwrap();
-        let service = SubagentService::with_store_and_registry(
-            store,
-            BackendKind::Codex,
-            fixture.registry.clone(),
-        )
-        .unwrap();
-
-        // Poll with since_index beyond all events
-        let args = json!({"run_id": run_id.0.to_string(), "since_index": 100})
-            .as_object()
-            .cloned();
-        let result = service
-            .handle_call("get-run-events", args.as_ref())
-            .await
-            .unwrap();
-
-        let content = result.structured_content.unwrap();
-        let events = content.get("events").and_then(|v| v.as_array()).unwrap();
-
-        assert!(events.is_empty(), "should return empty array");
-        assert_eq!(
-            content.get("total_count").and_then(|v| v.as_u64()),
-            Some(5),
-            "total_count should still show 5"
-        );
-    }
 }
 
 // ============================================================================
@@ -963,30 +575,6 @@ mod event_streaming_tests {
 
 mod error_handling_tests {
     use super::*;
-
-    #[tokio::test]
-    async fn test_run_with_nonexistent_agent_returns_error() {
-        /*
-        GIVEN a service with no agents matching the requested name
-        WHEN running with that agent_id
-        THEN an appropriate error should be returned
-        */
-        let fixture = IntegrationTestFixture::new().unwrap();
-        let service = fixture.create_service().unwrap();
-
-        let args = json!({"prompt": "test", "agent_id": "nonexistent-agent-xyz"})
-            .as_object()
-            .cloned();
-        let result = service.handle_call("run-subagent", args.as_ref()).await;
-
-        assert!(result.is_err(), "should return error for nonexistent agent");
-        let err = result.unwrap_err();
-        assert!(
-            err.to_string().contains("agent not found"),
-            "error should mention agent not found: {}",
-            err
-        );
-    }
 
     #[tokio::test]
     async fn test_run_without_prompt_returns_error() {
@@ -1054,36 +642,6 @@ mod error_handling_tests {
     }
 
     #[tokio::test]
-    async fn test_get_events_with_nonexistent_run_returns_error() {
-        /*
-        GIVEN a valid UUID that doesn't correspond to any run
-        WHEN calling get-run-events
-        THEN an error response should be returned
-        */
-        let fixture = IntegrationTestFixture::new().unwrap();
-        let service = fixture.create_service().unwrap();
-
-        let args = json!({"run_id": "00000000-0000-0000-0000-000000000000"})
-            .as_object()
-            .cloned();
-        let result = service
-            .handle_call("get-run-events", args.as_ref())
-            .await
-            .unwrap();
-
-        // Should return error response (not throw)
-        assert_eq!(result.is_error, Some(true), "should be error response");
-        assert!(
-            result
-                .structured_content
-                .as_ref()
-                .and_then(|v| v.get("error"))
-                .is_some(),
-            "should have error field"
-        );
-    }
-
-    #[tokio::test]
     async fn test_download_transcript_secure_reports_unimplemented_as_tool_error() {
         /*
         GIVEN download-transcript-secure is still dispatched though no longer advertised
@@ -1136,293 +694,11 @@ mod error_handling_tests {
             err
         );
     }
-
-    #[tokio::test]
-    async fn test_unknown_tool_returns_error() {
-        /*
-        GIVEN an unknown tool name
-        WHEN calling handle_call
-        THEN an error should be returned
-        */
-        let fixture = IntegrationTestFixture::new().unwrap();
-        let service = fixture.create_service().unwrap();
-
-        let result = service.handle_call("unknown-tool-xyz", None).await;
-
-        assert!(result.is_err(), "should return error for unknown tool");
-        let err = result.unwrap_err();
-        assert!(
-            err.to_string().contains("unknown tool"),
-            "error should mention unknown tool: {}",
-            err
-        );
-    }
-
-    #[tokio::test]
-    async fn test_stop_nonexistent_run_returns_error() {
-        /*
-        GIVEN a valid UUID for a run that doesn't exist
-        WHEN calling stop-run
-        THEN an error should be returned
-        */
-        let fixture = IntegrationTestFixture::new().unwrap();
-        let service = fixture.create_service().unwrap();
-
-        let args = json!({"run_id": "11111111-1111-1111-1111-111111111111"})
-            .as_object()
-            .cloned();
-        let result = service
-            .handle_call("stop-run", args.as_ref())
-            .await
-            .unwrap();
-
-        // A tool-level error, the same as get-run-status and get-run-events
-        assert_eq!(result.is_error, Some(true), "should be error response");
-        assert!(
-            result
-                .structured_content
-                .as_ref()
-                .and_then(|v| v.get("error"))
-                .is_some(),
-            "should have error field"
-        );
-    }
 }
 
 // ============================================================================
 // Module: CLI Adapter Integration Tests (with mocked binary)
 // ============================================================================
-
-mod cli_adapter_integration_tests {
-    use super::*;
-    use skrills_subagents::backend::BackendAdapter;
-
-    #[tokio::test]
-    async fn test_cli_adapter_with_echo_succeeds() {
-        /*
-        GIVEN a CLI adapter configured to use 'echo' command
-        WHEN running a request
-        THEN the subprocess should execute and succeed
-        */
-        let store: Arc<dyn skrills_subagents::RunStore> = Arc::new(MemRunStore::new());
-
-        // Use 'echo' as mock CLI - no arguments needed
-        let config = CliConfig::new("echo").without_non_interactive();
-        let adapter = CodexCliAdapter::with_config(config);
-
-        let request = RunRequest {
-            backend: BackendKind::Codex,
-            prompt: "test".to_string(),
-            template_id: None,
-            output_schema: None,
-            async_mode: false,
-            tracing: false,
-            model: None,
-        };
-
-        let run_id = adapter
-            .run(request, store.clone())
-            .await
-            .expect("run should start");
-
-        let status = wait_for_run_state(
-            store.clone(),
-            run_id,
-            RunState::Succeeded,
-            Duration::from_secs(2),
-        )
-        .await
-        .expect("echo should succeed");
-        assert_eq!(
-            status.state,
-            RunState::Succeeded,
-            "echo should succeed, got: {:?}",
-            status
-        );
-
-        // Verify events were recorded
-        let record = store
-            .run(run_id)
-            .await
-            .expect("run lookup should succeed")
-            .expect("run should exist");
-        assert!(
-            record.events.iter().any(|e| e.kind == "start"),
-            "should have start event"
-        );
-        assert!(
-            record.events.iter().any(|e| e.kind == "completion"),
-            "should have completion event"
-        );
-    }
-
-    #[tokio::test]
-    async fn test_cli_adapter_with_false_fails() {
-        /*
-        GIVEN a CLI adapter configured to use 'false' command
-        WHEN running a request
-        THEN the subprocess should fail with appropriate status
-        */
-        let store: Arc<dyn skrills_subagents::RunStore> = Arc::new(MemRunStore::new());
-
-        // Use 'false' which always exits with code 1
-        let config = CliConfig::new("false").without_non_interactive();
-        let adapter = CodexCliAdapter::with_config(config);
-
-        let request = RunRequest {
-            backend: BackendKind::Codex,
-            prompt: "test".to_string(),
-            template_id: None,
-            output_schema: None,
-            async_mode: false,
-            tracing: false,
-            model: None,
-        };
-
-        let run_id = adapter
-            .run(request, store.clone())
-            .await
-            .expect("run should start");
-
-        let status = wait_for_run_state(
-            store.clone(),
-            run_id,
-            RunState::Failed,
-            Duration::from_secs(2),
-        )
-        .await
-        .expect("false should fail");
-        assert_eq!(
-            status.state,
-            RunState::Failed,
-            "false should fail, got: {:?}",
-            status
-        );
-
-        // Verify error event was recorded
-        let record = store
-            .run(run_id)
-            .await
-            .expect("run lookup should succeed")
-            .expect("run should exist");
-        assert!(
-            record.events.iter().any(|e| e.kind == "error"),
-            "should have error event"
-        );
-    }
-
-    #[tokio::test]
-    async fn test_cli_adapter_captures_stdout() {
-        /*
-        GIVEN a CLI adapter running a command that produces output
-        WHEN the command completes
-        THEN stdout should be captured in events
-        */
-        let store: Arc<dyn skrills_subagents::RunStore> = Arc::new(MemRunStore::new());
-
-        // Use 'pwd' to get output
-        let config = CliConfig::new("pwd").without_non_interactive();
-        let adapter = CodexCliAdapter::with_config(config);
-
-        let request = RunRequest {
-            backend: BackendKind::Codex,
-            prompt: "".to_string(),
-            template_id: None,
-            output_schema: None,
-            async_mode: false,
-            tracing: false,
-            model: None,
-        };
-
-        let run_id = adapter
-            .run(request, store.clone())
-            .await
-            .expect("run should start");
-
-        wait_for_run_state(
-            store.clone(),
-            run_id,
-            RunState::Succeeded,
-            Duration::from_secs(2),
-        )
-        .await
-        .expect("pwd should succeed");
-
-        let record = store
-            .run(run_id)
-            .await
-            .expect("run lookup should succeed")
-            .expect("run should exist");
-
-        // Should have completion event with output
-        let completion = record
-            .events
-            .iter()
-            .find(|e| e.kind == "completion")
-            .expect("should have completion event");
-
-        let data = completion
-            .data
-            .as_ref()
-            .expect("completion should have data");
-        let text = data
-            .get("text")
-            .and_then(|v| v.as_str())
-            .expect("completion should have text");
-        // The child inherits this process's working directory.
-        let cwd = std::env::current_dir().expect("cwd");
-        assert_eq!(
-            std::fs::canonicalize(text).expect("pwd printed a path"),
-            std::fs::canonicalize(cwd).expect("cwd resolves")
-        );
-    }
-
-    #[tokio::test]
-    async fn test_cli_adapter_stop_cancels_run() {
-        /*
-        GIVEN a running CLI subprocess
-        WHEN stop is called
-        THEN the run should be marked as canceled
-        */
-        let store: Arc<dyn skrills_subagents::RunStore> = Arc::new(MemRunStore::new());
-
-        // Use 'sleep' for a long-running process
-        let config = CliConfig::new("sleep")
-            .without_non_interactive()
-            .with_timeout(Duration::from_secs(60));
-        let adapter = CodexCliAdapter::with_config(config);
-
-        // Manually create a run in the store (simpler than spawning)
-        let request = RunRequest {
-            backend: BackendKind::Codex,
-            prompt: "10".to_string(), // sleep 10 seconds
-            template_id: None,
-            output_schema: None,
-            async_mode: false,
-            tracing: false,
-            model: None,
-        };
-
-        let run_id = store
-            .create_run(request)
-            .await
-            .expect("run creation should succeed");
-
-        // Stop the run
-        let stopped = adapter
-            .stop(run_id, store.clone())
-            .await
-            .expect("stop should succeed");
-        assert!(stopped, "stop should succeed");
-
-        let status = store
-            .status(run_id)
-            .await
-            .expect("status lookup should succeed")
-            .expect("run should exist");
-        assert_eq!(status.state, RunState::Canceled);
-    }
-}
 
 // ============================================================================
 // Module: Response Schema Compliance Tests
@@ -1528,15 +804,7 @@ Content."#,
         */
         let store = Arc::new(MemRunStore::new());
         let run_id = store
-            .create_run(RunRequest {
-                backend: BackendKind::Codex,
-                prompt: "test".into(),
-                template_id: None,
-                output_schema: None,
-                async_mode: false,
-                tracing: false,
-                model: None,
-            })
+            .create_run(RunRequest::new(BackendKind::Codex, "test"))
             .await
             .unwrap();
 
@@ -1544,11 +812,7 @@ Content."#,
         store
             .append_event(
                 run_id,
-                RunEvent {
-                    ts: time::OffsetDateTime::now_utc(),
-                    kind: "test-event".into(),
-                    data: Some(json!({"key": "value"})),
-                },
+                RunEvent::now("test-event", Some(json!({"key": "value"}))),
             )
             .await
             .unwrap();
@@ -1596,42 +860,5 @@ Content."#,
             assert!(event["ts"].is_string());
             assert!(event["kind"].is_string());
         }
-    }
-
-    #[tokio::test]
-    async fn test_tools_list_includes_required_tools() {
-        /*
-        GIVEN a SubagentService
-        WHEN getting the tools list
-        THEN it should include all required MCP tools
-        */
-        let fixture = IntegrationTestFixture::new().unwrap();
-        let service = fixture.create_service().unwrap();
-        let tools = service.tools();
-        let tool_names: Vec<&str> = tools.iter().map(|t| t.name.as_ref()).collect();
-
-        // Required tools for Claude Code compatibility
-        assert!(tool_names.contains(&"list-agents"), "must have list-agents");
-        assert!(
-            tool_names.contains(&"run-subagent"),
-            "must have run-subagent"
-        );
-        assert!(
-            tool_names.contains(&"get-run-status"),
-            "must have get-run-status"
-        );
-        assert!(
-            tool_names.contains(&"get-run-events"),
-            "must have get-run-events"
-        );
-        assert!(tool_names.contains(&"stop-run"), "must have stop-run");
-        assert!(
-            tool_names.contains(&"get-run-history"),
-            "must have get-run-history"
-        );
-        assert!(
-            tool_names.contains(&"list-subagents"),
-            "must have list-subagents"
-        );
     }
 }

@@ -1151,7 +1151,7 @@ pub(crate) fn research_tools() -> Vec<Tool> {
         tool(
             "track-citations",
             "Track paper citations",
-            "Track a paper for citation monitoring, or query forward/backward citations.",
+            "Track a paper for citation monitoring.",
             Arc::new({
                 let mut schema = JsonMap::new();
                 schema.insert("type".into(), json!("object"));
@@ -1172,13 +1172,13 @@ pub(crate) fn research_tools() -> Vec<Tool> {
                         },
                         "action": {
                             "type": "string",
-                            "enum": ["track", "forward", "backward"],
+                            "enum": ["track"],
                             "default": "track",
-                            "description": "Action: 'track' to monitor, 'forward' for citing papers, 'backward' for referenced papers"
+                            "description": "Action: 'track' records the paper"
                         }
                     }),
                 );
-                schema.insert("required".into(), json!(["paper_id"]));
+                schema.insert("required".into(), json!(["paper_id", "title"]));
                 schema.insert("additionalProperties".into(), json!(false));
                 schema
             }),
@@ -1246,20 +1246,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_all_tools_returns_expected_count() {
-        let tools = all_tools();
-        // 11 sync + 3 validation + 1 dependency + 1 recommend + 1 metrics + 4 trace + 6 intelligence + 6 marketplace + 9 research = 42 tools
-        assert_eq!(tools.len(), 42);
-    }
-
-    #[test]
     fn test_research_tools_count() {
         assert_eq!(research_tools().len(), 9);
-    }
-
-    #[test]
-    fn test_intelligence_tools_count() {
-        assert_eq!(intelligence_tools().len(), 6);
     }
 
     /// Clients decide from these whether to ask the user first.
@@ -1288,11 +1276,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn test_recommend_tools_count() {
-        assert_eq!(recommend_tools().len(), 1);
-    }
-
     /// Each one-peer sync tool offers only the platforms its handler accepts.
     #[test]
     fn peer_sync_tools_offer_only_the_platforms_they_accept() {
@@ -1310,31 +1293,6 @@ mod tests {
     }
 
     #[test]
-    fn test_sync_tools_count() {
-        assert_eq!(sync_tools().len(), 11);
-    }
-
-    #[test]
-    fn test_validation_tools_count() {
-        assert_eq!(validation_tools().len(), 3);
-    }
-
-    #[test]
-    fn test_dependency_tools_count() {
-        assert_eq!(dependency_tools().len(), 1);
-    }
-
-    #[test]
-    fn test_metrics_tools_count() {
-        assert_eq!(metrics_tools().len(), 1);
-    }
-
-    #[test]
-    fn test_trace_tools_count() {
-        assert_eq!(trace_tools().len(), 4);
-    }
-
-    #[test]
     fn every_input_schema_declares_an_object_type() {
         // Codex rejects a tool whose input schema has no `type` during its
         // MCP -> OpenAI conversion ("missing field `type`").
@@ -1349,8 +1307,8 @@ mod tests {
     }
 
     /// The builder rewrite defaults every optional field to `None`, so a
-    /// dropped `.with_title(..)` or `.with_annotations(..)` would pass the
-    /// count tests above while silently degrading the client-facing listing.
+    /// dropped `.with_title(..)` or `.with_annotations(..)` would still compile
+    /// while silently degrading the client-facing listing.
     #[test]
     fn every_tool_carries_title_and_annotations() {
         for tool in all_tools() {
@@ -1364,8 +1322,8 @@ mod tests {
     }
 
     /// The client-facing listing, in order, as it was before the definitions
-    /// moved onto the `tool` helper. The counts above would survive a mistyped
-    /// name or a title landing in the description slot, so pin the table.
+    /// moved onto the `tool` helper. A mistyped name or a title landing in the
+    /// description slot still compiles, so pin the table.
     const EXPECTED_LISTING: &[(&str, &str, bool)] = &[
         (
             "sync-from-claude",
@@ -1657,15 +1615,5 @@ mod tests {
         names.sort_unstable();
         names.dedup();
         assert_eq!(names.len(), total, "duplicate tool names: {names:?}");
-    }
-
-    #[test]
-    fn test_tool_names_are_unique() {
-        let tools = all_tools();
-        let names: Vec<_> = tools.iter().map(|t| t.name.as_ref()).collect();
-        let mut unique_names = names.clone();
-        unique_names.sort();
-        unique_names.dedup();
-        assert_eq!(names.len(), unique_names.len(), "Tool names must be unique");
     }
 }

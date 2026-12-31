@@ -6,7 +6,6 @@
 //! |---|---|---|
 //! | [`AlertPolicy`] | `LayeredAlertPolicy` | `analyze::cold_window::alert` |
 //! | [`HintScorer`] | `MultiSignalScorer`  | `skrills-intelligence` |
-//! | [`SnapshotDiff`] | `FieldwiseDiff`    | `analyze::cold_window::diff` |
 //!
 //! All traits are kept object-safe so the engine can store them as
 //! `Box<dyn Trait>` and accept user overrides at runtime. The
@@ -15,9 +14,7 @@
 
 use std::collections::HashMap;
 
-use skrills_snapshot::{
-    Alert, BudgetCeiling, Fingerprint, Hint, ScoredHint, TokenTotal, WindowSnapshot,
-};
+use skrills_snapshot::{Alert, BudgetCeiling, Fingerprint, Hint, ScoredHint, WindowSnapshot};
 
 /// Per-alert hysteresis state carried forward across ticks.
 ///
@@ -175,51 +172,6 @@ pub trait HintScorer: Send + Sync {
     fn rank(&self, hints: Vec<Hint>) -> Vec<ScoredHint>;
 }
 
-/// One field that changed between two snapshots and is considered
-/// alertable by the active [`SnapshotDiff`] policy.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DiffField {
-    /// Total token count changed beyond the configured tolerance.
-    TokenTotal {
-        /// Previous total tokens.
-        before: TokenTotal,
-        /// New total tokens.
-        after: TokenTotal,
-    },
-    /// A skill appeared in the snapshot.
-    SkillAdded(String),
-    /// A skill was removed from the snapshot.
-    SkillRemoved(String),
-    /// A plugin appeared in the snapshot.
-    PluginAdded(String),
-    /// A plugin was removed from the snapshot.
-    PluginRemoved(String),
-    /// A skill's validation status flipped.
-    ValidationTransition {
-        /// Skill URI.
-        uri: String,
-        /// Previous validity.
-        from: bool,
-        /// New validity.
-        to: bool,
-    },
-}
-
-/// Decide what fields changed enough between two snapshots to be
-/// worth alerting on.
-///
-/// The default implementation `FieldwiseDiff` (in [`super::diff`]) applies
-/// declarative per-field rules: ±2% tolerance on token counts,
-/// always-alert on skill/plugin add/remove, never-alert on
-/// timestamps.
-pub trait SnapshotDiff: Send + Sync {
-    /// Return the alertable fields between `prev` and `curr`; an empty
-    /// vector means nothing changed enough to report. The engine does
-    /// not gate alert evaluation on it (see
-    /// `ColdWindowEngine::diff_snapshots`).
-    fn is_alertable(&self, prev: &WindowSnapshot, curr: &WindowSnapshot) -> Vec<DiffField>;
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -235,7 +187,6 @@ mod tests {
         fn assert_object_safe<T: ?Sized>() {}
         assert_object_safe::<dyn AlertPolicy>();
         assert_object_safe::<dyn HintScorer>();
-        assert_object_safe::<dyn SnapshotDiff>();
     }
 
     #[test]
@@ -268,14 +219,5 @@ mod tests {
         history.record_active("a", 19.0, 1, 1);
         history.clear_inactive(0.0, |fingerprint| fingerprint == "a");
         assert_eq!(history.get("a").expect("tracked").dwell_ticks(), 1);
-    }
-
-    #[test]
-    fn diff_field_partial_eq_is_structural() {
-        let a = DiffField::SkillAdded("skill://demo".into());
-        let b = DiffField::SkillAdded("skill://demo".into());
-        let c = DiffField::SkillAdded("skill://other".into());
-        assert_eq!(a, b);
-        assert_ne!(a, c);
     }
 }

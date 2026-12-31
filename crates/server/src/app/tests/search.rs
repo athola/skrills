@@ -1,10 +1,9 @@
 //! Search tests - Fuzzy skill search
 
 use super::super::*;
+use super::{args, service_with_skills};
 use serde_json::json;
-use skrills_discovery::SkillRoot;
 use std::time::Duration;
-use tempfile::tempdir;
 
 /// Tests for search_skills_fuzzy_tool - basic functionality
 /// GIVEN a SkillService with skills
@@ -12,44 +11,28 @@ use tempfile::tempdir;
 /// THEN it should return the matching skill with high similarity
 #[test]
 fn test_search_skills_fuzzy_exact_match() {
-    let temp = tempdir().unwrap();
-    let skills_dir = temp.path().join("skills");
-    fs::create_dir_all(&skills_dir).unwrap();
-
-    // Create a skill named "database" - note that the actual name stored includes SKILL.md
-    let skill_dir = skills_dir.join("database");
-    fs::create_dir_all(&skill_dir).unwrap();
-    fs::write(
-        skill_dir.join("SKILL.md"),
-        r#"---
+    let (_temp, service) = service_with_skills(&[
+        // Create a skill named "database" - note that the actual name stored includes SKILL.md
+        (
+            "database",
+            r#"---
 name: database
 description: Database operations and queries
 ---
 # Database Skill
 Handles database operations.
 "#,
-    )
-    .unwrap();
-
-    let roots = vec![SkillRoot {
-        root: skills_dir.clone(),
-        source: skrills_discovery::SkillSource::Extra(0),
-    }];
-
-    let service = SkillService::new_with_roots_for_test(roots, Duration::from_secs(60)).unwrap();
-    service.invalidate_cache().unwrap();
+        ),
+    ]);
 
     // Search for exact match - name will be "database/SKILL.md"
-    let args = json!({
-        "query": "database",
-        "threshold": 0.3,
-        "limit": 10
-    })
-    .as_object()
-    .cloned()
-    .unwrap();
-
-    let result = service.search_skills_fuzzy_tool(args).unwrap();
+    let result = service
+        .search_skills_fuzzy_tool(args(json!({
+            "query": "database",
+            "threshold": 0.3,
+            "limit": 10
+        })))
+        .unwrap();
 
     // Should find the skill
     assert!(!result.is_error.unwrap_or(true));
@@ -77,43 +60,24 @@ Handles database operations.
 /// THEN it should still find the matching skill
 #[test]
 fn test_search_skills_fuzzy_typo_tolerance() {
-    let temp = tempdir().unwrap();
-    let skills_dir = temp.path().join("skills");
-    fs::create_dir_all(&skills_dir).unwrap();
-
-    // Create a skill named "database"
-    let skill_dir = skills_dir.join("database");
-    fs::create_dir_all(&skill_dir).unwrap();
-    fs::write(
-        skill_dir.join("SKILL.md"),
+    let (_temp, service) = service_with_skills(&[(
+        "database",
         r#"---
 name: database
 description: Database operations
 ---
 # Database Skill
 "#,
-    )
-    .unwrap();
-
-    let roots = vec![SkillRoot {
-        root: skills_dir.clone(),
-        source: skrills_discovery::SkillSource::Extra(0),
-    }];
-
-    let service = SkillService::new_with_roots_for_test(roots, Duration::from_secs(60)).unwrap();
-    service.invalidate_cache().unwrap();
+    )]);
 
     // Search with typo "databas" (missing 'e')
-    let args = json!({
-        "query": "databas",
-        "threshold": 0.3,
-        "limit": 10
-    })
-    .as_object()
-    .cloned()
-    .unwrap();
-
-    let result = service.search_skills_fuzzy_tool(args).unwrap();
+    let result = service
+        .search_skills_fuzzy_tool(args(json!({
+            "query": "databas",
+            "threshold": 0.3,
+            "limit": 10
+        })))
+        .unwrap();
 
     // Should still find the skill
     assert!(!result.is_error.unwrap_or(true));
@@ -144,43 +108,24 @@ description: Database operations
 /// THEN it should return empty results
 #[test]
 fn test_search_skills_fuzzy_no_matches() {
-    let temp = tempdir().unwrap();
-    let skills_dir = temp.path().join("skills");
-    fs::create_dir_all(&skills_dir).unwrap();
-
-    // Create a skill named "database"
-    let skill_dir = skills_dir.join("database");
-    fs::create_dir_all(&skill_dir).unwrap();
-    fs::write(
-        skill_dir.join("SKILL.md"),
+    let (_temp, service) = service_with_skills(&[(
+        "database",
         r#"---
 name: database
 description: Database operations
 ---
 # Database Skill
 "#,
-    )
-    .unwrap();
-
-    let roots = vec![SkillRoot {
-        root: skills_dir.clone(),
-        source: skrills_discovery::SkillSource::Extra(0),
-    }];
-
-    let service = SkillService::new_with_roots_for_test(roots, Duration::from_secs(60)).unwrap();
-    service.invalidate_cache().unwrap();
+    )]);
 
     // Search for completely unrelated term
-    let args = json!({
-        "query": "xyznonexistent",
-        "threshold": 0.5,
-        "limit": 10
-    })
-    .as_object()
-    .cloned()
-    .unwrap();
-
-    let result = service.search_skills_fuzzy_tool(args).unwrap();
+    let result = service
+        .search_skills_fuzzy_tool(args(json!({
+            "query": "xyznonexistent",
+            "threshold": 0.5,
+            "limit": 10
+        })))
+        .unwrap();
 
     // Should return empty results
     assert!(!result.is_error.unwrap_or(true));
@@ -198,48 +143,22 @@ description: Database operations
 /// THEN only high-similarity matches should be returned
 #[test]
 fn test_search_skills_fuzzy_threshold_filtering() {
-    let temp = tempdir().unwrap();
-    let skills_dir = temp.path().join("skills");
-    fs::create_dir_all(&skills_dir).unwrap();
-
-    // Create skills with varying name similarity
-    for name in ["database", "data-tools", "cache-manager"] {
-        let skill_dir = skills_dir.join(name);
-        fs::create_dir_all(&skill_dir).unwrap();
-        fs::write(
-            skill_dir.join("SKILL.md"),
-            format!(
-                r#"---
-name: {}
-description: Skill for {}
----
-# {} Skill
-"#,
-                name, name, name
-            ),
-        )
-        .unwrap();
-    }
-
-    let roots = vec![SkillRoot {
-        root: skills_dir.clone(),
-        source: skrills_discovery::SkillSource::Extra(0),
-    }];
-
-    let service = SkillService::new_with_roots_for_test(roots, Duration::from_secs(60)).unwrap();
-    service.invalidate_cache().unwrap();
+    // Skills with varying name similarity
+    let skills = ["database", "data-tools", "cache-manager"].map(|name| {
+        let body =
+            format!("---\nname: {name}\ndescription: Skill for {name}\n---\n# {name} Skill\n");
+        (name, body)
+    });
+    let (_temp, service) = service_with_skills(&skills);
 
     // Search with high threshold (0.8) - should only match "database"
-    let args = json!({
-        "query": "database",
-        "threshold": 0.8,
-        "limit": 10
-    })
-    .as_object()
-    .cloned()
-    .unwrap();
-
-    let result = service.search_skills_fuzzy_tool(args).unwrap();
+    let result = service
+        .search_skills_fuzzy_tool(args(json!({
+            "query": "database",
+            "threshold": 0.8,
+            "limit": 10
+        })))
+        .unwrap();
     let structured = result.structured_content.unwrap();
     let results = structured.get("results").unwrap().as_array().unwrap();
 
@@ -260,49 +179,24 @@ description: Skill for {}
 /// THEN only the top N results should be returned
 #[test]
 fn test_search_skills_fuzzy_limit() {
-    let temp = tempdir().unwrap();
-    let skills_dir = temp.path().join("skills");
-    fs::create_dir_all(&skills_dir).unwrap();
-
-    // Create multiple skills with similar names
-    for i in 1..=5 {
-        let name = format!("test-skill-{}", i);
-        let skill_dir = skills_dir.join(&name);
-        fs::create_dir_all(&skill_dir).unwrap();
-        fs::write(
-            skill_dir.join("SKILL.md"),
-            format!(
-                r#"---
-name: {}
-description: Test skill number {}
----
-# Test Skill {}
-"#,
-                name, i, i
-            ),
-        )
-        .unwrap();
-    }
-
-    let roots = vec![SkillRoot {
-        root: skills_dir.clone(),
-        source: skrills_discovery::SkillSource::Extra(0),
-    }];
-
-    let service = SkillService::new_with_roots_for_test(roots, Duration::from_secs(60)).unwrap();
-    service.invalidate_cache().unwrap();
+    // Skills with similar names
+    let skills = [1, 2, 3, 4, 5].map(|i| {
+        let name = format!("test-skill-{i}");
+        let body = format!(
+            "---\nname: {name}\ndescription: Test skill number {i}\n---\n# Test Skill {i}\n"
+        );
+        (name, body)
+    });
+    let (_temp, service) = service_with_skills(&skills);
 
     // Search with limit of 2
-    let args = json!({
-        "query": "test",
-        "threshold": 0.1,
-        "limit": 2
-    })
-    .as_object()
-    .cloned()
-    .unwrap();
-
-    let result = service.search_skills_fuzzy_tool(args).unwrap();
+    let result = service
+        .search_skills_fuzzy_tool(args(json!({
+            "query": "test",
+            "threshold": 0.1,
+            "limit": 2
+        })))
+        .unwrap();
     let structured = result.structured_content.unwrap();
     let results = structured.get("results").unwrap().as_array().unwrap();
 
@@ -322,15 +216,10 @@ fn test_search_skills_fuzzy_missing_query() {
     let service =
         SkillService::new_with_roots_for_test(Vec::new(), Duration::from_secs(1)).unwrap();
 
-    let args = json!({
+    let result = service.search_skills_fuzzy_tool(args(json!({
         "threshold": 0.5,
         "limit": 10
-    })
-    .as_object()
-    .cloned()
-    .unwrap();
-
-    let result = service.search_skills_fuzzy_tool(args);
+    })));
     assert!(result.is_err());
     let err_msg = result.unwrap_err().to_string();
     assert!(
@@ -346,35 +235,15 @@ fn test_search_skills_fuzzy_missing_query() {
 /// THEN it should return zero results (not an error)
 #[test]
 fn test_search_skills_fuzzy_empty_query_string() {
-    let temp = tempdir().unwrap();
-    let skills_dir = temp.path().join("skills");
-    fs::create_dir_all(&skills_dir).unwrap();
+    let (_temp, service) =
+        service_with_skills(&[("test-skill", "---\nname: test-skill\n---\n# Test\n")]);
 
-    let skill_dir = skills_dir.join("test-skill");
-    fs::create_dir_all(&skill_dir).unwrap();
-    fs::write(
-        skill_dir.join("SKILL.md"),
-        "---\nname: test-skill\n---\n# Test\n",
-    )
-    .unwrap();
-
-    let roots = vec![SkillRoot {
-        root: skills_dir.clone(),
-        source: skrills_discovery::SkillSource::Extra(0),
-    }];
-
-    let service = SkillService::new_with_roots_for_test(roots, Duration::from_secs(60)).unwrap();
-    service.invalidate_cache().unwrap();
-
-    let args = json!({
-        "query": "",
-        "threshold": 0.3
-    })
-    .as_object()
-    .cloned()
-    .unwrap();
-
-    let result = service.search_skills_fuzzy_tool(args).unwrap();
+    let result = service
+        .search_skills_fuzzy_tool(args(json!({
+            "query": "",
+            "threshold": 0.3
+        })))
+        .unwrap();
     assert!(!result.is_error.unwrap_or(true));
     let structured = result.structured_content.unwrap();
     let total = structured
@@ -390,35 +259,15 @@ fn test_search_skills_fuzzy_empty_query_string() {
 /// THEN it should return zero results
 #[test]
 fn test_search_skills_fuzzy_whitespace_query() {
-    let temp = tempdir().unwrap();
-    let skills_dir = temp.path().join("skills");
-    fs::create_dir_all(&skills_dir).unwrap();
+    let (_temp, service) =
+        service_with_skills(&[("test-skill", "---\nname: test-skill\n---\n# Test\n")]);
 
-    let skill_dir = skills_dir.join("test-skill");
-    fs::create_dir_all(&skill_dir).unwrap();
-    fs::write(
-        skill_dir.join("SKILL.md"),
-        "---\nname: test-skill\n---\n# Test\n",
-    )
-    .unwrap();
-
-    let roots = vec![SkillRoot {
-        root: skills_dir.clone(),
-        source: skrills_discovery::SkillSource::Extra(0),
-    }];
-
-    let service = SkillService::new_with_roots_for_test(roots, Duration::from_secs(60)).unwrap();
-    service.invalidate_cache().unwrap();
-
-    let args = json!({
-        "query": "   ",
-        "threshold": 0.3
-    })
-    .as_object()
-    .cloned()
-    .unwrap();
-
-    let result = service.search_skills_fuzzy_tool(args).unwrap();
+    let result = service
+        .search_skills_fuzzy_tool(args(json!({
+            "query": "   ",
+            "threshold": 0.3
+        })))
+        .unwrap();
     assert!(!result.is_error.unwrap_or(true));
     let structured = result.structured_content.unwrap();
     let total = structured
@@ -434,43 +283,27 @@ fn test_search_skills_fuzzy_whitespace_query() {
 /// THEN it should still find matches
 #[test]
 fn test_search_skills_fuzzy_case_insensitive() {
-    let temp = tempdir().unwrap();
-    let skills_dir = temp.path().join("skills");
-    fs::create_dir_all(&skills_dir).unwrap();
-
-    // Create skill with lowercase name
-    let skill_dir = skills_dir.join("database");
-    fs::create_dir_all(&skill_dir).unwrap();
-    fs::write(
-        skill_dir.join("SKILL.md"),
-        r#"---
+    let (_temp, service) = service_with_skills(&[
+        // Create skill with lowercase name
+        (
+            "database",
+            r#"---
 name: database
 description: Database operations
 ---
 # Database Skill
 "#,
-    )
-    .unwrap();
-
-    let roots = vec![SkillRoot {
-        root: skills_dir.clone(),
-        source: skrills_discovery::SkillSource::Extra(0),
-    }];
-
-    let service = SkillService::new_with_roots_for_test(roots, Duration::from_secs(60)).unwrap();
-    service.invalidate_cache().unwrap();
+        ),
+    ]);
 
     // Search with uppercase
-    let args = json!({
-        "query": "DATABASE",
-        "threshold": 0.5,
-        "limit": 10
-    })
-    .as_object()
-    .cloned()
-    .unwrap();
-
-    let result = service.search_skills_fuzzy_tool(args).unwrap();
+    let result = service
+        .search_skills_fuzzy_tool(args(json!({
+            "query": "DATABASE",
+            "threshold": 0.5,
+            "limit": 10
+        })))
+        .unwrap();
     let structured = result.structured_content.unwrap();
     let total = structured
         .get("total_found")
@@ -489,44 +322,28 @@ description: Database operations
 /// THEN it should find the skill via description and indicate matched_field is Description
 #[test]
 fn test_search_skills_fuzzy_description_match() {
-    let temp = tempdir().unwrap();
-    let skills_dir = temp.path().join("skills");
-    fs::create_dir_all(&skills_dir).unwrap();
-
-    // Create a skill with name that doesn't match query, but description does
-    let skill_dir = skills_dir.join("helper");
-    fs::create_dir_all(&skill_dir).unwrap();
-    fs::write(
-        skill_dir.join("SKILL.md"),
-        r#"---
+    let (_temp, service) = service_with_skills(&[
+        // Create a skill with name that doesn't match query, but description does
+        (
+            "helper",
+            r#"---
 name: helper
 description: PostgreSQL database management and operations
 ---
 # Helper Skill
 A utility skill for database work.
 "#,
-    )
-    .unwrap();
-
-    let roots = vec![SkillRoot {
-        root: skills_dir.clone(),
-        source: skrills_discovery::SkillSource::Extra(0),
-    }];
-
-    let service = SkillService::new_with_roots_for_test(roots, Duration::from_secs(60)).unwrap();
-    service.invalidate_cache().unwrap();
+        ),
+    ]);
 
     // Search for "database" - name is "helper" but description contains "database"
-    let args = json!({
-        "query": "database",
-        "threshold": 0.3,
-        "limit": 10
-    })
-    .as_object()
-    .cloned()
-    .unwrap();
-
-    let result = service.search_skills_fuzzy_tool(args).unwrap();
+    let result = service
+        .search_skills_fuzzy_tool(args(json!({
+            "query": "database",
+            "threshold": 0.3,
+            "limit": 10
+        })))
+        .unwrap();
 
     // Should find the skill via description
     assert!(!result.is_error.unwrap_or(true));
@@ -567,43 +384,27 @@ A utility skill for database work.
 /// THEN it should prefer the name match
 #[test]
 fn test_search_skills_fuzzy_name_priority_over_description() {
-    let temp = tempdir().unwrap();
-    let skills_dir = temp.path().join("skills");
-    fs::create_dir_all(&skills_dir).unwrap();
-
-    // Create a skill where name matches query exactly
-    let skill_dir = skills_dir.join("database");
-    fs::create_dir_all(&skill_dir).unwrap();
-    fs::write(
-        skill_dir.join("SKILL.md"),
-        r#"---
+    let (_temp, service) = service_with_skills(&[
+        // Create a skill where name matches query exactly
+        (
+            "database",
+            r#"---
 name: database
 description: Code analysis utilities
 ---
 # Database Skill
 "#,
-    )
-    .unwrap();
-
-    let roots = vec![SkillRoot {
-        root: skills_dir.clone(),
-        source: skrills_discovery::SkillSource::Extra(0),
-    }];
-
-    let service = SkillService::new_with_roots_for_test(roots, Duration::from_secs(60)).unwrap();
-    service.invalidate_cache().unwrap();
+        ),
+    ]);
 
     // Search for "database" - should match name not description
-    let args = json!({
-        "query": "database",
-        "threshold": 0.3,
-        "limit": 10
-    })
-    .as_object()
-    .cloned()
-    .unwrap();
-
-    let result = service.search_skills_fuzzy_tool(args).unwrap();
+    let result = service
+        .search_skills_fuzzy_tool(args(json!({
+            "query": "database",
+            "threshold": 0.3,
+            "limit": 10
+        })))
+        .unwrap();
     let structured = result.structured_content.unwrap();
     let results = structured.get("results").unwrap().as_array().unwrap();
     let first = &results[0];
@@ -623,45 +424,29 @@ description: Code analysis utilities
 /// THEN it should only match on names, not descriptions
 #[test]
 fn test_search_skills_fuzzy_exclude_description() {
-    let temp = tempdir().unwrap();
-    let skills_dir = temp.path().join("skills");
-    fs::create_dir_all(&skills_dir).unwrap();
-
-    // Create a skill where the description contains "kubernetes" but name doesn't
-    let skill_dir = skills_dir.join("container-orchestration");
-    fs::create_dir_all(&skill_dir).unwrap();
-    fs::write(
-        skill_dir.join("SKILL.md"),
-        r#"---
+    let (_temp, service) = service_with_skills(&[
+        // Create a skill where the description contains "kubernetes" but name doesn't
+        (
+            "container-orchestration",
+            r#"---
 name: container-orchestration
 description: Kubernetes deployment and management utilities
 ---
 # Container Orchestration Skill
 "#,
-    )
-    .unwrap();
-
-    let roots = vec![SkillRoot {
-        root: skills_dir.clone(),
-        source: skrills_discovery::SkillSource::Extra(0),
-    }];
-
-    let service = SkillService::new_with_roots_for_test(roots, Duration::from_secs(60)).unwrap();
-    service.invalidate_cache().unwrap();
+        ),
+    ]);
 
     // Search for "kubernetes" with include_description=false
     // Should NOT find the skill since name doesn't contain "kubernetes"
-    let args = json!({
-        "query": "kubernetes",
-        "threshold": 0.3,
-        "limit": 10,
-        "include_description": false
-    })
-    .as_object()
-    .cloned()
-    .unwrap();
-
-    let result = service.search_skills_fuzzy_tool(args).unwrap();
+    let result = service
+        .search_skills_fuzzy_tool(args(json!({
+            "query": "kubernetes",
+            "threshold": 0.3,
+            "limit": 10,
+            "include_description": false
+        })))
+        .unwrap();
     let structured = result.structured_content.unwrap();
     let results = structured.get("results").unwrap().as_array().unwrap();
 
@@ -674,15 +459,12 @@ description: Kubernetes deployment and management utilities
 
     // Now search with include_description=true (default)
     // Should find the skill via description
-    let args_with_desc = json!({
+    let args_with_desc = args(json!({
         "query": "kubernetes",
         "threshold": 0.3,
         "limit": 10,
         "include_description": true
-    })
-    .as_object()
-    .cloned()
-    .unwrap();
+    }));
 
     let result_with_desc = service.search_skills_fuzzy_tool(args_with_desc).unwrap();
     let structured_with_desc = result_with_desc.structured_content.unwrap();

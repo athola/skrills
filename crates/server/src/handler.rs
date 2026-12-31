@@ -77,19 +77,34 @@ fn sync_one(request: &CallToolRequestParams, params: SyncParams) -> Result<CallT
     let params = SyncParams {
         from: Some(args.from.clone()),
         dry_run: args.dry_run,
+        skip_existing_commands: args.skip_existing_commands,
+        include_marketplace: args.include_marketplace,
         exclude_plugins: skrills_sync::excluded_plugins(),
         ..params
     };
     let report = sync_between(from, to, &params)?;
     let succeeded = report.success;
     let content = vec![ContentBlock::text(report.summary.clone())];
-    let structured = Some(json!({
+    let mut structured = json!({
         "from": args.from,
         "to": to.as_str(),
         "report": report,
         "dry_run": args.dry_run
-    }));
-    Ok(tool_result(succeeded, content, structured))
+    });
+    if params.sync_commands {
+        structured["skip_existing_commands"] = json!(args.skip_existing_commands);
+    }
+    Ok(tool_result(succeeded, content, Some(structured)))
+}
+
+/// A string argument a tool cannot run without. An empty one is accepted.
+pub(crate) fn required_str<'a>(
+    args: &'a serde_json::Map<String, serde_json::Value>,
+    name: &str,
+) -> Result<&'a str> {
+    args.get(name)
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| invalid_params(format!("Missing required parameter: {name}")))
 }
 
 /// An optional boolean argument of a tool that writes, false when missing.
@@ -487,55 +502,20 @@ impl ServerHandler for SkillService {
                         Ok(tool_result(succeeded, content, structured))
                     }
                     // Copilot-specific sync tools
-                    "sync-from-copilot" => {
-                        let args = request.arguments.clone().unwrap_or_default();
-                        self.sync_from_copilot_tool(args)
-                    }
-                    "sync-to-copilot" => {
-                        let args = request.arguments.clone().unwrap_or_default();
-                        self.sync_to_copilot_tool(args)
-                    }
+                    "sync-from-copilot" => self.sync_from_copilot_tool(args),
+                    "sync-to-copilot" => self.sync_to_copilot_tool(args),
                     // Cursor-specific sync tools
-                    "sync-from-cursor" => {
-                        let args = request.arguments.clone().unwrap_or_default();
-                        self.sync_from_cursor_tool(args)
-                    }
-                    "sync-to-cursor" => {
-                        let args = request.arguments.clone().unwrap_or_default();
-                        self.sync_to_cursor_tool(args)
-                    }
+                    "sync-from-cursor" => self.sync_from_cursor_tool(args),
+                    "sync-to-cursor" => self.sync_to_cursor_tool(args),
                     // Cross-agent sync tools
-                    "sync-skills" => {
-                        let args = request.arguments.clone().unwrap_or_default();
-                        self.sync_skills_tool(args)
-                    }
-                    "sync-commands" => {
-                        let args = SyncToolArgs::from_request(&request)?;
-                        let (from, to) = args.pair()?;
-
-                        let params = SyncParams {
-                            from: Some(args.from.clone()),
-                            dry_run: args.dry_run,
+                    "sync-skills" => self.sync_skills_tool(args),
+                    "sync-commands" => sync_one(
+                        &request,
+                        SyncParams {
                             sync_commands: true,
-                            skip_existing_commands: args.skip_existing_commands,
-                            include_marketplace: args.include_marketplace,
-                            exclude_plugins: skrills_sync::excluded_plugins(),
                             ..SyncParams::none()
-                        };
-
-                        let report = sync_between(from, to, &params)?;
-
-                        let succeeded = report.success;
-                        let content = vec![ContentBlock::text(report.summary.clone())];
-                        let structured = Some(json!({
-                                "from": args.from,
-                                "to": to.as_str(),
-                                "report": report,
-                                "dry_run": args.dry_run,
-                                "skip_existing_commands": args.skip_existing_commands
-                        }));
-                        Ok(tool_result(succeeded, content, structured))
-                    }
+                        },
+                    ),
                     "sync-mcp-servers" => sync_one(
                         &request,
                         SyncParams {
@@ -550,10 +530,7 @@ impl ServerHandler for SkillService {
                             ..SyncParams::none()
                         },
                     ),
-                    "sync-all" => {
-                        let args = request.arguments.clone().unwrap_or_default();
-                        self.sync_all_tool(args)
-                    }
+                    "sync-all" => self.sync_all_tool(args),
                     "sync-status" => {
                         let args = SyncToolArgs::from_request(&request)?;
 
@@ -590,18 +567,11 @@ impl ServerHandler for SkillService {
                             })),
                         ))
                     }
-                    "validate-skills" => {
-                        let args = request.arguments.clone().unwrap_or_default();
-                        self.validate_skills_tool(args)
-                    }
-                    "skill-diff" => {
-                        let args = request.arguments.clone().unwrap_or_default();
-                        self.skill_diff_tool(args)
-                    }
+                    "validate-skills" => self.validate_skills_tool(args),
+                    "skill-diff" => self.skill_diff_tool(args),
                     "analyze-skills" => {
                         use skrills_analyze::analyze_skill;
 
-                        let args = request.arguments.clone().unwrap_or_default();
                         let min_tokens = args
                             .get("min_tokens")
                             .and_then(|v| v.as_u64())
@@ -701,8 +671,6 @@ impl ServerHandler for SkillService {
                         ))
                     }
                     "resolve-dependencies" => {
-                        let args = request.arguments.clone().unwrap_or_default();
-
                         // Extract URI
                         let uri = args
                             .get("uri")
@@ -770,7 +738,6 @@ impl ServerHandler for SkillService {
                         ))
                     }
                     "skill-metrics" => {
-                        let args = request.arguments.clone().unwrap_or_default();
                         let include_validation = args
                             .get("include_validation")
                             .and_then(|v| v.as_bool())
@@ -791,8 +758,6 @@ impl ServerHandler for SkillService {
                         ))
                     }
                     "recommend-skills" => {
-                        let args = request.arguments.clone().unwrap_or_default();
-
                         let uri = args
                             .get("uri")
                             .and_then(|v| v.as_str())
@@ -831,39 +796,15 @@ impl ServerHandler for SkillService {
                             Some(serde_json::to_value(&recommendations)?),
                         ))
                     }
-                    "skill-loading-status" => {
-                        let args = request.arguments.clone().unwrap_or_default();
-                        self.skill_loading_status_tool(args)
-                    }
-                    "enable-skill-trace" => {
-                        let args = request.arguments.clone().unwrap_or_default();
-                        self.enable_skill_trace_tool(args)
-                    }
-                    "disable-skill-trace" => {
-                        let args = request.arguments.clone().unwrap_or_default();
-                        self.disable_skill_trace_tool(args)
-                    }
-                    "skill-loading-selftest" => {
-                        let args = request.arguments.clone().unwrap_or_default();
-                        self.skill_loading_selftest_tool(args)
-                    }
+                    "skill-loading-status" => self.skill_loading_status_tool(args),
+                    "enable-skill-trace" => self.enable_skill_trace_tool(args),
+                    "disable-skill-trace" => self.disable_skill_trace_tool(args),
+                    "skill-loading-selftest" => self.skill_loading_selftest_tool(args),
                     // Intelligence tools (smart recommendations, project context, skill creation)
-                    "recommend-skills-smart" => {
-                        let args = request.arguments.clone().unwrap_or_default();
-                        self.recommend_skills_smart_tool(args)
-                    }
-                    "analyze-project-context" => {
-                        let args = request.arguments.clone().unwrap_or_default();
-                        self.analyze_project_context_tool(args)
-                    }
-                    "suggest-new-skills" => {
-                        let args = request.arguments.clone().unwrap_or_default();
-                        self.suggest_new_skills_tool(args)
-                    }
-                    "search-skills-fuzzy" => {
-                        let args = request.arguments.clone().unwrap_or_default();
-                        self.search_skills_fuzzy_tool(args)
-                    }
+                    "recommend-skills-smart" => self.recommend_skills_smart_tool(args),
+                    "analyze-project-context" => self.analyze_project_context_tool(args),
+                    "suggest-new-skills" => self.suggest_new_skills_tool(args),
+                    "search-skills-fuzzy" => self.search_skills_fuzzy_tool(args),
                     // MCP Gateway tools for context optimization
                     "list-mcp-tools" => {
                         // Get tool entries from the real registry
@@ -905,26 +846,11 @@ impl ServerHandler for SkillService {
                         crate::mcp_gateway::get_context_stats(stats)
                     }
                     // Research tools (sync, local database operations)
-                    "query-knowledge-graph" => {
-                        let args = request.arguments.clone().unwrap_or_default();
-                        self.query_knowledge_graph_tool(args)
-                    }
-                    "add-knowledge-node" => {
-                        let args = request.arguments.clone().unwrap_or_default();
-                        self.add_knowledge_node_tool(args)
-                    }
-                    "link-knowledge" => {
-                        let args = request.arguments.clone().unwrap_or_default();
-                        self.link_knowledge_tool(args)
-                    }
-                    "track-citations" => {
-                        let args = request.arguments.clone().unwrap_or_default();
-                        self.track_citations_tool(args)
-                    }
-                    "resolve-contradiction" => {
-                        let args = request.arguments.clone().unwrap_or_default();
-                        self.resolve_contradiction_tool(args)
-                    }
+                    "query-knowledge-graph" => self.query_knowledge_graph_tool(args),
+                    "add-knowledge-node" => self.add_knowledge_node_tool(args),
+                    "link-knowledge" => self.link_knowledge_tool(args),
+                    "track-citations" => self.track_citations_tool(args),
+                    "resolve-contradiction" => self.resolve_contradiction_tool(args),
                     other => Err(invalid_params(format!("unknown tool {other}"))),
                 }
                 });
@@ -2418,7 +2344,13 @@ mod tests {
         let _home = set_env_var("HOME", temp.path().to_str());
         let service = build_service(&temp);
         let stats = service.context_stats.clone();
-        let registry_tokens = service.mcp_registry.lock().total_estimated_tokens() as u64;
+        let registry_tokens = service
+            .mcp_registry
+            .lock()
+            .list_all()
+            .iter()
+            .map(|e| e.estimated_tokens as u64)
+            .sum::<u64>();
         let categorized_tokens: u64 = service
             .mcp_registry
             .lock()

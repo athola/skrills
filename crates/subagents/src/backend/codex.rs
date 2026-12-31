@@ -5,7 +5,7 @@ use crate::backend::{
     run_http_adapter, spawn_run, AdapterCapabilities, BackendAdapter, HttpProvider,
 };
 use crate::store::{BackendKind, RunId, RunRequest, RunStore, SubagentTemplate};
-use anyhow::{Context, Result};
+use anyhow::Result;
 use async_trait::async_trait;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -27,19 +27,13 @@ impl CodexAdapter {
     pub fn new(model: String) -> Result<Self> {
         let (config, config_error) =
             AdapterConfig::from_env_or_default("CODEX", &model, DEFAULT_BASE, DEFAULT_TIMEOUT_MS);
-        if let Some(ref e) = config_error {
-            tracing::warn!(error = %e, "adapter config invalid; API calls will fail");
-        }
         let mut adapter = Self::with_config(config)?;
         adapter.config_error = config_error;
         Ok(adapter)
     }
 
     pub fn with_config(config: AdapterConfig) -> Result<Self> {
-        let client = reqwest::Client::builder()
-            .timeout(config.timeout)
-            .build()
-            .context("failed to build HTTP client")?;
+        let client = config.http_client()?;
         Ok(Self {
             config,
             client,
@@ -120,7 +114,7 @@ fn build_openai_body(model: &str, request: &RunRequest) -> OpenAiBody {
             content: request.prompt.clone(),
         }],
         response_format,
-        stream: None, // streaming not currently supported; do not conflate with async_mode
+        stream: None, // streaming not currently supported
         metadata,
     }
 }
@@ -180,10 +174,6 @@ impl BackendAdapter for CodexAdapter {
     fn capabilities(&self) -> AdapterCapabilities {
         AdapterCapabilities {
             supports_schema: true,
-            supports_async: true,
-            supports_tracing: true,
-            // `download-transcript-secure` is not implemented (and not listed).
-            supports_secure_transcript: false,
         }
     }
 
@@ -261,9 +251,6 @@ mod tests {
         let capabilities = adapter.capabilities();
 
         assert!(capabilities.supports_schema);
-        assert!(capabilities.supports_async);
-        assert!(capabilities.supports_tracing);
-        assert!(!capabilities.supports_secure_transcript);
     }
 
     #[tokio::test]
@@ -284,13 +271,8 @@ mod tests {
     #[test]
     fn test_build_openai_body_default() {
         let request = RunRequest {
-            backend: BackendKind::Codex,
-            prompt: "Hello, world!".to_string(),
             template_id: Some("test".to_string()),
-            output_schema: None,
-            tracing: false,
-            async_mode: false,
-            model: None,
+            ..RunRequest::new(BackendKind::Codex, "Hello, world!")
         };
 
         let body = build_openai_body("gpt-4", &request);
@@ -313,13 +295,10 @@ mod tests {
         );
 
         let request = RunRequest {
-            backend: BackendKind::Codex,
-            prompt: "Generate JSON".to_string(),
             template_id: Some("test".to_string()),
             output_schema: Some(serde_json::Value::Object(schema)),
             tracing: true,
-            async_mode: true,
-            model: None,
+            ..RunRequest::new(BackendKind::Codex, "Generate JSON")
         };
 
         let body = build_openai_body("gpt-4", &request);
@@ -343,13 +322,9 @@ mod tests {
     #[test]
     fn openai_body_wire_shape_matches_chat_completions() {
         let request = RunRequest {
-            backend: BackendKind::Codex,
-            prompt: "Generate JSON".to_string(),
-            template_id: None,
             output_schema: Some(json!({"type": "object"})),
             tracing: true,
-            async_mode: false,
-            model: None,
+            ..RunRequest::new(BackendKind::Codex, "Generate JSON")
         };
         let wire = serde_json::to_value(build_openai_body("gpt-test", &request)).unwrap();
         assert_eq!(
@@ -523,13 +498,8 @@ mod tests {
         let adapter = adapter();
 
         let _request = RunRequest {
-            backend: BackendKind::Codex,
-            prompt: "Test prompt".to_string(),
             template_id: Some("test".to_string()),
-            output_schema: None,
-            tracing: false,
-            async_mode: false,
-            model: None,
+            ..RunRequest::new(BackendKind::Codex, "Test prompt")
         };
 
         assert!(

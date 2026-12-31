@@ -43,8 +43,8 @@ mod types;
 pub use kill_switch::KillSwitch;
 pub use newtypes::{BudgetCeiling, Fingerprint, LoadRatio, Score, TokenTotal};
 pub use types::{
-    Alert, AlertBand, AlertCounts, BandError, EmptyFingerprint, HealthCheck, HealthStatus, Hint,
-    HintCategory, HintError, HintSignals, LoadSample, PluginHealth, ResearchBudget,
+    format_token_count, Alert, AlertBand, AlertCounts, BandError, EmptyFingerprint, HealthCheck,
+    HealthStatus, Hint, HintCategory, HintError, HintSignals, LoadSample, PluginHealth,
     ResearchChannel, ResearchFinding, ResearchQuota, ScoredHint, Severity, TokenEntry, TokenLedger,
     WindowSnapshot,
 };

@@ -24,7 +24,7 @@ use crate::app::offline::{
     outcome_to_tool_result, query_key, remember, replay, stored_value, Fresh,
 };
 use crate::app::SkillService;
-use crate::handler::{invalid_params, run_blocking};
+use crate::handler::{invalid_params, required_str, run_blocking};
 use crate::mcp_result::{tool_ok, tool_result};
 
 /// Largest PDF `fetch-pdf` will download.
@@ -348,10 +348,7 @@ impl SkillService {
         &self,
         args: JsonMap<String, Value>,
     ) -> Result<CallToolResult> {
-        let query = args
-            .get("query")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| invalid_params("Missing required parameter: query"))?;
+        let query = required_str(&args, "query")?;
         let limit = args
             .get("limit")
             .and_then(|v| v.as_u64())
@@ -453,10 +450,7 @@ impl SkillService {
         &self,
         args: JsonMap<String, Value>,
     ) -> Result<CallToolResult> {
-        let query = args
-            .get("query")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| invalid_params("Missing required parameter: query"))?;
+        let query = required_str(&args, "query")?;
         let limit = args
             .get("limit")
             .and_then(|v| v.as_u64())
@@ -507,10 +501,7 @@ impl SkillService {
         &self,
         args: JsonMap<String, Value>,
     ) -> Result<CallToolResult> {
-        let doi = args
-            .get("doi")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| invalid_params("Missing required parameter: doi"))?;
+        let doi = required_str(&args, "doi")?;
 
         let (cache, offline) = cache_and_offline_source();
         let outcome = fetch_or_replay(
@@ -568,10 +559,7 @@ impl SkillService {
         &self,
         args: JsonMap<String, Value>,
     ) -> Result<CallToolResult> {
-        let doi = args
-            .get("doi")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| invalid_params("Missing required parameter: doi"))?;
+        let doi = required_str(&args, "doi")?;
 
         let cache = run_blocking(ResearchCache::open)?;
         let pdf_path = cache.pdf_dir().join(pdf_cache_file_name(doi));
@@ -737,18 +725,9 @@ impl SkillService {
         &self,
         args: JsonMap<String, Value>,
     ) -> Result<CallToolResult> {
-        let id = args
-            .get("id")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| invalid_params("Missing required parameter: id"))?;
-        let kind_str = args
-            .get("kind")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| invalid_params("Missing required parameter: kind"))?;
-        let label = args
-            .get("label")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| invalid_params("Missing required parameter: label"))?;
+        let id = required_str(&args, "id")?;
+        let kind_str = required_str(&args, "kind")?;
+        let label = required_str(&args, "label")?;
         let metadata = args.get("metadata").map(|v| v.to_string());
         check_field_size("id", id)?;
         check_field_size("label", label)?;
@@ -781,18 +760,9 @@ impl SkillService {
         &self,
         args: JsonMap<String, Value>,
     ) -> Result<CallToolResult> {
-        let source_id = args
-            .get("source_id")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| invalid_params("Missing required parameter: source_id"))?;
-        let target_id = args
-            .get("target_id")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| invalid_params("Missing required parameter: target_id"))?;
-        let kind_str = args
-            .get("kind")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| invalid_params("Missing required parameter: kind"))?;
+        let source_id = required_str(&args, "source_id")?;
+        let target_id = required_str(&args, "target_id")?;
+        let kind_str = required_str(&args, "kind")?;
         let weight = args.get("weight").and_then(|v| v.as_f64()).unwrap_or(1.0);
         let metadata = args.get("metadata").map(|v| v.to_string());
         if let Some(metadata) = &metadata {
@@ -823,10 +793,7 @@ impl SkillService {
         &self,
         args: JsonMap<String, Value>,
     ) -> Result<CallToolResult> {
-        let paper_id = args
-            .get("paper_id")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| invalid_params("Missing required parameter: paper_id"))?;
+        let paper_id = required_str(&args, "paper_id")?;
         let action = args
             .get("action")
             .and_then(|v| v.as_str())
@@ -837,9 +804,7 @@ impl SkillService {
 
         match action {
             "track" => {
-                let title = args.get("title").and_then(|v| v.as_str()).ok_or_else(|| {
-                    invalid_params("Missing required parameter: title (for track action)")
-                })?;
+                let title = required_str(&args, "title")?;
                 let doi = args.get("doi").and_then(|v| v.as_str()).map(String::from);
 
                 let paper = Paper {
@@ -861,58 +826,8 @@ impl SkillService {
                     Some(json!({"paper_id": paper_id, "title": title, "action": "tracked"})),
                 ))
             }
-            "forward" => {
-                let citations = tracker.forward_citations(paper_id)?;
-                let citation_json: Vec<Value> = citations
-                    .iter()
-                    .map(|c| {
-                        json!({
-                            "citing_id": c.citing_paper_id,
-                            "cited_id": c.cited_paper_id,
-                            "context": c.context,
-                        })
-                    })
-                    .collect();
-
-                Ok(tool_ok(
-                    vec![ContentBlock::text(format!(
-                        "{} forward citations",
-                        citations.len()
-                    ))],
-                    Some(json!({
-                        "citations": citation_json,
-                        "count": citations.len(),
-                        "direction": "forward",
-                    })),
-                ))
-            }
-            "backward" => {
-                let citations = tracker.backward_citations(paper_id)?;
-                let citation_json: Vec<Value> = citations
-                    .iter()
-                    .map(|c| {
-                        json!({
-                            "citing_id": c.citing_paper_id,
-                            "cited_id": c.cited_paper_id,
-                            "context": c.context,
-                        })
-                    })
-                    .collect();
-
-                Ok(tool_ok(
-                    vec![ContentBlock::text(format!(
-                        "{} backward citations",
-                        citations.len()
-                    ))],
-                    Some(json!({
-                        "citations": citation_json,
-                        "count": citations.len(),
-                        "direction": "backward",
-                    })),
-                ))
-            }
             other => Err(invalid_params(format!(
-                "Unknown action: {other}. Use 'track', 'forward', or 'backward'"
+                "Unknown action: {other}. The only action is 'track'"
             ))),
         }
     }
@@ -921,14 +836,8 @@ impl SkillService {
         &self,
         args: JsonMap<String, Value>,
     ) -> Result<CallToolResult> {
-        let improve_str = args
-            .get("improve")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| invalid_params("Missing required parameter: improve"))?;
-        let degrades_str = args
-            .get("degrades")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| invalid_params("Missing required parameter: degrades"))?;
+        let improve_str = required_str(&args, "improve")?;
+        let degrades_str = required_str(&args, "degrades")?;
 
         let improve = parse_parameter(improve_str)?;
         let degrades = parse_parameter(degrades_str)?;

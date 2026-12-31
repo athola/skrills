@@ -204,7 +204,6 @@ the artifact is the contract.
 │  ColdWindowEngine (skrills-analyze::cold_window)       │
 │   tick(input) → Arc<WindowSnapshot>                    │
 │                                                        │
-│   ↳ FieldwiseDiff       (snapshot diff)                │
 │   ↳ LayeredAlertPolicy  (4-tier and hysteresis)        │
 │   ↳ DefaultHintScorer   (intelligence::MultiSignal)    │
 │   ↳ LoadAwareCadence    (load-ratio backoff)           │
@@ -415,7 +414,7 @@ the matching signal in the snapshot:
 
 ## Roadmap
 
-- Production tick producer using `analyze::tokens::count_tokens_attributed`
+- Production tick producer using `analyze::tokens::count_tokens`
   against real discovery output, covering MCP and conversation tokens
   as well as `--skill-dir` skills.
 - Per-tier configurable thresholds (community evidence supports

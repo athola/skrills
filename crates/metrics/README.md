@@ -6,7 +6,6 @@ SQLite-based metrics collection for skrills skill invocations, validations, and 
 
 - Lightweight SQLite storage for metrics
 - Tracks skill invocations, validation results, and sync operations
-- Async-friendly with Tokio support
 
 ## Usage
 

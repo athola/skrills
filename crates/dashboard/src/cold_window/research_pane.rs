@@ -107,18 +107,6 @@ impl ResearchPaneState {
     }
 }
 
-/// Action returned by the pane after handling a keystroke.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ResearchAction {
-    /// No state change.
-    NoOp,
-    /// Pane toggled.
-    Toggled {
-        /// New collapsed state (true = collapsed after toggle).
-        collapsed: bool,
-    },
-}
-
 /// Stateless renderer and key handler for the research pane.
 pub struct ResearchPane;
 
@@ -255,15 +243,9 @@ impl ResearchPane {
         snap_state: &ColdWindowState,
         pane_state: &mut ResearchPaneState,
         key: KeyCode,
-    ) -> ResearchAction {
-        match key {
-            KeyCode::Char('R') => {
-                pane_state.toggle(snap_state);
-                ResearchAction::Toggled {
-                    collapsed: pane_state.collapsed,
-                }
-            }
-            _ => ResearchAction::NoOp,
+    ) {
+        if key == KeyCode::Char('R') {
+            pane_state.toggle(snap_state);
         }
     }
 }
@@ -369,19 +351,19 @@ mod tests {
     }
 
     #[test]
-    fn toggle_keystroke_returns_action() {
+    fn toggle_keystroke_expands_the_pane() {
         let snap_state = ColdWindowState::new();
         let mut pane_state = ResearchPaneState::new();
-        let action = ResearchPane::handle_key(&snap_state, &mut pane_state, KeyCode::Char('R'));
-        assert_eq!(action, ResearchAction::Toggled { collapsed: false });
+        ResearchPane::handle_key(&snap_state, &mut pane_state, KeyCode::Char('R'));
+        assert!(!pane_state.collapsed);
     }
 
     #[test]
     fn unrelated_keystroke_is_noop() {
         let snap_state = ColdWindowState::new();
         let mut pane_state = ResearchPaneState::new();
-        let action = ResearchPane::handle_key(&snap_state, &mut pane_state, KeyCode::Char('q'));
-        assert_eq!(action, ResearchAction::NoOp);
+        ResearchPane::handle_key(&snap_state, &mut pane_state, KeyCode::Char('q'));
+        assert!(pane_state.collapsed);
     }
 
     #[test]

@@ -254,7 +254,7 @@ impl<'de> Deserialize<'de> for HealthStatus {
 // JSON payloads through serde's field-by-field path and skip
 // validation entirely, letting hostile or v0.9.0 non-Rust producers
 // ship `{"low":100,"high":50,"low_clear":NaN,"high_clear":-1}`.
-// Downstream consumers (FieldwiseDiff, dashboard renderer) trust the
+// Downstream consumers (the dashboard renderer) trust the
 // invariants. We therefore deserialize into a transparent helper
 // struct and re-run `AlertBand::new`, reporting `BandError` as a
 // serde validation error.

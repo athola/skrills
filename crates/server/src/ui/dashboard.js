@@ -349,8 +349,6 @@
             return { name: event.skill_name || '', note: event.checks_failed?.length ? 'Validation failed' : 'Validation passed' };
         case 'Sync':
             return { name: 'Sync ' + (event.operation || ''), note: event.status || '' };
-        case 'RuleTrigger':
-            return { name: event.rule_name || '', note: 'Rule ' + (event.outcome || 'triggered') };
         default: {
             const { id, created_at, type, ...rest } = event;
             return { name: type || 'Event', note: JSON.stringify(rest).slice(0, 80) };

@@ -63,24 +63,8 @@ impl ResearchCache {
                 expires_at TEXT
             );
 
-            CREATE TABLE IF NOT EXISTS research_sessions (
-                id TEXT PRIMARY KEY,
-                query TEXT NOT NULL,
-                created_at TEXT NOT NULL DEFAULT (datetime('now')),
-                paper_count INTEGER NOT NULL DEFAULT 0,
-                discussion_count INTEGER NOT NULL DEFAULT 0
-            );
-
-            CREATE TABLE IF NOT EXISTS pdf_files (
-                doi TEXT PRIMARY KEY,
-                local_path TEXT NOT NULL,
-                url TEXT,
-                downloaded_at TEXT NOT NULL DEFAULT (datetime('now'))
-            );
-
             CREATE INDEX IF NOT EXISTS idx_cache_api ON api_cache(api);
-            CREATE INDEX IF NOT EXISTS idx_cache_expires ON api_cache(expires_at);
-            CREATE INDEX IF NOT EXISTS idx_sessions_created ON research_sessions(created_at);",
+            CREATE INDEX IF NOT EXISTS idx_cache_expires ON api_cache(expires_at);",
         )?;
         Ok(())
     }
@@ -148,15 +132,6 @@ impl ResearchCache {
             )?;
         }
         Ok(())
-    }
-
-    /// Delete expired API responses; returns how many were removed.
-    pub fn purge_expired(&self) -> TomeResult<usize> {
-        let conn = self.conn.lock().unwrap_or_else(|p| p.into_inner());
-        Ok(conn.execute(
-            "DELETE FROM api_cache WHERE expires_at IS NOT NULL AND expires_at <= datetime('now')",
-            [],
-        )?)
     }
 
     /// Returns the PDF directory path.
@@ -249,26 +224,6 @@ mod tests {
             )
             .unwrap();
         assert!(expires.is_some());
-    }
-
-    #[test]
-    fn purge_expired_deletes_only_expired_rows() {
-        let (cache, _temp) = test_cache();
-        cache.put("fresh", "api", "q", "{}", Some(1)).unwrap();
-        cache.put("forever", "api", "q", "{}", None).unwrap();
-        cache
-            .conn
-            .lock()
-            .unwrap()
-            .execute(
-                "INSERT INTO api_cache (cache_key, api, query, response_json, expires_at)
-                 VALUES ('stale', 'api', 'q', '{}', datetime('now', '-1 hours'))",
-                [],
-            )
-            .unwrap();
-        assert_eq!(cache.purge_expired().unwrap(), 1);
-        assert!(cache.get("fresh").unwrap().is_some());
-        assert!(cache.get("forever").unwrap().is_some());
     }
 
     #[test]

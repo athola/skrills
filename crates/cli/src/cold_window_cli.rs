@@ -28,12 +28,10 @@ use anyhow::{Context, Result};
 use clap::Args;
 use skrills_analyze::cold_window::alert::LayeredAlertPolicy;
 use skrills_analyze::cold_window::cadence::{read_loadavg_1min, LoadAwareCadence};
-use skrills_analyze::cold_window::diff::FieldwiseDiff;
 use skrills_analyze::cold_window::engine::TickInput;
 use skrills_analyze::cold_window::{
-    ColdWindowEngine, DefaultHintScorer, PluginHealthCollector, SkillCollector,
+    default_hint_scorer, ColdWindowEngine, PluginHealthCollector, SkillCollector,
 };
-use skrills_intelligence::cold_window_hints::MultiSignalScorer;
 use skrills_snapshot::{
     BudgetCeiling, Hint, HintCategory, HintSignals, KillSwitch, LoadSample, ResearchChannel,
     ResearchFinding, TokenEntry, TokenLedger,
@@ -513,12 +511,11 @@ async fn producer_loop(
 /// instead of the cadence's own 2 s default.
 fn build_engine(alert_budget: u64, base_tick_ms: u64) -> ColdWindowEngine {
     ColdWindowEngine::with_strategies(
-        Box::new(LoadAwareCadence::new().with_base(Duration::from_millis(base_tick_ms))),
+        LoadAwareCadence::new().with_base(Duration::from_millis(base_tick_ms)),
         Box::new(LayeredAlertPolicy::for_budget(BudgetCeiling::new(
             alert_budget,
         ))),
-        Box::new(DefaultHintScorer(MultiSignalScorer::new())),
-        Box::new(FieldwiseDiff::new()),
+        default_hint_scorer(),
     )
     .with_budget_ceiling(BudgetCeiling::new(alert_budget))
 }

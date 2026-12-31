@@ -17,29 +17,12 @@ use ratatui::layout::Rect;
 use ratatui::prelude::*;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::widgets::{List, ListItem};
-use skrills_snapshot::{Alert, Fingerprint, Severity};
+use skrills_snapshot::{Alert, Severity};
 
 use super::focus::{
     clamped_selection, pane_block, render_list, select_row, truncate_with_ellipsis,
 };
 use super::state::ColdWindowState;
-
-/// Action returned by the pane after handling a keystroke.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AlertAction {
-    /// No state change.
-    NoOp,
-    /// User pressed master-ack; `cleared` non-warning alerts dismissed.
-    MasterAcked {
-        /// Number of CAUTION/ADVISORY/STATUS alerts dismissed.
-        cleared: usize,
-    },
-    /// User dismissed a single WARNING-tier alert by fingerprint.
-    WarningAcked {
-        /// Fingerprint of the dismissed warning.
-        fingerprint: Fingerprint,
-    },
-}
 
 /// Stateless renderer and key handler for the alert pane.
 pub struct AlertPane;
@@ -127,13 +110,12 @@ impl AlertPane {
         Line::from(spans)
     }
 
-    /// Handle a keystroke; mutate state if relevant and return the action.
+    /// Handle a keystroke; mutate state if relevant.
     /// `selected` is the pane's cursor; it is clamped to the visible list.
-    pub fn handle_key(state: &mut ColdWindowState, key: KeyCode, selected: usize) -> AlertAction {
+    pub fn handle_key(state: &mut ColdWindowState, key: KeyCode, selected: usize) {
         match key {
             KeyCode::Char('A') => {
-                let cleared = state.master_ack();
-                AlertAction::MasterAcked { cleared }
+                state.master_ack();
             }
             KeyCode::Char('d') => {
                 // Dismiss the selected row, if it is a warning.
@@ -144,12 +126,9 @@ impl AlertPane {
                     .map(|a| a.fingerprint.clone());
                 if let Some(fingerprint) = fingerprint {
                     state.ack_warning(fingerprint.as_str());
-                    AlertAction::WarningAcked { fingerprint }
-                } else {
-                    AlertAction::NoOp
                 }
             }
-            _ => AlertAction::NoOp,
+            _ => {}
         }
     }
 }
@@ -192,15 +171,17 @@ mod tests {
     }
 
     #[test]
-    fn master_ack_keystroke_returns_cleared_count() {
+    fn master_ack_keystroke_hides_all_but_warnings() {
         let mut state = ColdWindowState::new();
         state.ingest(snap(vec![
             alert("c1", Severity::Caution),
             alert("a1", Severity::Advisory),
             alert("w1", Severity::Warning),
         ]));
-        let action = AlertPane::handle_key(&mut state, KeyCode::Char('A'), 0);
-        assert_eq!(action, AlertAction::MasterAcked { cleared: 2 });
+        AlertPane::handle_key(&mut state, KeyCode::Char('A'), 0);
+        let visible = state.visible_alerts();
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].fingerprint, "w1");
     }
 
     #[test]
@@ -210,29 +191,28 @@ mod tests {
             alert("w1", Severity::Warning),
             alert("w2", Severity::Warning),
         ]));
-        let action = AlertPane::handle_key(&mut state, KeyCode::Char('d'), 0);
-        match action {
-            AlertAction::WarningAcked { fingerprint } => {
-                assert!(state.acked_warnings().contains(&fingerprint));
-            }
-            other => panic!("expected WarningAcked, got {other:?}"),
-        }
+        AlertPane::handle_key(&mut state, KeyCode::Char('d'), 0);
+        let visible = state.visible_alerts();
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].fingerprint, "w2");
     }
 
     #[test]
     fn dismiss_with_no_warnings_is_noop() {
         let mut state = ColdWindowState::new();
         state.ingest(snap(vec![alert("c1", Severity::Caution)]));
-        let action = AlertPane::handle_key(&mut state, KeyCode::Char('d'), 0);
-        assert_eq!(action, AlertAction::NoOp);
+        AlertPane::handle_key(&mut state, KeyCode::Char('d'), 0);
+        assert!(state.acked_warnings().is_empty());
+        assert_eq!(state.visible_alerts().len(), 1);
     }
 
     #[test]
     fn unrelated_keystroke_is_noop() {
         let mut state = ColdWindowState::new();
         state.ingest(snap(vec![alert("w1", Severity::Warning)]));
-        let action = AlertPane::handle_key(&mut state, KeyCode::Char('q'), 0);
-        assert_eq!(action, AlertAction::NoOp);
+        AlertPane::handle_key(&mut state, KeyCode::Char('q'), 0);
+        assert!(state.acked_warnings().is_empty());
+        assert_eq!(state.visible_alerts().len(), 1);
     }
 
     #[test]

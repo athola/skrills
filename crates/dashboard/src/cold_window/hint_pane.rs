@@ -199,22 +199,6 @@ struct PinnedFile {
     pinned: HashSet<String>,
 }
 
-/// Action returned by the pane after handling a keystroke.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum HintAction {
-    /// No state change.
-    NoOp,
-    /// Filter changed (or cleared with `None`).
-    FilterChanged(Option<HintCategory>),
-    /// Pin toggled on a URI; `pinned = true` means newly pinned.
-    PinToggled {
-        /// URI whose pin status flipped.
-        uri: String,
-        /// New pin status (true = pinned).
-        pinned: bool,
-    },
-}
-
 /// Which category each digit key filters by; `0` clears the filter.
 const FILTER_KEYS: [(char, Option<HintCategory>); 6] = [
     ('0', None),
@@ -323,34 +307,28 @@ impl HintPane {
         Line::from(spans)
     }
 
-    /// Handle a keystroke; mutate state if relevant, return action.
+    /// Handle a keystroke; mutate state if relevant.
     /// `selected` is the pane's cursor; it is clamped to the visible list.
     pub fn handle_key(
         snap_state: &ColdWindowState,
         pane_state: &mut HintPaneState,
         key: KeyCode,
         selected: usize,
-    ) -> HintAction {
+    ) {
         if let Some((_, filter)) = FILTER_KEYS
             .iter()
             .find(|(digit, _)| key == KeyCode::Char(*digit))
         {
             pane_state.set_filter(*filter);
-            return HintAction::FilterChanged(*filter);
+            return;
         }
-        match key {
-            KeyCode::Char('P') => {
-                let visible = pane_state.visible_hints(snap_state);
-                let target = clamped_selection(selected, visible.len()).map(|idx| visible[idx]);
-                if let Some(target) = target {
-                    let uri = target.hint.uri.clone();
-                    let pinned = pane_state.toggle_pin(&uri);
-                    HintAction::PinToggled { uri, pinned }
-                } else {
-                    HintAction::NoOp
-                }
+        if key == KeyCode::Char('P') {
+            let visible = pane_state.visible_hints(snap_state);
+            let target = clamped_selection(selected, visible.len()).map(|idx| visible[idx]);
+            if let Some(target) = target {
+                let uri = target.hint.uri.clone();
+                pane_state.toggle_pin(&uri);
             }
-            _ => HintAction::NoOp,
         }
     }
 }
@@ -399,8 +377,7 @@ mod tests {
     fn filter_keys_set_filter() {
         let snap_state = ColdWindowState::new();
         let mut pane_state = HintPaneState::new();
-        let action = HintPane::handle_key(&snap_state, &mut pane_state, KeyCode::Char('1'), 0);
-        assert_eq!(action, HintAction::FilterChanged(Some(HintCategory::Token)));
+        HintPane::handle_key(&snap_state, &mut pane_state, KeyCode::Char('1'), 0);
         assert_eq!(pane_state.filter, Some(HintCategory::Token));
 
         HintPane::handle_key(&snap_state, &mut pane_state, KeyCode::Char('0'), 0);
@@ -444,22 +421,17 @@ mod tests {
             hint("b", HintCategory::Token, 2.0),
         ]));
         let mut pane_state = HintPaneState::new();
-        let action = HintPane::handle_key(&snap_state, &mut pane_state, KeyCode::Char('P'), 0);
-        match action {
-            HintAction::PinToggled { uri, pinned } => {
-                assert_eq!(uri, "b");
-                assert!(pinned);
-            }
-            other => panic!("expected PinToggled, got {other:?}"),
-        }
+        HintPane::handle_key(&snap_state, &mut pane_state, KeyCode::Char('P'), 0);
+        assert_eq!(pane_state.pinned, HashSet::from(["b".to_string()]));
     }
 
     #[test]
     fn pin_keystroke_with_no_hints_is_noop() {
         let snap_state = ColdWindowState::new();
         let mut pane_state = HintPaneState::new();
-        let action = HintPane::handle_key(&snap_state, &mut pane_state, KeyCode::Char('P'), 0);
-        assert_eq!(action, HintAction::NoOp);
+        HintPane::handle_key(&snap_state, &mut pane_state, KeyCode::Char('P'), 0);
+        assert!(pane_state.pinned.is_empty());
+        assert_eq!(pane_state.filter, None);
     }
 
     #[test]
@@ -488,8 +460,9 @@ mod tests {
     fn unrelated_keystroke_is_noop() {
         let snap_state = ColdWindowState::new();
         let mut pane_state = HintPaneState::new();
-        let action = HintPane::handle_key(&snap_state, &mut pane_state, KeyCode::Char('q'), 0);
-        assert_eq!(action, HintAction::NoOp);
+        HintPane::handle_key(&snap_state, &mut pane_state, KeyCode::Char('q'), 0);
+        assert!(pane_state.pinned.is_empty());
+        assert_eq!(pane_state.filter, None);
     }
 
     #[test]

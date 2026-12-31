@@ -4,6 +4,7 @@
 //! plus parameter validation for all 9 tools.
 
 use super::super::*;
+use super::{args, service_in_temp_home};
 use serde_json::json;
 use std::time::Duration;
 
@@ -19,15 +20,12 @@ fn resolve_contradiction_returns_principles() {
     let service =
         SkillService::new_with_roots_for_test(Vec::new(), Duration::from_secs(1)).unwrap();
 
-    let args = json!({
-        "improve": "performance",
-        "degrades": "reliability"
-    })
-    .as_object()
-    .cloned()
-    .unwrap();
-
-    let result = service.resolve_contradiction_tool(args).unwrap();
+    let result = service
+        .resolve_contradiction_tool(args(json!({
+            "improve": "performance",
+            "degrades": "reliability"
+        })))
+        .unwrap();
     assert!(!result.is_error.unwrap_or(true));
 
     let structured = result.structured_content.unwrap();
@@ -55,15 +53,10 @@ fn resolve_contradiction_rejects_unknown_parameter() {
     let service =
         SkillService::new_with_roots_for_test(Vec::new(), Duration::from_secs(1)).unwrap();
 
-    let args = json!({
+    let result = service.resolve_contradiction_tool(args(json!({
         "improve": "speed_of_light",
         "degrades": "reliability"
-    })
-    .as_object()
-    .cloned()
-    .unwrap();
-
-    let result = service.resolve_contradiction_tool(args);
+    })));
     assert!(result.is_err());
     assert!(
         result
@@ -83,19 +76,15 @@ fn resolve_contradiction_requires_both_params() {
         SkillService::new_with_roots_for_test(Vec::new(), Duration::from_secs(1)).unwrap();
 
     // Missing 'degrades'
-    let args = json!({"improve": "performance"})
-        .as_object()
-        .cloned()
-        .unwrap();
-    let err = service.resolve_contradiction_tool(args).unwrap_err();
+    let err = service
+        .resolve_contradiction_tool(args(json!({"improve": "performance"})))
+        .unwrap_err();
     assert!(err.to_string().contains("degrades"));
 
     // Missing 'improve'
-    let args = json!({"degrades": "reliability"})
-        .as_object()
-        .cloned()
-        .unwrap();
-    let err = service.resolve_contradiction_tool(args).unwrap_err();
+    let err = service
+        .resolve_contradiction_tool(args(json!({"degrades": "reliability"})))
+        .unwrap_err();
     assert!(err.to_string().contains("improve"));
 }
 
@@ -126,15 +115,10 @@ fn resolve_contradiction_accepts_all_parameters() {
     ];
 
     for param in all_params {
-        let args = json!({
+        let result = service.resolve_contradiction_tool(args(json!({
             "improve": param,
             "degrades": "reliability"
-        })
-        .as_object()
-        .cloned()
-        .unwrap();
-
-        let result = service.resolve_contradiction_tool(args);
+        })));
         assert!(
             result.is_ok(),
             "Parameter '{}' should be accepted, got: {:?}",
@@ -153,23 +137,16 @@ fn resolve_contradiction_accepts_all_parameters() {
 /// THEN the node is created and can be queried
 #[test]
 fn add_and_query_knowledge_node() {
-    let _guard = crate::test_support::env_guard();
-    let temp = tempfile::tempdir().unwrap();
-    let _home = crate::test_support::set_env_var("HOME", Some(temp.path().to_str().unwrap()));
-
-    let service = SkillService::new_with_ttl(Vec::new(), Duration::from_secs(1)).unwrap();
+    let (_home, service) = service_in_temp_home();
 
     // Add a node
-    let args = json!({
-        "id": "topic-rust-async",
-        "kind": "topic",
-        "label": "Rust Async Programming"
-    })
-    .as_object()
-    .cloned()
-    .unwrap();
-
-    let result = service.add_knowledge_node_tool(args).unwrap();
+    let result = service
+        .add_knowledge_node_tool(args(json!({
+            "id": "topic-rust-async",
+            "kind": "topic",
+            "label": "Rust Async Programming"
+        })))
+        .unwrap();
     assert!(!result.is_error.unwrap_or(true));
 
     let structured = result.structured_content.unwrap();
@@ -177,12 +154,9 @@ fn add_and_query_knowledge_node() {
     assert_eq!(structured.get("kind").unwrap(), "topic");
 
     // Query the node by ID
-    let args = json!({"node_id": "topic-rust-async"})
-        .as_object()
-        .cloned()
+    let result = service
+        .query_knowledge_graph_tool(args(json!({"node_id": "topic-rust-async"})))
         .unwrap();
-
-    let result = service.query_knowledge_graph_tool(args).unwrap();
     assert!(!result.is_error.unwrap_or(true));
 
     let structured = result.structured_content.unwrap();
@@ -195,34 +169,24 @@ fn add_and_query_knowledge_node() {
 /// THEN it returns appropriate errors
 #[test]
 fn add_knowledge_node_requires_params() {
-    let _guard = crate::test_support::env_guard();
-    let temp = tempfile::tempdir().unwrap();
-    let _home = crate::test_support::set_env_var("HOME", Some(temp.path().to_str().unwrap()));
-
-    let service = SkillService::new_with_ttl(Vec::new(), Duration::from_secs(1)).unwrap();
+    let (_home, service) = service_in_temp_home();
 
     // Missing 'id'
-    let args = json!({"kind": "topic", "label": "test"})
-        .as_object()
-        .cloned()
-        .unwrap();
-    let err = service.add_knowledge_node_tool(args).unwrap_err();
+    let err = service
+        .add_knowledge_node_tool(args(json!({"kind": "topic", "label": "test"})))
+        .unwrap_err();
     assert!(err.to_string().contains("id"));
 
     // Missing 'kind'
-    let args = json!({"id": "test", "label": "test"})
-        .as_object()
-        .cloned()
-        .unwrap();
-    let err = service.add_knowledge_node_tool(args).unwrap_err();
+    let err = service
+        .add_knowledge_node_tool(args(json!({"id": "test", "label": "test"})))
+        .unwrap_err();
     assert!(err.to_string().contains("kind"));
 
     // Missing 'label'
-    let args = json!({"id": "test", "kind": "topic"})
-        .as_object()
-        .cloned()
-        .unwrap();
-    let err = service.add_knowledge_node_tool(args).unwrap_err();
+    let err = service
+        .add_knowledge_node_tool(args(json!({"id": "test", "kind": "topic"})))
+        .unwrap_err();
     assert!(err.to_string().contains("label"));
 }
 
@@ -231,22 +195,15 @@ fn add_knowledge_node_requires_params() {
 /// THEN it returns an error
 #[test]
 fn add_knowledge_node_rejects_unknown_kind() {
-    let _guard = crate::test_support::env_guard();
-    let temp = tempfile::tempdir().unwrap();
-    let _home = crate::test_support::set_env_var("HOME", Some(temp.path().to_str().unwrap()));
+    let (_home, service) = service_in_temp_home();
 
-    let service = SkillService::new_with_ttl(Vec::new(), Duration::from_secs(1)).unwrap();
-
-    let args = json!({
-        "id": "test-node",
-        "kind": "banana",
-        "label": "Invalid kind"
-    })
-    .as_object()
-    .cloned()
-    .unwrap();
-
-    let err = service.add_knowledge_node_tool(args).unwrap_err();
+    let err = service
+        .add_knowledge_node_tool(args(json!({
+            "id": "test-node",
+            "kind": "banana",
+            "label": "Invalid kind"
+        })))
+        .unwrap_err();
     assert!(err.to_string().contains("Unknown node kind"));
 }
 
@@ -255,14 +212,9 @@ fn add_knowledge_node_rejects_unknown_kind() {
 /// THEN it returns stats with zero counts
 #[test]
 fn query_knowledge_graph_returns_stats() {
-    let _guard = crate::test_support::env_guard();
-    let temp = tempfile::tempdir().unwrap();
-    let _home = crate::test_support::set_env_var("HOME", Some(temp.path().to_str().unwrap()));
+    let (_home, service) = service_in_temp_home();
 
-    let service = SkillService::new_with_ttl(Vec::new(), Duration::from_secs(1)).unwrap();
-
-    let args = json!({}).as_object().cloned().unwrap();
-    let result = service.query_knowledge_graph_tool(args).unwrap();
+    let result = service.query_knowledge_graph_tool(args(json!({}))).unwrap();
     assert!(!result.is_error.unwrap_or(true));
 
     let structured = result.structured_content.unwrap();
@@ -279,35 +231,26 @@ fn query_knowledge_graph_returns_stats() {
 /// THEN an edge is created between them
 #[test]
 fn link_knowledge_creates_edge() {
-    let _guard = crate::test_support::env_guard();
-    let temp = tempfile::tempdir().unwrap();
-    let _home = crate::test_support::set_env_var("HOME", Some(temp.path().to_str().unwrap()));
-
-    let service = SkillService::new_with_ttl(Vec::new(), Duration::from_secs(1)).unwrap();
+    let (_home, service) = service_in_temp_home();
 
     // Add two nodes first
     let add = |id: &str, kind: &str, label: &str| {
-        let args = json!({"id": id, "kind": kind, "label": label})
-            .as_object()
-            .cloned()
+        service
+            .add_knowledge_node_tool(args(json!({"id": id, "kind": kind, "label": label})))
             .unwrap();
-        service.add_knowledge_node_tool(args).unwrap();
     };
     add("paper-1", "paper", "Async Rust Survey");
     add("topic-async", "topic", "Async Programming");
 
     // Link them
-    let args = json!({
-        "source_id": "paper-1",
-        "target_id": "topic-async",
-        "kind": "implements",
-        "weight": 0.9
-    })
-    .as_object()
-    .cloned()
-    .unwrap();
-
-    let result = service.link_knowledge_tool(args).unwrap();
+    let result = service
+        .link_knowledge_tool(args(json!({
+            "source_id": "paper-1",
+            "target_id": "topic-async",
+            "kind": "implements",
+            "weight": 0.9
+        })))
+        .unwrap();
     assert!(!result.is_error.unwrap_or(true));
 
     let structured = result.structured_content.unwrap();
@@ -316,11 +259,9 @@ fn link_knowledge_creates_edge() {
     assert_eq!(structured.get("kind").unwrap(), "implements");
 
     // Verify edge exists via query
-    let args = json!({"node_id": "paper-1", "direction": "from"})
-        .as_object()
-        .cloned()
+    let result = service
+        .query_knowledge_graph_tool(args(json!({"node_id": "paper-1", "direction": "from"})))
         .unwrap();
-    let result = service.query_knowledge_graph_tool(args).unwrap();
     let structured = result.structured_content.unwrap();
     let edges = structured.get("edges_from").unwrap().as_array().unwrap();
     assert_eq!(edges.len(), 1);
@@ -332,41 +273,25 @@ fn link_knowledge_creates_edge() {
 /// THEN it returns errors
 #[test]
 fn link_knowledge_requires_params() {
-    let _guard = crate::test_support::env_guard();
-    let temp = tempfile::tempdir().unwrap();
-    let _home = crate::test_support::set_env_var("HOME", Some(temp.path().to_str().unwrap()));
-
-    let service = SkillService::new_with_ttl(Vec::new(), Duration::from_secs(1)).unwrap();
+    let (_home, service) = service_in_temp_home();
 
     // Missing source_id
-    let args = json!({"target_id": "t", "kind": "cites"})
-        .as_object()
-        .cloned()
-        .unwrap();
     assert!(service
-        .link_knowledge_tool(args)
+        .link_knowledge_tool(args(json!({"target_id": "t", "kind": "cites"})))
         .unwrap_err()
         .to_string()
         .contains("source_id"));
 
     // Missing target_id
-    let args = json!({"source_id": "s", "kind": "cites"})
-        .as_object()
-        .cloned()
-        .unwrap();
     assert!(service
-        .link_knowledge_tool(args)
+        .link_knowledge_tool(args(json!({"source_id": "s", "kind": "cites"})))
         .unwrap_err()
         .to_string()
         .contains("target_id"));
 
     // Missing kind
-    let args = json!({"source_id": "s", "target_id": "t"})
-        .as_object()
-        .cloned()
-        .unwrap();
     assert!(service
-        .link_knowledge_tool(args)
+        .link_knowledge_tool(args(json!({"source_id": "s", "target_id": "t"})))
         .unwrap_err()
         .to_string()
         .contains("kind"));
@@ -377,22 +302,15 @@ fn link_knowledge_requires_params() {
 /// THEN it returns an error
 #[test]
 fn link_knowledge_rejects_unknown_edge_kind() {
-    let _guard = crate::test_support::env_guard();
-    let temp = tempfile::tempdir().unwrap();
-    let _home = crate::test_support::set_env_var("HOME", Some(temp.path().to_str().unwrap()));
+    let (_home, service) = service_in_temp_home();
 
-    let service = SkillService::new_with_ttl(Vec::new(), Duration::from_secs(1)).unwrap();
-
-    let args = json!({
-        "source_id": "a",
-        "target_id": "b",
-        "kind": "banana"
-    })
-    .as_object()
-    .cloned()
-    .unwrap();
-
-    let err = service.link_knowledge_tool(args).unwrap_err();
+    let err = service
+        .link_knowledge_tool(args(json!({
+            "source_id": "a",
+            "target_id": "b",
+            "kind": "banana"
+        })))
+        .unwrap_err();
     assert!(err.to_string().contains("Unknown edge kind"));
 }
 
@@ -405,23 +323,16 @@ fn link_knowledge_rejects_unknown_edge_kind() {
 /// THEN the paper is tracked
 #[test]
 fn track_citations_tracks_paper() {
-    let _guard = crate::test_support::env_guard();
-    let temp = tempfile::tempdir().unwrap();
-    let _home = crate::test_support::set_env_var("HOME", Some(temp.path().to_str().unwrap()));
+    let (_home, service) = service_in_temp_home();
 
-    let service = SkillService::new_with_ttl(Vec::new(), Duration::from_secs(1)).unwrap();
-
-    let args = json!({
-        "paper_id": "paper-001",
-        "action": "track",
-        "title": "Async Rust Patterns",
-        "doi": "10.1234/async-rust"
-    })
-    .as_object()
-    .cloned()
-    .unwrap();
-
-    let result = service.track_citations_tool(args).unwrap();
+    let result = service
+        .track_citations_tool(args(json!({
+            "paper_id": "paper-001",
+            "action": "track",
+            "title": "Async Rust Patterns",
+            "doi": "10.1234/async-rust"
+        })))
+        .unwrap();
     assert!(!result.is_error.unwrap_or(true));
 
     let structured = result.structured_content.unwrap();
@@ -429,61 +340,16 @@ fn track_citations_tracks_paper() {
     assert_eq!(structured.get("paper_id").unwrap(), "paper-001");
 }
 
-/// GIVEN a tracked paper with no citations
-/// WHEN track_citations_tool is called with action=forward
-/// THEN it returns an empty citations list
-#[test]
-fn track_citations_forward_empty() {
-    let _guard = crate::test_support::env_guard();
-    let temp = tempfile::tempdir().unwrap();
-    let _home = crate::test_support::set_env_var("HOME", Some(temp.path().to_str().unwrap()));
-
-    let service = SkillService::new_with_ttl(Vec::new(), Duration::from_secs(1)).unwrap();
-
-    // Track a paper first
-    let args = json!({
-        "paper_id": "paper-002",
-        "action": "track",
-        "title": "Test Paper"
-    })
-    .as_object()
-    .cloned()
-    .unwrap();
-    service.track_citations_tool(args).unwrap();
-
-    // Query forward citations
-    let args = json!({
-        "paper_id": "paper-002",
-        "action": "forward"
-    })
-    .as_object()
-    .cloned()
-    .unwrap();
-
-    let result = service.track_citations_tool(args).unwrap();
-    assert!(!result.is_error.unwrap_or(true));
-
-    let structured = result.structured_content.unwrap();
-    assert_eq!(structured.get("count").unwrap(), 0);
-    assert_eq!(structured.get("direction").unwrap(), "forward");
-}
-
 /// GIVEN missing required parameters
 /// WHEN track_citations_tool is called
 /// THEN it returns errors
 #[test]
 fn track_citations_requires_paper_id() {
-    let _guard = crate::test_support::env_guard();
-    let temp = tempfile::tempdir().unwrap();
-    let _home = crate::test_support::set_env_var("HOME", Some(temp.path().to_str().unwrap()));
+    let (_home, service) = service_in_temp_home();
 
-    let service = SkillService::new_with_ttl(Vec::new(), Duration::from_secs(1)).unwrap();
-
-    let args = json!({"action": "track", "title": "No ID"})
-        .as_object()
-        .cloned()
-        .unwrap();
-    let err = service.track_citations_tool(args).unwrap_err();
+    let err = service
+        .track_citations_tool(args(json!({"action": "track", "title": "No ID"})))
+        .unwrap_err();
     assert!(err.to_string().contains("paper_id"));
 }
 
@@ -492,21 +358,14 @@ fn track_citations_requires_paper_id() {
 /// THEN it returns an error about missing title
 #[test]
 fn track_citations_track_requires_title() {
-    let _guard = crate::test_support::env_guard();
-    let temp = tempfile::tempdir().unwrap();
-    let _home = crate::test_support::set_env_var("HOME", Some(temp.path().to_str().unwrap()));
+    let (_home, service) = service_in_temp_home();
 
-    let service = SkillService::new_with_ttl(Vec::new(), Duration::from_secs(1)).unwrap();
-
-    let args = json!({
-        "paper_id": "paper-003",
-        "action": "track"
-    })
-    .as_object()
-    .cloned()
-    .unwrap();
-
-    let err = service.track_citations_tool(args).unwrap_err();
+    let err = service
+        .track_citations_tool(args(json!({
+            "paper_id": "paper-003",
+            "action": "track"
+        })))
+        .unwrap_err();
     assert!(err.to_string().contains("title"));
 }
 
@@ -515,21 +374,14 @@ fn track_citations_track_requires_title() {
 /// THEN it returns an error
 #[test]
 fn track_citations_rejects_unknown_action() {
-    let _guard = crate::test_support::env_guard();
-    let temp = tempfile::tempdir().unwrap();
-    let _home = crate::test_support::set_env_var("HOME", Some(temp.path().to_str().unwrap()));
+    let (_home, service) = service_in_temp_home();
 
-    let service = SkillService::new_with_ttl(Vec::new(), Duration::from_secs(1)).unwrap();
-
-    let args = json!({
-        "paper_id": "paper-004",
-        "action": "explode"
-    })
-    .as_object()
-    .cloned()
-    .unwrap();
-
-    let err = service.track_citations_tool(args).unwrap_err();
+    let err = service
+        .track_citations_tool(args(json!({
+            "paper_id": "paper-004",
+            "action": "explode"
+        })))
+        .unwrap_err();
     assert!(err.to_string().contains("Unknown action"));
 }
 
@@ -582,14 +434,11 @@ fn research_tool_schemas_have_correct_required_fields() {
     assert!(required.contains(&json!("target_id")));
     assert!(required.contains(&json!("kind")));
 
-    // track-citations requires only "paper_id" (T4: title is optional, only needed for track action)
+    // track-citations requires "paper_id", "title"
     let schema = tool_map["track-citations"].input_schema.as_ref();
     let required = schema.get("required").unwrap().as_array().unwrap();
     assert!(required.contains(&json!("paper_id")));
-    assert!(
-        !required.contains(&json!("title")),
-        "title should not be in required; only needed for action=track"
-    );
+    assert!(required.contains(&json!("title")));
 
     // resolve-contradiction requires "improve", "degrades"
     let schema = tool_map["resolve-contradiction"].input_schema.as_ref();
@@ -639,22 +488,19 @@ fn research_tools_has_all_expected_names() {
 /// THEN it returns matching nodes
 #[test]
 fn query_knowledge_graph_search_by_query() {
-    let _guard = crate::test_support::env_guard();
-    let temp = tempfile::tempdir().unwrap();
-    let _home = crate::test_support::set_env_var("HOME", Some(temp.path().to_str().unwrap()));
-
-    let service = SkillService::new_with_ttl(Vec::new(), Duration::from_secs(1)).unwrap();
+    let (_home, service) = service_in_temp_home();
 
     // Add a node
-    let args = json!({"id": "topic-search-test", "kind": "topic", "label": "Searchable Topic"})
-        .as_object()
-        .cloned()
+    service
+        .add_knowledge_node_tool(args(
+            json!({"id": "topic-search-test", "kind": "topic", "label": "Searchable Topic"}),
+        ))
         .unwrap();
-    service.add_knowledge_node_tool(args).unwrap();
 
     // Search by query
-    let args = json!({"query": "Searchable"}).as_object().cloned().unwrap();
-    let result = service.query_knowledge_graph_tool(args).unwrap();
+    let result = service
+        .query_knowledge_graph_tool(args(json!({"query": "Searchable"})))
+        .unwrap();
     assert!(!result.is_error.unwrap_or(true));
 
     let structured = result.structured_content.unwrap();
@@ -668,30 +514,24 @@ fn query_knowledge_graph_search_by_query() {
 /// THEN it filters by kind
 #[test]
 fn query_knowledge_graph_search_with_kind_filter() {
-    let _guard = crate::test_support::env_guard();
-    let temp = tempfile::tempdir().unwrap();
-    let _home = crate::test_support::set_env_var("HOME", Some(temp.path().to_str().unwrap()));
+    let (_home, service) = service_in_temp_home();
 
-    let service = SkillService::new_with_ttl(Vec::new(), Duration::from_secs(1)).unwrap();
-
-    let args = json!({"id": "paper-filter", "kind": "paper", "label": "Filter Test Paper"})
-        .as_object()
-        .cloned()
+    service
+        .add_knowledge_node_tool(args(
+            json!({"id": "paper-filter", "kind": "paper", "label": "Filter Test Paper"}),
+        ))
         .unwrap();
-    service.add_knowledge_node_tool(args).unwrap();
 
-    let args = json!({"id": "topic-filter", "kind": "topic", "label": "Filter Test Topic"})
-        .as_object()
-        .cloned()
+    service
+        .add_knowledge_node_tool(args(
+            json!({"id": "topic-filter", "kind": "topic", "label": "Filter Test Topic"}),
+        ))
         .unwrap();
-    service.add_knowledge_node_tool(args).unwrap();
 
     // Search with kind=paper filter
-    let args = json!({"query": "Filter", "kind": "paper"})
-        .as_object()
-        .cloned()
+    let result = service
+        .query_knowledge_graph_tool(args(json!({"query": "Filter", "kind": "paper"})))
         .unwrap();
-    let result = service.query_knowledge_graph_tool(args).unwrap();
     let structured = result.structured_content.unwrap();
     let nodes = structured.get("nodes").unwrap().as_array().unwrap();
 
@@ -705,64 +545,15 @@ fn query_knowledge_graph_search_with_kind_filter() {
 /// THEN it returns an error (I3)
 #[test]
 fn query_knowledge_graph_rejects_unknown_kind() {
-    let _guard = crate::test_support::env_guard();
-    let temp = tempfile::tempdir().unwrap();
-    let _home = crate::test_support::set_env_var("HOME", Some(temp.path().to_str().unwrap()));
+    let (_home, service) = service_in_temp_home();
 
-    let service = SkillService::new_with_ttl(Vec::new(), Duration::from_secs(1)).unwrap();
-
-    let args = json!({"query": "anything", "kind": "banana"})
-        .as_object()
-        .cloned()
-        .unwrap();
-    let err = service.query_knowledge_graph_tool(args).unwrap_err();
+    let err = service
+        .query_knowledge_graph_tool(args(json!({"query": "anything", "kind": "banana"})))
+        .unwrap_err();
     assert!(
         err.to_string().contains("Unknown node kind"),
         "Should reject unknown kind, got: {err}"
     );
-}
-
-// -------------------------------------------------------------------------
-// T3: track_citations_tool backward action
-// -------------------------------------------------------------------------
-
-/// GIVEN a tracked paper
-/// WHEN track_citations_tool is called with action=backward
-/// THEN it returns backward citations (empty for new paper)
-#[test]
-fn track_citations_backward_empty() {
-    let _guard = crate::test_support::env_guard();
-    let temp = tempfile::tempdir().unwrap();
-    let _home = crate::test_support::set_env_var("HOME", Some(temp.path().to_str().unwrap()));
-
-    let service = SkillService::new_with_ttl(Vec::new(), Duration::from_secs(1)).unwrap();
-
-    // Track a paper first
-    let args = json!({
-        "paper_id": "paper-back-001",
-        "action": "track",
-        "title": "Backward Test Paper"
-    })
-    .as_object()
-    .cloned()
-    .unwrap();
-    service.track_citations_tool(args).unwrap();
-
-    // Query backward citations
-    let args = json!({
-        "paper_id": "paper-back-001",
-        "action": "backward"
-    })
-    .as_object()
-    .cloned()
-    .unwrap();
-
-    let result = service.track_citations_tool(args).unwrap();
-    assert!(!result.is_error.unwrap_or(true));
-
-    let structured = result.structured_content.unwrap();
-    assert_eq!(structured.get("count").unwrap(), 0);
-    assert_eq!(structured.get("direction").unwrap(), "backward");
 }
 
 // -------------------------------------------------------------------------
@@ -774,19 +565,13 @@ fn track_citations_backward_empty() {
 /// THEN all are accepted
 #[test]
 fn link_knowledge_accepts_all_edge_kinds() {
-    let _guard = crate::test_support::env_guard();
-    let temp = tempfile::tempdir().unwrap();
-    let _home = crate::test_support::set_env_var("HOME", Some(temp.path().to_str().unwrap()));
-
-    let service = SkillService::new_with_ttl(Vec::new(), Duration::from_secs(1)).unwrap();
+    let (_home, service) = service_in_temp_home();
 
     // Add source and target nodes
     let add = |id: &str| {
-        let args = json!({"id": id, "kind": "topic", "label": id})
-            .as_object()
-            .cloned()
+        service
+            .add_knowledge_node_tool(args(json!({"id": id, "kind": "topic", "label": id})))
             .unwrap();
-        service.add_knowledge_node_tool(args).unwrap();
     };
     add("src-node");
     add("tgt-cites");
@@ -811,16 +596,11 @@ fn link_knowledge_accepts_all_edge_kinds() {
     ];
 
     for (kind, target) in all_kinds.iter().zip(targets.iter()) {
-        let args = json!({
+        let result = service.link_knowledge_tool(args(json!({
             "source_id": "src-node",
             "target_id": target,
             "kind": kind,
-        })
-        .as_object()
-        .cloned()
-        .unwrap();
-
-        let result = service.link_knowledge_tool(args);
+        })));
         assert!(
             result.is_ok(),
             "Edge kind '{}' should be accepted, got: {:?}",
@@ -835,43 +615,35 @@ fn link_knowledge_accepts_all_edge_kinds() {
 /// THEN only incoming edges are returned
 #[test]
 fn query_knowledge_graph_direction_to() {
-    let _guard = crate::test_support::env_guard();
-    let temp = tempfile::tempdir().unwrap();
-    let _home = crate::test_support::set_env_var("HOME", Some(temp.path().to_str().unwrap()));
-
-    let service = SkillService::new_with_ttl(Vec::new(), Duration::from_secs(1)).unwrap();
+    let (_home, service) = service_in_temp_home();
 
     let add = |id: &str| {
-        let args = json!({"id": id, "kind": "topic", "label": id})
-            .as_object()
-            .cloned()
+        service
+            .add_knowledge_node_tool(args(json!({"id": id, "kind": "topic", "label": id})))
             .unwrap();
-        service.add_knowledge_node_tool(args).unwrap();
     };
     add("center");
     add("outgoing-target");
     add("incoming-source");
 
     // center -> outgoing-target
-    let args = json!({"source_id": "center", "target_id": "outgoing-target", "kind": "cites"})
-        .as_object()
-        .cloned()
+    service
+        .link_knowledge_tool(args(
+            json!({"source_id": "center", "target_id": "outgoing-target", "kind": "cites"}),
+        ))
         .unwrap();
-    service.link_knowledge_tool(args).unwrap();
 
     // incoming-source -> center
-    let args = json!({"source_id": "incoming-source", "target_id": "center", "kind": "extends"})
-        .as_object()
-        .cloned()
+    service
+        .link_knowledge_tool(args(
+            json!({"source_id": "incoming-source", "target_id": "center", "kind": "extends"}),
+        ))
         .unwrap();
-    service.link_knowledge_tool(args).unwrap();
 
     // Query with direction="to", should get only incoming edges
-    let args = json!({"node_id": "center", "direction": "to"})
-        .as_object()
-        .cloned()
+    let result = service
+        .query_knowledge_graph_tool(args(json!({"node_id": "center", "direction": "to"})))
         .unwrap();
-    let result = service.query_knowledge_graph_tool(args).unwrap();
     let structured = result.structured_content.unwrap();
 
     let edges_from = structured.get("edges_from").unwrap().as_array().unwrap();
@@ -1126,7 +898,7 @@ fn fetch_pdf_serves_a_cached_pdf_without_calling_unpaywall() {
         .enable_all()
         .build()
         .unwrap()
-        .block_on(service.fetch_pdf_tool(json!({"doi": doi}).as_object().cloned().unwrap()))
+        .block_on(service.fetch_pdf_tool(args(json!({"doi": doi}))))
         .expect("a cached PDF needs no network");
     let structured = result.structured_content.unwrap();
     assert_eq!(structured["cached"], true);

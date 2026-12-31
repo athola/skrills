@@ -10,7 +10,6 @@ use anyhow::{anyhow, Context as _, Result};
 use async_trait::async_trait;
 use reqwest::RequestBuilder;
 use serde_json::{json, Value};
-use time::OffsetDateTime;
 use tokio::task::AbortHandle;
 
 use crate::store::{
@@ -20,9 +19,6 @@ use crate::store::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AdapterCapabilities {
     pub supports_schema: bool,
-    pub supports_async: bool,
-    pub supports_tracing: bool,
-    pub supports_secure_transcript: bool,
 }
 
 #[async_trait]
@@ -31,18 +27,9 @@ pub trait BackendAdapter: Send + Sync {
     fn capabilities(&self) -> AdapterCapabilities;
     async fn list_templates(&self) -> Result<Vec<SubagentTemplate>>;
     async fn run(&self, request: RunRequest, store: Arc<dyn RunStore>) -> Result<RunId>;
-    /// The run's status. The store answers; adapters need not override.
-    async fn status(&self, run_id: RunId, store: Arc<dyn RunStore>) -> Result<Option<RunStatus>> {
-        store.status(run_id).await
-    }
     /// Marks the run canceled. Adapters with something to kill override it.
     async fn stop(&self, run_id: RunId, store: Arc<dyn RunStore>) -> Result<bool> {
         store.stop(run_id).await
-    }
-    /// Statuses of the newest `limit` runs.
-    async fn history(&self, limit: usize, store: Arc<dyn RunStore>) -> Result<Vec<RunStatus>> {
-        let runs = store.history(limit).await?;
-        Ok(runs.into_iter().map(|r| r.status).collect())
     }
 }
 
@@ -102,14 +89,7 @@ where
 {
     let run_id = store.create_run(request.clone()).await?;
     if let Err(err) = store
-        .update_status(
-            run_id,
-            RunStatus {
-                state: RunState::Running,
-                message: Some(running_message.into()),
-                updated_at: OffsetDateTime::now_utc(),
-            },
-        )
+        .update_status(run_id, RunStatus::now(RunState::Running, running_message))
         .await
     {
         // No task will run, so the run must not stay unfinished (and
@@ -118,11 +98,7 @@ where
         if let Err(e) = store
             .update_status(
                 run_id,
-                RunStatus {
-                    state: RunState::Failed,
-                    message: Some(format!("could not start: {err}")),
-                    updated_at: OffsetDateTime::now_utc(),
-                },
+                RunStatus::now(RunState::Failed, format!("could not start: {err}")),
             )
             .await
         {
@@ -141,25 +117,14 @@ where
             if let Err(e) = task_store
                 .append_event(
                     run_id,
-                    RunEvent {
-                        ts: OffsetDateTime::now_utc(),
-                        kind: "error".into(),
-                        data: Some(json!({"message": err.to_string()})),
-                    },
+                    RunEvent::now("error", Some(json!({"message": err.to_string()}))),
                 )
                 .await
             {
                 tracing::warn!(error = %e, %run_id, "failed to record error event");
             }
             if let Err(e) = task_store
-                .update_status(
-                    run_id,
-                    RunStatus {
-                        state: RunState::Failed,
-                        message: Some(err.to_string()),
-                        updated_at: OffsetDateTime::now_utc(),
-                    },
-                )
+                .update_status(run_id, RunStatus::now(RunState::Failed, err.to_string()))
                 .await
             {
                 tracing::warn!(error = %e, %run_id, "failed to mark run as failed");
@@ -178,11 +143,7 @@ where
             if let Err(e) = store
                 .update_status(
                     run_id,
-                    RunStatus {
-                        state: RunState::Failed,
-                        message: Some("internal error: task panicked".into()),
-                        updated_at: OffsetDateTime::now_utc(),
-                    },
+                    RunStatus::now(RunState::Failed, "internal error: task panicked"),
                 )
                 .await
             {
@@ -242,26 +203,12 @@ pub(crate) async fn run_http_adapter(
         extract_stop_reason,
     } = *provider;
     store
-        .append_event(
-            run_id,
-            RunEvent {
-                ts: OffsetDateTime::now_utc(),
-                kind: "start".into(),
-                data: None,
-            },
-        )
+        .append_event(run_id, RunEvent::now("start", None))
         .await?;
 
     if api_key.is_empty() {
         store
-            .update_status(
-                run_id,
-                RunStatus {
-                    state: RunState::Failed,
-                    message: Some(api_key_error.into()),
-                    updated_at: OffsetDateTime::now_utc(),
-                },
-            )
+            .update_status(run_id, RunStatus::now(RunState::Failed, api_key_error))
             .await?;
         return Err(anyhow!("{}", api_key_error));
     }
@@ -274,14 +221,7 @@ pub(crate) async fn run_http_adapter(
             skrills_state::OfflineSource::Switch
         );
         store
-            .update_status(
-                run_id,
-                RunStatus {
-                    state: RunState::Failed,
-                    message: Some(refusal.clone()),
-                    updated_at: OffsetDateTime::now_utc(),
-                },
-            )
+            .update_status(run_id, RunStatus::now(RunState::Failed, refusal.clone()))
             .await?;
         return Err(anyhow!(refusal));
     }
@@ -303,24 +243,10 @@ pub(crate) async fn run_http_adapter(
             .unwrap_or(&format!("{} call failed", error_label.to_lowercase()))
             .to_string();
         store
-            .append_event(
-                run_id,
-                RunEvent {
-                    ts: OffsetDateTime::now_utc(),
-                    kind: "error".into(),
-                    data: Some(parsed.clone()),
-                },
-            )
+            .append_event(run_id, RunEvent::now("error", Some(parsed.clone())))
             .await?;
         store
-            .update_status(
-                run_id,
-                RunStatus {
-                    state: RunState::Failed,
-                    message: Some(msg.clone()),
-                    updated_at: OffsetDateTime::now_utc(),
-                },
-            )
+            .update_status(run_id, RunStatus::now(RunState::Failed, msg.clone()))
             .await?;
         return Err(anyhow!(msg));
     }
@@ -334,32 +260,30 @@ pub(crate) async fn run_http_adapter(
     store
         .append_event(
             run_id,
-            RunEvent {
-                ts: OffsetDateTime::now_utc(),
-                kind: "completion".into(),
-                data: Some(json!({
+            RunEvent::now(
+                "completion",
+                Some(json!({
                     "text": completion,
                     "stop_reason": stop_reason,
                     "truncated": truncated,
                 })),
-            },
+            ),
         )
         .await?;
 
     store
         .update_status(
             run_id,
-            RunStatus {
-                state: RunState::Succeeded,
-                message: Some(if body_truncated {
+            RunStatus::now(
+                RunState::Succeeded,
+                if body_truncated {
                     format!("completed (truncated: response body over {MAX_HTTP_BODY_BYTES} bytes)")
                 } else if truncated {
                     format!("completed (truncated: {truncated_reason})")
                 } else {
                     "completed".into()
-                }),
-                updated_at: OffsetDateTime::now_utc(),
-            },
+                },
+            ),
         )
         .await?;
     Ok(())
@@ -390,15 +314,7 @@ mod tests {
     }
 
     fn request(backend: BackendKind) -> RunRequest {
-        RunRequest {
-            backend,
-            prompt: "hello".into(),
-            template_id: None,
-            output_schema: None,
-            async_mode: false,
-            tracing: false,
-            model: None,
-        }
+        RunRequest::new(backend, "hello")
     }
 
     async fn wait_done(store: &Arc<dyn RunStore>, run_id: RunId) -> RunRecord {
@@ -774,7 +690,6 @@ mod tests {
                 .unwrap();
         let caps = adapter.capabilities();
         assert!(caps.supports_schema);
-        assert!(caps.supports_async);
         let store: Arc<dyn RunStore> = Arc::new(MemRunStore::new());
         let run_id = store
             .create_run(request(BackendKind::Claude))
@@ -782,12 +697,7 @@ mod tests {
             .unwrap();
 
         assert!(adapter.stop(run_id, store.clone()).await.unwrap());
-        let status = adapter
-            .status(run_id, store.clone())
-            .await
-            .unwrap()
-            .unwrap();
+        let status = store.status(run_id).await.unwrap().unwrap();
         assert_eq!(status.state, RunState::Canceled);
-        assert_eq!(adapter.history(5, store).await.unwrap().len(), 1);
     }
 }

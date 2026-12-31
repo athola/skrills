@@ -822,9 +822,7 @@ impl SkillService {
         &self,
         args: JsonMap<String, Value>,
     ) -> Result<CallToolResult> {
-        use skrills_sync::{
-            create_adapter, CopilotAdapter, Platform, SyncOrchestrator, SyncParams,
-        };
+        use skrills_sync::{Platform, SyncParams};
 
         let to = args.get("to").and_then(|v| v.as_str()).unwrap_or("claude");
         let dry_run = bool_arg(Some(&args), "dry_run")?;
@@ -843,20 +841,7 @@ impl SkillService {
         };
 
         let to = check_sync_peer("to", to, &[Platform::Claude, Platform::Codex])?;
-        let report = SyncOrchestrator::new(CopilotAdapter::new()?, create_adapter(to)?)
-            .with_default_snapshots()
-            .with_default_sync_state()
-            .sync(&params)?;
-
-        let succeeded = report.success;
-        let content = vec![ContentBlock::text(report.summary.clone())];
-        let structured = Some(json!({
-            "from": "copilot",
-            "to": to,
-            "dry_run": dry_run,
-            "report": report
-        }));
-        Ok(tool_result(succeeded, content, structured))
+        run_peer_sync(Platform::Copilot, to, &params)
     }
 
     /// Sync to GitHub Copilot CLI from Claude, Codex, or Cursor.
@@ -874,9 +859,7 @@ impl SkillService {
         &self,
         args: JsonMap<String, Value>,
     ) -> Result<CallToolResult> {
-        use skrills_sync::{
-            create_source_adapter, CopilotAdapter, Platform, SyncOrchestrator, SyncParams,
-        };
+        use skrills_sync::{Platform, SyncParams};
 
         let from = args
             .get("from")
@@ -902,23 +885,7 @@ impl SkillService {
             from,
             &[Platform::Claude, Platform::Codex, Platform::Cursor],
         )?;
-        let report = SyncOrchestrator::new(
-            create_source_adapter(from, &params)?,
-            CopilotAdapter::new()?,
-        )
-        .with_default_snapshots()
-        .with_default_sync_state()
-        .sync(&params)?;
-
-        let succeeded = report.success;
-        let content = vec![ContentBlock::text(report.summary.clone())];
-        let structured = Some(json!({
-            "from": from,
-            "to": "copilot",
-            "dry_run": dry_run,
-            "report": report
-        }));
-        Ok(tool_result(succeeded, content, structured))
+        run_peer_sync(from, Platform::Copilot, &params)
     }
 
     /// Sync from Cursor IDE to Claude, Codex, or Copilot.
@@ -926,7 +893,7 @@ impl SkillService {
         &self,
         args: JsonMap<String, Value>,
     ) -> Result<CallToolResult> {
-        use skrills_sync::{create_adapter, CursorAdapter, Platform, SyncOrchestrator, SyncParams};
+        use skrills_sync::{Platform, SyncParams};
 
         let to = args.get("to").and_then(|v| v.as_str()).unwrap_or("claude");
         let dry_run = bool_arg(Some(&args), "dry_run")?;
@@ -949,20 +916,7 @@ impl SkillService {
             to,
             &[Platform::Claude, Platform::Codex, Platform::Copilot],
         )?;
-        let report = SyncOrchestrator::new(CursorAdapter::new()?, create_adapter(to)?)
-            .with_default_snapshots()
-            .with_default_sync_state()
-            .sync(&params)?;
-
-        let succeeded = report.success;
-        let content = vec![ContentBlock::text(report.summary.clone())];
-        let structured = Some(json!({
-            "from": "cursor",
-            "to": to,
-            "dry_run": dry_run,
-            "report": report
-        }));
-        Ok(tool_result(succeeded, content, structured))
+        run_peer_sync(Platform::Cursor, to, &params)
     }
 
     /// Sync to Cursor IDE from Claude, Codex, or Copilot.
@@ -970,9 +924,7 @@ impl SkillService {
         &self,
         args: JsonMap<String, Value>,
     ) -> Result<CallToolResult> {
-        use skrills_sync::{
-            create_source_adapter, CursorAdapter, Platform, SyncOrchestrator, SyncParams,
-        };
+        use skrills_sync::{Platform, SyncParams};
 
         let from = args
             .get("from")
@@ -999,22 +951,7 @@ impl SkillService {
             exclude_plugins: skrills_sync::excluded_plugins(),
             ..Default::default()
         };
-
-        let report =
-            SyncOrchestrator::new(create_source_adapter(from, &params)?, CursorAdapter::new()?)
-                .with_default_snapshots()
-                .with_default_sync_state()
-                .sync(&params)?;
-
-        let succeeded = report.success;
-        let content = vec![ContentBlock::text(report.summary.clone())];
-        let structured = Some(json!({
-            "from": from,
-            "to": "cursor",
-            "dry_run": dry_run,
-            "report": report
-        }));
-        Ok(tool_result(succeeded, content, structured))
+        run_peer_sync(from, Platform::Cursor, &params)
     }
 
     /// Syncs skills between Claude, Codex, Copilot, and Cursor.
@@ -1072,6 +1009,24 @@ impl SkillService {
         }));
         Ok(tool_result(succeeded, content, structured))
     }
+}
+
+/// Runs a `sync-from-*` or `sync-to-*` tool and builds its result.
+fn run_peer_sync(
+    from: skrills_sync::Platform,
+    to: skrills_sync::Platform,
+    params: &skrills_sync::SyncParams,
+) -> Result<CallToolResult> {
+    let report = skrills_sync::sync_between(from, to, params)?;
+    let succeeded = report.success;
+    let content = vec![ContentBlock::text(report.summary.clone())];
+    let structured = Some(json!({
+        "from": from,
+        "to": to,
+        "dry_run": params.dry_run,
+        "report": report
+    }));
+    Ok(tool_result(succeeded, content, structured))
 }
 
 /// Refuse a sync peer this tool does not handle instead of quietly treating it

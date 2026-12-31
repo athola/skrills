@@ -139,13 +139,6 @@ impl ColdWindowState {
         self.acked_warnings.insert(fingerprint.into())
     }
 
-    /// Re-arm a warning fingerprint so a future re-trigger surfaces
-    /// again (used when alert history clears via policy).
-    pub fn unack_warning(&mut self, fingerprint: &str) -> bool {
-        self.rung_warnings.remove(fingerprint);
-        self.acked_warnings.remove(fingerprint)
-    }
-
     /// Visible alerts after applying ack filters and sorting them
     /// by tier (Warning first) then by `fired_at_ms` descending.
     pub fn visible_alerts(&self) -> Vec<&Alert> {
@@ -161,12 +154,7 @@ impl ColdWindowState {
                 _ => !self.acked_non_warnings.contains(&a.fingerprint),
             })
             .collect();
-        visible.sort_by(|a, b| {
-            a.severity
-                .rank()
-                .cmp(&b.severity.rank())
-                .then(b.fired_at_ms.cmp(&a.fired_at_ms))
-        });
+        visible.sort_by(|a, b| a.display_order(b));
         visible
     }
 
@@ -285,15 +273,6 @@ mod tests {
     }
 
     #[test]
-    fn unack_after_ringing_lets_the_warning_ring_again() {
-        let mut s = ColdWindowState::new();
-        assert!(s.ingest(snapshot(1, vec![alert("w1", Severity::Warning, 100)])));
-        s.ack_warning("w1");
-        s.unack_warning("w1");
-        assert!(s.ingest(snapshot(2, vec![alert("w1", Severity::Warning, 100)])));
-    }
-
-    #[test]
     fn master_ack_clears_non_warnings_only() {
         let mut s = ColdWindowState::new();
         let snap = snapshot(
@@ -335,16 +314,6 @@ mod tests {
         let mut s = ColdWindowState::new();
         assert!(s.ack_warning("w1"));
         assert!(!s.ack_warning("w1"));
-    }
-
-    #[test]
-    fn unack_warning_re_arms_fingerprint() {
-        let mut s = ColdWindowState::new();
-        s.ack_warning("w1");
-        assert!(s.unack_warning("w1"));
-        let snap = snapshot(1, vec![alert("w1", Severity::Warning, 100)]);
-        let bell = s.ingest(snap);
-        assert!(bell);
     }
 
     #[test]

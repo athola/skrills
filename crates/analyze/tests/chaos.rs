@@ -22,7 +22,6 @@
 
 use skrills_analyze::cold_window::alert::LayeredAlertPolicy;
 use skrills_analyze::cold_window::cadence::LoadAwareCadence;
-use skrills_analyze::cold_window::diff::FieldwiseDiff;
 use skrills_analyze::cold_window::engine::{default_hint_scorer, ColdWindowEngine, TickInput};
 use skrills_snapshot::{BudgetCeiling, Fingerprint, TokenEntry, TokenLedger, WindowSnapshot};
 use skrills_test_utils::cold_window_fixtures::{chaos_sequence, WindowSnapshotBuilder};
@@ -61,14 +60,13 @@ fn monotonic_ramp_emits_at_most_one_alert_per_tier() {
     // Monotonic ramp through tiers: each tier's fingerprint must
     // fire at most once. Hysteresis prevents downgrade-flapping.
     let engine = ColdWindowEngine::with_strategies(
-        Box::new(LoadAwareCadence::new()),
+        LoadAwareCadence::new(),
         Box::new(
             LayeredAlertPolicy::new(BudgetCeiling::new(80_000))
                 .try_with_min_dwell(2)
                 .unwrap(),
         ),
         default_hint_scorer(),
-        Box::new(FieldwiseDiff::new()),
     );
 
     let mut fire_counts: std::collections::HashMap<Fingerprint, usize> = Default::default();
@@ -135,14 +133,13 @@ fn monotonic_ramp_emits_at_most_one_alert_per_tier() {
 /// Per-fingerprint inactive-to-active transitions over the stream.
 fn transitions_for(stream: Vec<WindowSnapshot>) -> std::collections::HashMap<Fingerprint, usize> {
     let engine = ColdWindowEngine::with_strategies(
-        Box::new(LoadAwareCadence::new()),
+        LoadAwareCadence::new(),
         Box::new(
             LayeredAlertPolicy::new(BudgetCeiling::new(80_000))
                 .try_with_min_dwell(2)
                 .unwrap(),
         ),
         default_hint_scorer(),
-        Box::new(FieldwiseDiff::new()),
     );
     let mut transitions: std::collections::HashMap<Fingerprint, usize> = Default::default();
     let mut last_active: std::collections::HashSet<Fingerprint> = Default::default();
@@ -191,14 +188,13 @@ fn chaos_stream_eventually_fires_at_least_one_alert() {
     // alert pipeline never fires on a chaos stream that walks
     // through every tier.
     let engine = ColdWindowEngine::with_strategies(
-        Box::new(LoadAwareCadence::new()),
+        LoadAwareCadence::new(),
         Box::new(
             LayeredAlertPolicy::new(BudgetCeiling::new(80_000))
                 .try_with_min_dwell(2)
                 .unwrap(),
         ),
         default_hint_scorer(),
-        Box::new(FieldwiseDiff::new()),
     );
 
     let mut any_alert = false;
@@ -226,7 +222,7 @@ fn alert_severities_progress_monotonically_in_chaos_stream() {
     // This guards against a regression that would emit a Warning
     // before its prerequisite Caution has cleared min-dwell.
     let engine = ColdWindowEngine::with_strategies(
-        Box::new(LoadAwareCadence::new()),
+        LoadAwareCadence::new(),
         // min_dwell 1 to keep the test fast; SC7 still holds because
         // hysteresis bands remain in effect.
         Box::new(
@@ -235,7 +231,6 @@ fn alert_severities_progress_monotonically_in_chaos_stream() {
                 .unwrap(),
         ),
         default_hint_scorer(),
-        Box::new(FieldwiseDiff::new()),
     );
 
     let mut first_seen: std::collections::HashMap<String, usize> = Default::default();

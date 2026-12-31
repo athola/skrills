@@ -22,7 +22,6 @@ pub fn run_schema() -> Arc<JsonObject> {
             "template_id": {"type": "string", "description": "A template id from list-subagents for the selected backend; any other id is rejected"},
             "output_schema": {"type": "object", "description": "JSON schema for structured output; API runs only, rejected for a CLI run"},
             "tracing": {"type": "boolean"},
-            "stream": {"type": "boolean"},
             "timeout_ms": {"type": "integer", "minimum": 1, "maximum": 300000, "description": "CLI runs only; rejected for a run that goes to an API"}
         }
     })))
@@ -426,11 +425,6 @@ mod tests {
                 props.get("tracing").and_then(|p| p.get("type")),
                 Some(&serde_json::json!("boolean")),
                 "tracing should be boolean type"
-            );
-            assert_eq!(
-                props.get("stream").and_then(|p| p.get("type")),
-                Some(&serde_json::json!("boolean")),
-                "stream should be boolean type"
             );
 
             // Verify integer types

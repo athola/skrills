@@ -15,9 +15,6 @@
 //! | GET | `/api/metrics/validation/:skill` | Get validation history for a skill |
 //! | GET | `/api/metrics/sync` | Get recent sync event history |
 //! | GET | `/api/metrics/sync/summary` | Get sync summary statistics |
-//! | GET | `/api/metrics/rules/analytics` | Get overall rule analytics summary |
-//! | GET | `/api/metrics/rules/top` | Get top rules by trigger count |
-//! | GET | `/api/metrics/rules/:rule` | Get effectiveness for a specific rule |
 //!
 //! ## Response Format
 //!
@@ -28,9 +25,8 @@ use serde::Serialize;
 use std::sync::Arc;
 
 use skrills_metrics::{
-    AnalyticsSummary, MetricEvent, MetricsCollector, RuleAnalyticsSummary, RuleEffectiveness,
-    SkillLoadReport, SkillStats, SyncDetail, SyncSummary, TopSkill, ValidationDetail,
-    ValidationSummary,
+    AnalyticsSummary, MetricEvent, MetricsCollector, SkillLoadReport, SkillStats, SyncDetail,
+    SyncSummary, TopSkill, ValidationDetail, ValidationSummary,
 };
 
 /// Metrics API state.
@@ -138,14 +134,6 @@ async fn get_skill_stats(
     Ok(Json(StatsResponse::from_stats(skill, stats)))
 }
 
-/// Response wrapper for analytics summary.
-#[derive(Debug, Serialize)]
-pub struct AnalyticsSummaryResponse {
-    /// The analytics summary data.
-    #[serde(flatten)]
-    pub summary: AnalyticsSummary,
-}
-
 /// Response wrapper for top skills.
 #[derive(Debug, Serialize)]
 pub struct TopSkillsResponse {
@@ -159,9 +147,9 @@ const DEFAULT_TOP_SKILLS_LIMIT: usize = 10;
 /// Get overall analytics summary.
 async fn get_analytics_summary(
     State(state): State<Arc<MetricsState>>,
-) -> Result<Json<AnalyticsSummaryResponse>, StatusCode> {
+) -> Result<Json<AnalyticsSummary>, StatusCode> {
     let summary = blocking_query(&state.collector, |c| c.get_analytics_summary()).await?;
-    Ok(Json(AnalyticsSummaryResponse { summary }))
+    Ok(Json(summary))
 }
 
 /// Get top skills by invocation count.
@@ -184,14 +172,6 @@ pub struct ValidationHistoryResponse {
     pub history: Vec<ValidationDetail>,
 }
 
-/// Response wrapper for validation summary.
-#[derive(Debug, Serialize)]
-pub struct ValidationSummaryResponse {
-    /// The validation summary data.
-    #[serde(flatten)]
-    pub summary: ValidationSummary,
-}
-
 /// Default limit for validation history query.
 const DEFAULT_VALIDATION_HISTORY_LIMIT: usize = 20;
 
@@ -211,9 +191,9 @@ async fn get_validation_history(
 /// Get validation summary across all skills.
 async fn get_validation_summary(
     State(state): State<Arc<MetricsState>>,
-) -> Result<Json<ValidationSummaryResponse>, StatusCode> {
+) -> Result<Json<ValidationSummary>, StatusCode> {
     let summary = blocking_query(&state.collector, |c| c.get_validation_summary()).await?;
-    Ok(Json(ValidationSummaryResponse { summary }))
+    Ok(Json(summary))
 }
 
 /// Response wrapper for sync history.
@@ -221,14 +201,6 @@ async fn get_validation_summary(
 pub struct SyncHistoryResponse {
     /// Recent sync events.
     pub events: Vec<SyncDetail>,
-}
-
-/// Response wrapper for sync summary.
-#[derive(Debug, Serialize)]
-pub struct SyncSummaryResponse {
-    /// The sync summary data.
-    #[serde(flatten)]
-    pub summary: SyncSummary,
 }
 
 /// Default limit for sync history query.
@@ -248,67 +220,9 @@ async fn get_sync_history(
 /// Get sync summary statistics.
 async fn get_sync_summary(
     State(state): State<Arc<MetricsState>>,
-) -> Result<Json<SyncSummaryResponse>, StatusCode> {
+) -> Result<Json<SyncSummary>, StatusCode> {
     let summary = blocking_query(&state.collector, |c| c.get_sync_summary()).await?;
-    Ok(Json(SyncSummaryResponse { summary }))
-}
-
-/// Response wrapper for rule analytics summary.
-#[derive(Debug, Serialize)]
-pub struct RuleAnalyticsSummaryResponse {
-    /// The rule analytics summary data.
-    #[serde(flatten)]
-    pub summary: RuleAnalyticsSummary,
-}
-
-/// Response wrapper for top rules.
-#[derive(Debug, Serialize)]
-pub struct TopRulesResponse {
-    /// Top rules by trigger count.
-    pub rules: Vec<RuleEffectiveness>,
-}
-
-/// Response wrapper for rule effectiveness.
-#[derive(Debug, Serialize)]
-pub struct RuleEffectivenessResponse {
-    /// The rule effectiveness data.
-    #[serde(flatten)]
-    pub effectiveness: RuleEffectiveness,
-}
-
-/// Default limit for top rules query.
-const DEFAULT_TOP_RULES_LIMIT: usize = 10;
-
-/// Get overall rule analytics summary.
-async fn get_rule_analytics_summary(
-    State(state): State<Arc<MetricsState>>,
-) -> Result<Json<RuleAnalyticsSummaryResponse>, StatusCode> {
-    let summary = blocking_query(&state.collector, |c| c.get_rule_analytics_summary()).await?;
-    Ok(Json(RuleAnalyticsSummaryResponse { summary }))
-}
-
-/// Get top rules by trigger count.
-async fn get_top_rules(
-    State(state): State<Arc<MetricsState>>,
-) -> Result<Json<TopRulesResponse>, StatusCode> {
-    let rules = blocking_query(&state.collector, |c| {
-        c.get_top_rules(DEFAULT_TOP_RULES_LIMIT)
-    })
-    .await?;
-    Ok(Json(TopRulesResponse { rules }))
-}
-
-/// Get effectiveness for a specific rule.
-async fn get_rule_effectiveness(
-    State(state): State<Arc<MetricsState>>,
-    axum::extract::Path(rule): axum::extract::Path<String>,
-) -> Result<Json<RuleEffectivenessResponse>, StatusCode> {
-    let rule_name = rule.clone();
-    let effectiveness = blocking_query(&state.collector, move |c| {
-        c.get_rule_effectiveness(&rule_name)
-    })
-    .await?;
-    Ok(Json(RuleEffectivenessResponse { effectiveness }))
+    Ok(Json(summary))
 }
 
 /// Create metrics API routes.
@@ -329,11 +243,5 @@ pub fn metrics_routes(state: Arc<MetricsState>) -> Router {
         )
         .route("/api/metrics/sync", get(get_sync_history))
         .route("/api/metrics/sync/summary", get(get_sync_summary))
-        .route(
-            "/api/metrics/rules/analytics",
-            get(get_rule_analytics_summary),
-        )
-        .route("/api/metrics/rules/top", get(get_top_rules))
-        .route("/api/metrics/rules/{rule}", get(get_rule_effectiveness))
         .with_state(state)
 }

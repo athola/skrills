@@ -17,7 +17,7 @@ use ratatui::prelude::*;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
-use skrills_snapshot::{ResearchQuota, WindowSnapshot};
+use skrills_snapshot::{format_token_count, ResearchQuota, WindowSnapshot};
 
 use super::focus::FocusTarget;
 use super::keymap::{bindings_for, BindingScope};
@@ -181,14 +181,11 @@ fn cadence_label(snapshot: Option<&WindowSnapshot>) -> String {
 }
 
 fn token_label(total: u64, ceiling: u64) -> String {
-    fn fmt(n: u64) -> String {
-        if n >= 1_000 {
-            format!("{:.1}K", (n as f64) / 1_000.0)
-        } else {
-            n.to_string()
-        }
-    }
-    format!("{} / {}", fmt(total), fmt(ceiling))
+    format!(
+        "{} / {}",
+        format_token_count(total),
+        format_token_count(ceiling)
+    )
 }
 
 fn token_style(total: u64, ceiling: u64) -> Style {

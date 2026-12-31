@@ -51,13 +51,6 @@ pub fn env_include_marketplace() -> bool {
         .unwrap_or(false)
 }
 
-/// Checks if `SKRILLS_DIAGNOSE` environment variable is set to true.
-pub fn env_diag() -> bool {
-    std::env::var("SKRILLS_DIAGNOSE")
-        .map(|s| s == "1" || s.eq_ignore_ascii_case("true"))
-        .unwrap_or(false)
-}
-
 /// Checks if `SKRILLS_AUTO_PERSIST` environment variable is set to true.
 ///
 /// When enabled, analytics are automatically saved to cache after operations
@@ -76,16 +69,6 @@ pub fn manifest_file() -> Option<PathBuf> {
     home_dir()
         .ok()
         .map(|h| h.join(".codex/skills-manifest.json"))
-}
-
-/// Returns the path to runtime overrides configuration.
-pub fn runtime_overrides_path() -> Option<PathBuf> {
-    if let Ok(custom) = std::env::var("SKRILLS_RUNTIME_OVERRIDES") {
-        return Some(PathBuf::from(custom));
-    }
-    home_dir()
-        .ok()
-        .map(|h| h.join(".codex/runtime-overrides.json"))
 }
 
 /// Manifest settings parsed from `skills-manifest.json`.
@@ -269,31 +252,23 @@ mod tests {
     #[test]
     fn env_flags_respect_truthy_values() {
         let _guard = env_guard();
-        let _prev_claude = set_env_var("SKRILLS_INCLUDE_CLAUDE", Some("true"));
+        let _prev_claude = set_env_var("SKRILLS_INCLUDE_CLAUDE", Some("TRUE"));
         let _prev_market = set_env_var("SKRILLS_INCLUDE_MARKETPLACE", Some("1"));
-        let _prev_diag = set_env_var("SKRILLS_DIAGNOSE", Some("TRUE"));
         let _prev_persist = set_env_var("SKRILLS_AUTO_PERSIST", Some("1"));
 
         assert!(env_include_claude());
         assert!(env_include_marketplace());
-        assert!(env_diag());
         assert!(env_auto_persist());
     }
 
     #[test]
-    fn manifest_and_runtime_overrides_prefer_env_paths() {
+    fn manifest_prefers_env_path() {
         let _guard = env_guard();
         let temp = tempdir().unwrap();
         let manifest_path = temp.path().join("manifest.json");
-        let runtime_path = temp.path().join("overrides.json");
         let _prev_manifest = set_env_var("SKRILLS_MANIFEST", Some(manifest_path.to_str().unwrap()));
-        let _prev_runtime = set_env_var(
-            "SKRILLS_RUNTIME_OVERRIDES",
-            Some(runtime_path.to_str().unwrap()),
-        );
 
         assert_eq!(manifest_file(), Some(manifest_path));
-        assert_eq!(runtime_overrides_path(), Some(runtime_path));
     }
 
     #[test]

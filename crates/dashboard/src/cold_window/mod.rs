@@ -29,11 +29,11 @@ pub mod state;
 pub mod status_bar;
 pub mod tui;
 
-pub use alert_pane::{AlertAction, AlertPane};
+pub use alert_pane::AlertPane;
 pub use focus::FocusTarget;
-pub use hint_pane::{HintAction, HintPane, HintPaneState};
+pub use hint_pane::{HintPane, HintPaneState};
 pub use overlay::{Overlay, OverlayStack};
-pub use research_pane::{ResearchAction, ResearchPane, ResearchPaneState};
+pub use research_pane::{ResearchPane, ResearchPaneState};
 pub use state::ColdWindowState;
 pub use status_bar::StatusBar;
 pub use tui::{draw, handle_key, run as run_tui, KeyOutcome, QuotaFn, TuiOptions, UiState};

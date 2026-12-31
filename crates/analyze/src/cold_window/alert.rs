@@ -22,8 +22,6 @@
 //! - 80% of budget → `Warning`.
 //! - 100% of budget → `Warning` and kill-switch.
 
-use std::collections::VecDeque;
-
 use skrills_snapshot::{Alert, AlertBand, BudgetCeiling, Severity, TokenTotal, WindowSnapshot};
 
 use super::traits::{AlertHistory, AlertPolicy};
@@ -43,34 +41,6 @@ pub const WARNING_BUDGET_FRACTION: f64 = 0.80;
 /// Hysteresis clear-band ratio: re-arm when value drops to this
 /// fraction of the firing threshold.
 pub const HYSTERESIS_CLEAR_RATIO: f64 = 0.95;
-
-/// Number of samples a [`BaselineWindow`] needs before it leaves
-/// warm-up. [`LayeredAlertPolicy`] does not use the baseline; see
-/// [`BaselineWindow`] for why.
-/// Sized for ~1 minute of activity at 1 Hz tick, small enough for
-/// responsive adaptation, large enough that early jitter does not
-/// dominate the sample mean. Spec § 4.3 (rolling baseline).
-pub const MIN_BASELINE_SAMPLES: usize = 60;
-
-/// Hard cap on the rolling baseline window. Spec § 4.3 names "5
-/// minutes" as the target window; at the slowest cadence (8 s tick)
-/// that is ~37 samples, at the fastest cadence (500 ms tick) it is
-/// 600 samples. We pick 600 as the upper bound so the window never
-/// grows unbounded.
-pub const MAX_BASELINE_SAMPLES: usize = 600;
-
-/// Sigma multiplier for an **Advisory**-level spike over a
-/// [`BaselineWindow`]. Not applied by [`LayeredAlertPolicy`].
-pub const ADVISORY_SIGMA_K: f64 = 2.0;
-
-/// Sigma multiplier for a **Caution**-level spike over a
-/// [`BaselineWindow`]. Not applied by [`LayeredAlertPolicy`].
-pub const CAUTION_SIGMA_K: f64 = 3.0;
-
-/// Sigma multiplier for a **Warning**-level spike over a
-/// [`BaselineWindow`]. Not applied by [`LayeredAlertPolicy`]; the
-/// warning threshold is anchored at 80 % of the budget ceiling.
-pub const WARNING_SIGMA_K: f64 = 4.0;
 
 /// Validation failure when constructing or mutating a
 /// [`LayeredAlertPolicy`].
@@ -97,99 +67,6 @@ impl core::fmt::Display for PolicyError {
 }
 
 impl std::error::Error for PolicyError {}
-
-/// Rolling baseline window of token-total samples.
-///
-/// A bounded sample window with mean and sample-stddev computed on
-/// demand; the cost is `O(N)` with `N` ≤ [`MAX_BASELINE_SAMPLES`].
-///
-/// [`LayeredAlertPolicy`] no longer feeds or reads it. Raising the
-/// tier thresholds to `mean + k·σ` suppressed the Advisory and
-/// Caution alerts for any steadily growing token total (the current
-/// value of a linear ramp sits about 1.73σ above the window mean), so
-/// the static thresholds now always gate. The type stays public for
-/// a future spike detector that adds alerts rather than hiding them.
-#[derive(Debug)]
-pub struct BaselineWindow {
-    samples: VecDeque<u64>,
-    capacity: usize,
-}
-
-impl Default for BaselineWindow {
-    /// Same as [`BaselineWindow::new`]: a derived default had capacity 0.
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl BaselineWindow {
-    /// Construct with the spec default capacity ([`MAX_BASELINE_SAMPLES`]).
-    pub fn new() -> Self {
-        Self::with_capacity(MAX_BASELINE_SAMPLES)
-    }
-
-    /// Construct with a user-supplied capacity (clamped to
-    /// `[MIN_BASELINE_SAMPLES, MAX_BASELINE_SAMPLES]`).
-    pub fn with_capacity(capacity: usize) -> Self {
-        let capacity = capacity.clamp(MIN_BASELINE_SAMPLES, MAX_BASELINE_SAMPLES);
-        Self {
-            samples: VecDeque::with_capacity(capacity),
-            capacity,
-        }
-    }
-
-    /// Append a sample, evicting the oldest if at capacity.
-    pub fn push(&mut self, sample: u64) {
-        if self.samples.len() >= self.capacity {
-            self.samples.pop_front();
-        }
-        self.samples.push_back(sample);
-    }
-
-    /// Number of samples currently in the window.
-    pub fn len(&self) -> usize {
-        self.samples.len()
-    }
-
-    /// True when the window holds no samples.
-    pub fn is_empty(&self) -> bool {
-        self.samples.is_empty()
-    }
-
-    /// True when the window has not yet reached
-    /// [`MIN_BASELINE_SAMPLES`]: adaptive thresholds disabled.
-    pub fn pre_warmup(&self) -> bool {
-        self.samples.len() < MIN_BASELINE_SAMPLES
-    }
-
-    /// Sample mean. `0.0` when the window is empty.
-    pub fn mean(&self) -> f64 {
-        if self.samples.is_empty() {
-            return 0.0;
-        }
-        let sum: f64 = self.samples.iter().map(|&s| s as f64).sum();
-        sum / self.samples.len() as f64
-    }
-
-    /// Sample standard deviation (Bessel-corrected). `0.0` for n ≤ 1.
-    pub fn stddev(&self) -> f64 {
-        let n = self.samples.len();
-        if n <= 1 {
-            return 0.0;
-        }
-        let mean = self.mean();
-        let var: f64 = self
-            .samples
-            .iter()
-            .map(|&s| {
-                let d = s as f64 - mean;
-                d * d
-            })
-            .sum::<f64>()
-            / (n - 1) as f64;
-        var.sqrt()
-    }
-}
 
 /// Layered alert policy with hysteresis, min-dwell, 4-tier severity,
 /// and fixed absolute tier thresholds.
@@ -837,8 +714,6 @@ mod tests {
         assert!(matches!(alerts[0].severity, Severity::Advisory));
     }
 
-    // ---------- Rolling baseline ----------
-
     #[test]
     fn static_advisory_threshold_fires_on_first_breach() {
         // The policy keeps no baseline; the static advisory threshold
@@ -885,7 +760,7 @@ mod tests {
             .try_with_min_dwell(1)
             .unwrap();
         let mut history = AlertHistory::new();
-        for i in 0..MIN_BASELINE_SAMPLES {
+        for i in 0..60 {
             let total = if i % 2 == 0 { 23_000 } else { 27_000 };
             let _ = policy.evaluate(
                 &snapshot_with_tokens(0),
@@ -932,15 +807,6 @@ mod tests {
         assert_eq!(missing_caution, 0, "caution went missing");
     }
 
-    #[test]
-    fn ni1_baseline_window_evicts_oldest_at_capacity() {
-        let mut bw = BaselineWindow::with_capacity(MIN_BASELINE_SAMPLES);
-        for i in 0..(MIN_BASELINE_SAMPLES + 50) {
-            bw.push(i as u64);
-        }
-        assert_eq!(bw.len(), MIN_BASELINE_SAMPLES);
-    }
-
     // ---------- Field privacy and builder validation ----------
 
     #[test]
@@ -976,17 +842,6 @@ mod tests {
             .try_with_advisory_threshold(60_000) // above default caution 50K
             .expect_err("advisory > caution must fail");
         assert_eq!(err, PolicyError::MisorderedTiers);
-    }
-
-    /// M289: the default window holds the spec default capacity.
-    #[test]
-    fn baseline_window_default_has_the_spec_capacity() {
-        let mut w = BaselineWindow::default();
-        for n in 0..5 {
-            w.push(n);
-        }
-        assert_eq!(w.samples.len(), 5);
-        assert_eq!(w.capacity, MAX_BASELINE_SAMPLES);
     }
 
     /// M290: a tiny ceiling never puts the advisory threshold at 0.

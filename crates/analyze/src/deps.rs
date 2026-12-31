@@ -144,31 +144,6 @@ pub struct DependencyAnalysis {
 }
 
 impl DependencyAnalysis {
-    /// Returns warnings as strings for backward compatibility.
-    pub fn warning_messages(&self) -> Vec<String> {
-        self.warnings.iter().map(|w| w.message.clone()).collect()
-    }
-
-    /// Filters warnings by severity level.
-    pub fn warnings_by_level(&self, level: WarningLevel) -> Vec<&Warning> {
-        self.warnings.iter().filter(|w| w.level == level).collect()
-    }
-
-    /// Filters warnings by kind.
-    pub fn warnings_by_kind(&self, kind: WarningKind) -> Vec<&Warning> {
-        self.warnings.iter().filter(|w| w.kind == kind).collect()
-    }
-}
-
-impl DependencyAnalysis {
-    /// Count dependencies by type.
-    pub fn count_by_type(&self, dep_type: DependencyType) -> usize {
-        self.dependencies
-            .iter()
-            .filter(|d| d.dep_type == dep_type)
-            .count()
-    }
-
     /// Get all external URLs.
     pub fn external_urls(&self) -> Vec<&str> {
         self.dependencies
@@ -467,68 +442,6 @@ fn is_asset_extension(path: &str) -> bool {
     extensions.iter().any(|ext| path_lower.ends_with(ext))
 }
 
-/// Result of listing dependency files.
-#[derive(Debug, Clone, Default)]
-pub struct DependencyFileList {
-    /// Files found in dependency directories.
-    pub files: Vec<PathBuf>,
-    /// Structured warnings encountered (e.g., permission errors).
-    pub warnings: Vec<Warning>,
-}
-
-impl DependencyFileList {
-    /// Returns warnings as strings for backward compatibility.
-    pub fn warning_messages(&self) -> Vec<String> {
-        self.warnings.iter().map(|w| w.message.clone()).collect()
-    }
-}
-
-/// Get all files in a skill's dependency directories.
-pub fn list_dependency_files(skill_path: &Path) -> DependencyFileList {
-    let skill_dir = skill_path.parent().unwrap_or(Path::new("."));
-    let mut result = DependencyFileList::default();
-
-    for subdir in &["modules", "references", "scripts", "assets"] {
-        let dir_path = skill_dir.join(subdir);
-        if dir_path.exists() {
-            // Same depth bound as the size walk.
-            for entry in WalkDir::new(&dir_path)
-                .max_depth(MAX_DEPENDENCY_WALK_DEPTH)
-                .into_iter()
-            {
-                match entry {
-                    Ok(entry) => {
-                        if entry.path().is_file() {
-                            result.files.push(entry.path().to_path_buf());
-                        }
-                    }
-                    Err(e) => {
-                        let msg =
-                            format!("failed to access entry in {}: {}", dir_path.display(), e);
-                        tracing::warn!(
-                            dir = %dir_path.display(),
-                            error = %e,
-                            kind = "directory_entry_access_failed",
-                            "{}",
-                            msg
-                        );
-                        result.warnings.push(
-                            Warning::new(
-                                WarningLevel::Warning,
-                                WarningKind::DirectoryEntryAccessFailed,
-                                msg,
-                            )
-                            .with_context(&dir_path),
-                        );
-                    }
-                }
-            }
-        }
-    }
-
-    result
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -539,7 +452,7 @@ mod tests {
         let mut analysis = DependencyAnalysis::default();
         extract_content_dependencies(&mut analysis, Path::new("."), content);
 
-        assert_eq!(analysis.count_by_type(DependencyType::ExternalUrl), 1);
+        assert_eq!(analysis.external_urls().len(), 1);
         assert!(analysis.dependencies[0].target.contains("example.com"));
     }
 
@@ -558,8 +471,10 @@ mod tests {
         assert!(analysis.total_dep_size < 25, "{}", analysis.total_dep_size);
         assert_eq!(
             analysis
-                .warnings_by_kind(WarningKind::WalkLimitReached)
-                .len(),
+                .warnings
+                .iter()
+                .filter(|w| w.kind == WarningKind::WalkLimitReached)
+                .count(),
             1
         );
 
@@ -573,37 +488,6 @@ mod tests {
         let mut analysis = DependencyAnalysis::default();
         add_directory_size(&mut analysis, &deep, MAX_DEPENDENCY_WALK_ENTRIES);
         assert_eq!(analysis.total_dep_size, 0);
-    }
-
-    /// M311: `list_dependency_files` returns the files of every standard
-    /// dependency directory, and only those.
-    #[test]
-    fn list_dependency_files_finds_files_in_standard_dirs_only() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let skill = tmp.path().join("SKILL.md");
-        for rel in [
-            "scripts/run.sh",
-            "references/sub/api.md",
-            "other/ignored.txt",
-        ] {
-            let path = tmp.path().join(rel);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(&path, "x").unwrap();
-        }
-        let listed = list_dependency_files(&skill);
-        let mut rel: Vec<String> = listed
-            .files
-            .iter()
-            .map(|f| {
-                f.strip_prefix(tmp.path())
-                    .unwrap()
-                    .to_string_lossy()
-                    .replace('\\', "/")
-            })
-            .collect();
-        rel.sort();
-        assert_eq!(rel, ["references/sub/api.md", "scripts/run.sh"]);
-        assert!(listed.warnings.is_empty());
     }
 
     #[test]
@@ -884,85 +768,5 @@ Nested brackets should not confuse: ![text with [brackets]](file.png)
         assert_eq!(parsed.kind, w.kind);
         assert_eq!(parsed.message, w.message);
         assert_eq!(parsed.context, w.context);
-    }
-
-    #[test]
-    fn test_dependency_analysis_warning_messages() {
-        let mut analysis = DependencyAnalysis::default();
-        analysis.warnings.push(Warning::new(
-            WarningLevel::Warning,
-            WarningKind::MetadataAccessFailed,
-            "msg1",
-        ));
-        analysis.warnings.push(Warning::new(
-            WarningLevel::Error,
-            WarningKind::WalkLimitReached,
-            "msg2",
-        ));
-        let messages = analysis.warning_messages();
-        assert_eq!(messages, vec!["msg1", "msg2"]);
-    }
-
-    #[test]
-    fn test_dependency_analysis_warnings_by_level() {
-        let mut analysis = DependencyAnalysis::default();
-        analysis.warnings.push(Warning::new(
-            WarningLevel::Info,
-            WarningKind::MetadataAccessFailed,
-            "info msg",
-        ));
-        analysis.warnings.push(Warning::new(
-            WarningLevel::Warning,
-            WarningKind::MetadataAccessFailed,
-            "warning msg",
-        ));
-        analysis.warnings.push(Warning::new(
-            WarningLevel::Error,
-            WarningKind::WalkLimitReached,
-            "error msg",
-        ));
-
-        assert_eq!(analysis.warnings_by_level(WarningLevel::Info).len(), 1);
-        assert_eq!(analysis.warnings_by_level(WarningLevel::Warning).len(), 1);
-        assert_eq!(analysis.warnings_by_level(WarningLevel::Error).len(), 1);
-    }
-
-    #[test]
-    fn test_dependency_analysis_warnings_by_kind() {
-        let mut analysis = DependencyAnalysis::default();
-        analysis.warnings.push(Warning::new(
-            WarningLevel::Warning,
-            WarningKind::MetadataAccessFailed,
-            "meta1",
-        ));
-        analysis.warnings.push(Warning::new(
-            WarningLevel::Warning,
-            WarningKind::MetadataAccessFailed,
-            "meta2",
-        ));
-        analysis.warnings.push(Warning::new(
-            WarningLevel::Error,
-            WarningKind::WalkLimitReached,
-            "read",
-        ));
-
-        assert_eq!(
-            analysis
-                .warnings_by_kind(WarningKind::MetadataAccessFailed)
-                .len(),
-            2
-        );
-        assert_eq!(
-            analysis
-                .warnings_by_kind(WarningKind::WalkLimitReached)
-                .len(),
-            1
-        );
-        assert_eq!(
-            analysis
-                .warnings_by_kind(WarningKind::DirectoryEntryAccessFailed)
-                .len(),
-            0
-        );
     }
 }

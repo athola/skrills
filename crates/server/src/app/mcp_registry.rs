@@ -7,8 +7,9 @@
 //! Both are pure construction-time concerns; isolating them keeps
 //! `SkillService::new_with_ttl` focused on lifecycle wiring.
 
-use crate::mcp_gateway::{McpToolEntry, McpToolRegistry};
+use crate::mcp_gateway::{estimate_tokens, McpToolEntry, McpToolRegistry};
 use crate::tool_schemas;
+use rmcp::model::Tool;
 
 /// Categorizes tools by their primary purpose.
 ///
@@ -70,10 +71,20 @@ impl ToolCategory {
     }
 }
 
+/// The registry's record of `tool`: its texts and what its schema would cost.
+fn entry(tool: &Tool, source: &str, category: Option<&'static str>) -> McpToolEntry {
+    let schema_json = serde_json::to_string(&tool.input_schema).unwrap_or_default();
+    McpToolEntry {
+        name: tool.name.to_string(),
+        description: tool.description.clone().unwrap_or_default().to_string(),
+        source: source.to_string(),
+        category: category.map(str::to_string),
+        estimated_tokens: estimate_tokens(&schema_json),
+    }
+}
+
 /// Builds the MCP tool registry from available definitions.
 pub(crate) fn build_mcp_registry() -> McpToolRegistry {
-    use crate::mcp_gateway::estimate_tokens;
-
     let mut registry = McpToolRegistry::new();
 
     // Research tools share no naming pattern, so they are recognised by the
@@ -85,37 +96,24 @@ pub(crate) fn build_mcp_registry() -> McpToolRegistry {
 
     // Register all internal tools from tool_schemas
     for tool in tool_schemas::all_tools() {
-        let schema_json = serde_json::to_string(&tool.input_schema).unwrap_or_default();
-        let estimated_tokens = estimate_tokens(&schema_json);
-
         // Infer category from tool name using enum matching
         let category = if research.iter().any(|r| r == tool.name.as_ref()) {
             Some(ToolCategory::Research)
         } else {
             ToolCategory::from_tool_name(&tool.name)
         }
-        .map(|c| c.as_str().to_string());
+        .map(|c| c.as_str());
 
-        registry.register(McpToolEntry {
-            name: tool.name.to_string(),
-            description: tool.description.clone().unwrap_or_default().to_string(),
-            source: "skrills".to_string(),
-            estimated_tokens,
-            category,
-        });
+        registry.register(entry(&tool, "skrills", category));
     }
 
     // Register gateway tools themselves (they are categorized explicitly).
     for tool in crate::mcp_gateway::mcp_gateway_tools() {
-        let schema_json = serde_json::to_string(&tool.input_schema).unwrap_or_default();
-        let estimated_tokens = estimate_tokens(&schema_json);
-        registry.register(McpToolEntry {
-            name: tool.name.to_string(),
-            description: tool.description.clone().unwrap_or_default().to_string(),
-            source: "gateway".to_string(),
-            estimated_tokens,
-            category: Some(ToolCategory::Gateway.as_str().to_string()),
-        });
+        registry.register(entry(
+            &tool,
+            "gateway",
+            Some(ToolCategory::Gateway.as_str()),
+        ));
     }
 
     registry
@@ -124,17 +122,9 @@ pub(crate) fn build_mcp_registry() -> McpToolRegistry {
 /// Adds the subagent tools `list_tools` advertises, so the gateway lists and
 /// counts them like every other tool.
 #[cfg(feature = "subagents")]
-pub(crate) fn register_subagent_tools(registry: &mut McpToolRegistry, tools: &[rmcp::model::Tool]) {
-    use crate::mcp_gateway::estimate_tokens;
+pub(crate) fn register_subagent_tools(registry: &mut McpToolRegistry, tools: &[Tool]) {
     for tool in tools {
-        let schema_json = serde_json::to_string(&tool.input_schema).unwrap_or_default();
-        registry.register(McpToolEntry {
-            name: tool.name.to_string(),
-            description: tool.description.clone().unwrap_or_default().to_string(),
-            source: "subagents".to_string(),
-            estimated_tokens: estimate_tokens(&schema_json),
-            category: Some("subagents".to_string()),
-        });
+        registry.register(entry(tool, "subagents", Some("subagents")));
     }
 }
 

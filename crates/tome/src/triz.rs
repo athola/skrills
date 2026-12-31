@@ -96,11 +96,6 @@ impl TrizMatrix {
         self.principles.iter().find(|p| p.number == number)
     }
 
-    /// All principles.
-    pub fn all_principles(&self) -> &[Principle] {
-        &self.principles
-    }
-
     /// Given a contradiction (want to improve X, but Y degrades), suggest principles.
     /// Improving a parameter at its own expense is not a contradiction, so
     /// `improve == degrades` suggests nothing.
@@ -307,7 +302,6 @@ mod tests {
     #[test]
     fn matrix_has_principles() {
         let m = TrizMatrix::new();
-        assert!(!m.all_principles().is_empty());
         assert!(m.principle(1).is_some());
         assert!(m.principle(99).is_none());
     }

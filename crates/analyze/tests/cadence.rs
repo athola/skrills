@@ -9,8 +9,7 @@
 use std::time::Duration;
 
 use skrills_analyze::cold_window::cadence::{
-    CadenceStrategy, LoadAwareCadence, HEAVY_LOAD_THRESHOLD, MODERATE_LOAD_THRESHOLD,
-    RECENT_EDIT_THRESHOLD_MS,
+    LoadAwareCadence, HEAVY_LOAD_THRESHOLD, MODERATE_LOAD_THRESHOLD, RECENT_EDIT_THRESHOLD_MS,
 };
 use skrills_snapshot::LoadSample;
 

@@ -422,33 +422,34 @@ mod tests {
         assert_eq!(status, StatusCode::NOT_FOUND);
     }
 
+    /// A scan that fails keeps showing the skills of the last good one.
+    #[cfg(unix)]
     #[test]
-    fn get_or_refresh_returns_cached_when_valid() {
-        let mut cache = SkillCache::new(60);
-        // Simulate a prior successful refresh
-        cache.last_refresh = Some(Instant::now());
-        cache.skills = vec![]; // empty but valid
+    fn stale_skills_are_returned_when_the_rescan_fails() {
+        use std::os::unix::fs::PermissionsExt;
 
-        let roots: Vec<SkillRoot> = vec![];
-        let result = cache.get_or_refresh(&roots);
-        assert!(result.is_empty()); // returns cached (empty) without re-discovery
-    }
-
-    #[test]
-    fn stale_cache_returned_on_discovery_error() {
-        let mut cache = SkillCache::new(0); // expired TTL
-                                            // Pre-populate with stale data
-        cache.skills = vec![];
-        cache.last_refresh = Some(Instant::now() - Duration::from_secs(10));
-
-        // Discovery with non-existent roots may fail; stale cache returned
-        let bad_roots = vec![SkillRoot {
-            root: std::path::PathBuf::from("/nonexistent/path/that/does/not/exist"),
+        let temp = tempfile::tempdir().unwrap();
+        write_skill(temp.path(), "alpha");
+        let roots = vec![SkillRoot {
+            root: temp.path().to_path_buf(),
             source: skrills_discovery::SkillSource::Claude,
         }];
-        let result = cache.get_or_refresh(&bad_roots);
-        // Should return stale cache (empty vec) rather than panic
-        assert!(result.is_empty());
+        let mut cache = SkillCache::new(0);
+        assert_eq!(cache.get_or_refresh(&roots).len(), 1);
+
+        // The file can be listed but not examined.
+        let dir = temp.path().join("alpha");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o444)).unwrap();
+        // root ignores the mode; nothing to test there.
+        let blocked = std::fs::metadata(dir.join("SKILL.md")).is_err();
+        let scan = discover_skills(&roots, None);
+        let stale = cache.get_or_refresh(&roots);
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        if blocked {
+            assert!(scan.is_err(), "the fixture must make the scan fail");
+            assert_eq!(stale.len(), 1);
+            assert!(stale[0].name.starts_with("alpha"));
+        }
     }
 
     /// A request arriving during a rescan must not park the async worker on
@@ -489,28 +490,5 @@ mod tests {
         let params: PaginationParams = serde_json::from_str("{}").unwrap();
         assert_eq!(params.limit, 50);
         assert_eq!(params.offset, 0);
-    }
-
-    #[test]
-    fn api_state_creates_with_default_ttl() {
-        let state = ApiState::new(vec![]);
-        let cache = state.cache.read();
-        assert_eq!(cache.ttl, Duration::from_secs(30));
-    }
-
-    #[test]
-    fn rwlock_survives_panic_in_writer() {
-        let state = ApiState::new(vec![]);
-        // parking_lot::RwLock does not poison, the lock is released on panic
-        let cache = state.cache.clone();
-        let _ = std::thread::spawn(move || {
-            let _guard = cache.write();
-            panic!("intentional panic");
-        })
-        .join();
-
-        // Lock should still be usable (no poison)
-        let guard = state.cache.read();
-        assert!(guard.get_cached().is_none());
     }
 }

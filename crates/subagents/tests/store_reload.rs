@@ -12,15 +12,7 @@ fn sample_record() -> RunRecord {
     let now = OffsetDateTime::now_utc();
     RunRecord {
         id: RunId(Uuid::new_v4()),
-        request: RunRequest {
-            backend: BackendKind::Codex,
-            prompt: "hello".to_string(),
-            template_id: None,
-            output_schema: None,
-            async_mode: false,
-            tracing: false,
-            model: None,
-        },
+        request: RunRequest::new(BackendKind::Codex, "hello"),
         status: RunStatus {
             state: RunState::Succeeded,
             message: Some("done".into()),

@@ -118,14 +118,6 @@ mod tests {
     }
 
     #[test]
-    fn rules_state_holds_rules() {
-        let state = RulesState {
-            rules: Arc::new(make_test_rules()),
-        };
-        assert_eq!(state.rules.len(), 2);
-    }
-
-    #[test]
     fn rule_response_from_rule_meta() {
         let meta = RuleMeta {
             name: "test-rule".to_string(),
@@ -162,23 +154,6 @@ mod tests {
         assert!(!response.enabled);
         assert!(response.description.is_none());
         assert!(response.command.is_none());
-    }
-
-    #[test]
-    fn rule_response_serialization() {
-        let response = RuleResponse {
-            name: "test".to_string(),
-            path: "/tmp/test.json".to_string(),
-            source: "user".to_string(),
-            category: "pre-commit".to_string(),
-            enabled: true,
-            description: Some("desc".to_string()),
-            command: Some("cmd".to_string()),
-        };
-        let json = serde_json::to_string(&response).unwrap();
-        let deserialized: RuleResponse = serde_json::from_str(&json).unwrap();
-        assert_eq!(deserialized.name, "test");
-        assert_eq!(deserialized.category, "pre-commit");
     }
 
     async fn get(app: Router, uri: &str) -> (StatusCode, serde_json::Value) {
