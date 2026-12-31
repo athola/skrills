@@ -38,6 +38,8 @@ graph TD
     server --> tome[tome<br/>research APIs, caching]
     server --> state & snapshot
     server -. optional .-> subagents[subagents]
+    cli & server --> marketplace[marketplace<br/>skill index, install, publish]
+    marketplace --> intelligence & state & sync & validate
     dashboard --> metrics & discovery & sync & snapshot
     analyze --> snapshot
     analyze -. optional .-> intelligence
@@ -64,6 +66,7 @@ graph TD
 | `server` | MCP server and the engine subcommands call: `SkillService`, tool schemas, HTTP transport, REST API (`/api/mcp-servers`), Leptos SSR browser dashboard |
 | `sync` | Bidirectional Claude/Codex/Copilot/Cursor sync, the AGENTS.md skill/agent references, the Claude to Codex agent copy |
 | `setup` | `skrills setup`: binary install, MCP registration and uninstall per client; the server reads it to report whether setup ran |
+| `marketplace` | Skill marketplaces: the TOML skill index, install and publish |
 | `validate` | Skill validation (Claude/Codex/Copilot targets; Cursor has none) |
 | `analyze` | Token counting, dependencies |
 | `intelligence` | Recommendations, project analysis, skill generation |

@@ -100,21 +100,7 @@ Prompt text is saved in two places: subagent runs keep their prompt and output i
 
 ### Subagent Configuration
 
-Settings for launching subagents:
-
-**Location:** `~/.claude/subagents.toml` or `~/.codex/subagents.toml`
-
-```toml
-execution_mode = "cli"
-cli_binary = "auto"
-default_backend = "codex"
-```
-
-| Field | Purpose |
-|-------|---------|
-| `execution_mode` | `cli` (run commands) or `api` (use API) |
-| `cli_binary` | Which CLI to use: `claude`, `codex`, or `auto` |
-| `default_backend` | Default API backend when using API mode |
+Settings for launching subagents are read from `~/.claude/subagents.toml` or `~/.codex/subagents.toml`; see [Subagents Configuration](runtime-tuning.md#subagents-configuration).
 
 ## What Skrills Does NOT Save
 

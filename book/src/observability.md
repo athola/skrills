@@ -1,4 +1,4 @@
-# Observability and Audit Logging
+# Observability
 
 `skrills` provides structured logging via the `tracing` crate for debugging and visibility.
 
@@ -27,19 +27,4 @@ skrills serve --trace-wire
 
 ## Audit Logging
 
-Key events to monitor include:
-- Skill discovery and validation outcomes
-- Sync operations and their results
-- Cache invalidation events
-- MCP tool invocations and their results
-
-### Best Practices
-
-- Use structured logging with consistent field names for easier log aggregation
-- Monitor validation errors to identify skill compatibility issues
-- Track sync operations to detect configuration drift
-
-## Log Triage
-
-- Index logs by `skill_name`, `validation_target`, and `error` for efficient searching
-- Correlate Claude Code session events with skrills logs using timestamps
+skrills has no audit log. [Audit Logging](https://github.com/athola/skrills/blob/master/docs/audit-logging.md) lists what the server logs about authentication and refused hosts, and what is missing.

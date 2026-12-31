@@ -213,7 +213,7 @@ make fmt precommit   # every check the pre-commit hook runs
 
 Builds and tests on Rust 1.101 or later. See the
 [development guide](book/src/development.md) and
-[process guidelines](docs/process-guidelines.md). Update docs and tests
+[process guidelines](book/src/process.md). Update docs and tests
 with code. Report bugs with your OS, `skrills --version`, and logs
 (`--trace-wire` for MCP). For security, see the
 [security policy](docs/security.md).

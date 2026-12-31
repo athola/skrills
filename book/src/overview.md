@@ -74,7 +74,7 @@ Validation rules depend on the target. Claude Code is permissive and accepts any
 
 ## Architecture
 
-Skrills is a Rust workspace of 15 crates. The `cli` crate builds the
+Skrills is a Rust workspace of 16 crates. The `cli` crate builds the
 `skrills` binary; `server` holds the MCP server and the engine the
 subcommands call. The
 [architecture overview](https://github.com/athola/skrills/blob/master/docs/architecture.md)

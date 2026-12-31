@@ -152,6 +152,12 @@ cli_binary = "auto"
 default_backend = "codex"
 ```
 
+| Field | Purpose |
+|-------|---------|
+| `execution_mode` | `cli` (run commands) or `api` (use API) |
+| `cli_binary` | Which CLI to use: `claude`, `codex`, or `auto` |
+| `default_backend` | Default API backend when using API mode |
+
 The `auto` setting for `cli_binary` picks the right CLI based on:
 1. `SKRILLS_CLIENT` environment variable
 2. CLI environment indicators (CLAUDE/CODEX)

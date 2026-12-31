@@ -27,7 +27,7 @@ Shared test utilities are available in the test modules for managing temporary d
 
 ## CI Pipeline Notes
 
-The [integration-tests.yml](https://github.com/athola/skrills/blob/master/.github/workflows/integration-tests.yml) workflow in our CI pipeline runs the test suite with path-based filtering, parallel job execution, cached builds and scheduled daily runs. The [coverage.yml](https://github.com/athola/skrills/blob/master/.github/workflows/coverage.yml) workflow measures coverage for the whole workspace on every pull request and reports it to Codecov.
+`ci.yml` runs the whole test suite on every pull request that changes code. The [coverage.yml](https://github.com/athola/skrills/blob/master/.github/workflows/coverage.yml) workflow measures coverage for the whole workspace on every pull request and reports it to Codecov.
 
 ## Adding New Coverage
 

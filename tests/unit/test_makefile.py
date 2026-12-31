@@ -53,14 +53,6 @@ def test_demo_fixtures_link_the_configured_binary() -> None:
     assert "ln -sf /custom/skrills" in recipe
 
 
-def test_demo_multi_cli_agent_tests_the_crate_that_holds_them() -> None:
-    """multi_cli_agent lives in crates/cli; filtering skrills-server ran zero
-    tests and still reported a pass."""
-    recipe = _dry_run("demo-multi-cli-agent")
-    assert "--package skrills --lib multi_cli_agent" in recipe
-    assert "--package skrills-server --lib multi_cli_agent" not in recipe
-
-
 def test_ci_checks_formatting_instead_of_rewriting_it() -> None:
     """`make ci` ran `cargo fmt`, so a local run passed a tree CI rejects."""
     recipe = _dry_run("ci")
@@ -219,7 +211,7 @@ def test_setup_both_demo_checks_codex_too() -> None:
 
 def test_dogfood_scratch_paths_are_private_and_unpredictable() -> None:
     for target in ("dogfood-cold-window-browser", "dogfood-tui", "dogfood-dashboard",
-                   "dogfood-skill-diff", "plugin-modernize-direct"):
+                   "dogfood-skill-diff"):
         recipe = _dry_run(target)
         assert "/tmp/skrills-dogfood-" not in recipe, target
         assert "mktemp -d" in recipe, target
@@ -227,12 +219,6 @@ def test_dogfood_scratch_paths_are_private_and_unpredictable() -> None:
 
 def test_lint_hygiene_runs_shellcheck() -> None:
     assert "shellcheck" in _dry_run("lint-hygiene")
-
-
-@pytest.mark.skipif(shutil.which("shellcheck") is None, reason="shellcheck not installed")
-def test_shell_scripts_have_no_shellcheck_warnings() -> None:
-    completed = subprocess.run(["make", "lint-shell"], cwd=REPO_ROOT, capture_output=True, text=True)
-    assert completed.returncode == 0, completed.stdout + completed.stderr
 
 
 def test_setup_demo_accepts_the_user_scope_claude_registration() -> None:

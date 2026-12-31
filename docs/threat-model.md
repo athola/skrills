@@ -41,7 +41,7 @@ flowchart TD
 
 ### Components
 
-1. **MCP Server**: Handles skill discovery and rendering operations via stdio protocol.
+1. **MCP Server**: Handles skill discovery and rendering operations over stdio or HTTP.
 2. **Skill Discovery**: Scans the filesystem and loads skill definitions from configured directories.
 3. **Cache System**: In-memory cache for skill metadata to improve retrieval performance.
 4. **Configuration**: Manages settings through TOML/JSON files and environment variables.
@@ -57,12 +57,12 @@ flowchart TD
 | **Skill Content** | `SKILL.md` files containing prompts, workflows, and operational logic. | Medium | High | High |
 | **User Prompts** | User inputs processed for skill matching and context injection. | High | High | Medium |
 | **Configuration** | Server settings, parameters, file paths, and credentials. | High | High | Medium |
-| **Cache Data** | Cached skill metadata and embeddings. | Medium | Medium | Low |
+| **Cache Data** | Cached skill metadata. | Medium | Medium | Low |
 
 ### Data Classification
 - **Critical**: TLS private keys, API keys, signing keys. Compromise impact: Severe.
 - **High**: User prompts, configuration files, skill content. Compromise impact: Significant.
-- **Medium**: Cached embeddings, skill metadata. Compromise impact: Moderate.
+- **Medium**: Skill metadata. Compromise impact: Moderate.
 - **Low**: Operational logs, performance metrics, temporary files. Compromise impact: Minimal.
 
 ---
@@ -97,7 +97,7 @@ flowchart TD
 
 ### 3. Denial of Service (DoS)
 - **Threat**: Resource exhaustion via malicious or excessive requests.
-- **Scenarios**: Uploading large skill files, cache poisoning (memory exhaustion), or intensive embedding generation (CPU exhaustion).
+- **Scenarios**: Uploading large skill files, or cache poisoning (memory exhaustion).
 - **Impact**: Medium. Service unavailability, performance degradation, resource consumption.
 - **Mitigations**: MCP request bodies over HTTP are limited to 4 MiB and live HTTP sessions to 64. Discovery reads only the start of skill files over 1 MiB. There is no request rate limit.
 - **Residual Risk**: Medium.
@@ -168,7 +168,6 @@ flowchart TD
 #### Rate Limiting
 - Per-client request limits.
 - Global concurrent connection limits.
-- Embedding generation throttling.
 - Configurable burst allowances.
 
 **See**: Rate Limiting Configuration (TODO: create docs/rate-limiting.md)
@@ -291,8 +290,6 @@ Review and update this threat model:
 - **On Architecture Changes**: Significant features or protocol mods.
 - **After Security Incidents**: Post-mortem updates.
 - **On Vulnerability Disclosure**: New vulnerabilities.
-
-**Next Review**: 2026-02-28
 
 ---
 

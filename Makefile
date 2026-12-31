@@ -33,8 +33,8 @@ define get_version
 $(shell grep '^version' crates/cli/Cargo.toml | head -1 | cut -d'=' -f2 | cut -d'#' -f1 | tr -d " \"'")
 endef
 
-CARGO_GUARD_TARGETS := fmt fmt-check lint check test test-unit test-integration test-setup \
-	test-coverage build build-min serve-help install coverage docs book book-serve \
+CARGO_GUARD_TARGETS := fmt fmt-check lint check test test-unit test-integration \
+	test-coverage build build-min serve-help install docs book book-serve \
 	clean security deny deps-update
 
 define open_file
@@ -82,31 +82,29 @@ define verify_setup
 endef
 
 # Phony targets: core developer flow
-.PHONY: all help version verify fmt fmt-check lint lint-md lint-prose lint-decoration lint-reachability lint-shell lint-hygiene check test test-unit test-integration test-setup test-install \
+.PHONY: all help version fmt fmt-check lint lint-md lint-prose lint-decoration lint-reachability lint-shell lint-hygiene check test test-unit test-integration test-install \
 	release-consistency verify-publish test-scripts cold-window \
 	plugin-audit plugin-audit-fix plugin-validate plugin-modernize plugin-doctor \
-	build build-min serve-help install status coverage test-coverage dogfood dogfood-readme ci precommit \
+	build build-min serve-help install status test-coverage dogfood dogfood-readme ci precommit \
 	clean clean-demo hooks require-cargo security deny deps-update check-deps \
 	quick watch bench release
 # Phony targets: docs
 .PHONY: docs book book-serve
 # Phony targets: demos
-.PHONY: demo-fixtures demo-doctor demo-empirical demo-http demo-cli demo-all demo-setup-claude demo-setup-codex \
+.PHONY: demo-fixtures demo-doctor demo-http demo-cli demo-all demo-setup-claude demo-setup-codex \
 	demo-setup-both demo-setup-uninstall demo-setup-reinstall \
 	demo-setup-universal demo-setup-first-run demo-setup-all \
-	demo-analytics demo-gateway demo-cert demo-skill-lifecycle \
-	demo-multi-cli-agent demo-release-consistency
+	demo-cert demo-skill-lifecycle
 # Phony targets: dogfood (v0.8.0 cold-window + script ports)
 .PHONY: dogfood-cold-window-headless dogfood-cold-window-chaos dogfood-cold-window-browser \
 	dogfood-tui dogfood-dashboard dogfood-skill-diff dogfood-all \
-	dogfood-validate-contract dogfood-tui-interactive dogfood-precommit \
-	plugin-validate-direct plugin-modernize-direct plugin-registrations-direct
+	dogfood-validate-contract dogfood-tui-interactive dogfood-precommit
 # Per-target .NOTPARALLEL needs GNU make 4.4+; older makes (macOS ships 3.81)
 # read it as "serialize everything", so `make -j` gains nothing there.
 .NOTPARALLEL: demo-all demo-setup-all
-.SILENT: demo-doctor demo-empirical demo-cli demo-all demo-setup-claude demo-setup-codex demo-setup-both \
+.SILENT: demo-doctor demo-cli demo-all demo-setup-claude demo-setup-codex demo-setup-both \
 	demo-setup-uninstall demo-setup-reinstall demo-setup-universal demo-setup-first-run \
-	demo-setup-all demo-multi-cli-agent
+	demo-setup-all
 
 $(CARGO_GUARD_TARGETS): require-cargo
 
@@ -118,15 +116,11 @@ all:
 version:
 	@echo "$(call get_version)"
 
-verify: fmt-check lint lint-md lint-hygiene test test-scripts test-install
-	@echo "==> All verification checks passed"
-
 help:
 	@printf "Usage: make <target>\n\n"
 	@printf "Core\n"
 	@printf "  %-23s %s\n" "all" "fmt, then lint + test + build"
 	@printf "  %-23s %s\n" "version" "print current version"
-	@printf "  %-23s %s\n" "verify" "run all verification checks"
 	@printf "  %-23s %s\n" "fmt | fmt-check" "format workspace or check only"
 	@printf "  %-23s %s\n" "lint" "clippy -D warnings, three passes (all/default/no features)"
 	@printf "  %-23s %s\n" "lint-md" "lint markdown files"
@@ -137,7 +131,6 @@ help:
 	@printf "  %-23s %s\n" "lint-hygiene" "lint-prose + lint-decoration + lint-reachability + lint-shell"
 	@printf "  %-23s %s\n" "check" "cargo check all targets"
 	@printf "  %-23s %s\n" "test | test-unit | test-integration" "run tests"
-	@printf "  %-23s %s\n" "test-setup" "run setup module tests"
 	@printf "  %-23s %s\n" "test-install" "test install.sh helper functions"
 	@printf "  %-23s %s\n" "verify-publish" "check publish_crates.sh order against crate deps (bash 4+)"
 	@printf "  %-23s %s\n" "release-consistency" "verify Cargo.toml/plugin.json version + commands parity"
@@ -153,7 +146,6 @@ help:
 	@printf "  %-23s %s\n" "cold-window" "build, then serve the cold-window dashboard on :8888"
 	@printf "  %-23s %s\n" "serve-help" "binary --help smoke check"
 	@printf "  %-23s %s\n" "status" "show project status and environment"
-	@printf "  %-23s %s\n" "coverage" "coverage via cargo-tarpaulin (fast)"
 	@printf "  %-23s %s\n" "dogfood" "full dogfood (doctor + README validation)"
 	@printf "  %-23s %s\n" "dogfood-readme" "validate README CLI examples only"
 	@printf "  %-23s %s\n" "ci | precommit" "run common pipelines"
@@ -176,14 +168,10 @@ help:
 	@printf "\nDemos\n"
 	@printf "  %-23s %s\n" "demo-all" "run all demos (cli + setup)"
 	@printf "  %-23s %s\n" "demo-cli" "test all CLI commands"
-	@printf "  %-23s %s\n" "demo-doctor | demo-empirical" "individual command demos"
+	@printf "  %-23s %s\n" "demo-doctor" "doctor diagnostics demo"
 	@printf "  %-23s %s\n" "demo-http" "start HTTP MCP server (127.0.0.1:3000)"
 	@printf "  %-23s %s\n" "demo-cert" "test TLS certificate management"
 	@printf "  %-23s %s\n" "demo-skill-lifecycle" "test skill lifecycle commands"
-	@printf "  %-23s %s\n" "demo-analytics" "test analytics export/import"
-	@printf "  %-23s %s\n" "demo-gateway" "test MCP gateway tools"
-	@printf "  %-23s %s\n" "demo-multi-cli-agent" "test multi-CLI agent routing"
-	@printf "  %-23s %s\n" "demo-release-consistency" "show parity inventory + run invariant tests"
 	@printf "  %-23s %s\n" "demo-setup-all" "run all setup flow demos"
 	@printf "  %-23s %s\n" "demo-setup-{claude,codex,both}" "client setup demos"
 	@printf "  %-23s %s\n" "demo-setup-{uninstall,reinstall}" "lifecycle demos"
@@ -200,9 +188,6 @@ help:
 	@printf "  %-23s %s\n" "dogfood-tui" "skrills tui smoke (timeout 3s)"
 	@printf "  %-23s %s\n" "dogfood-dashboard" "skrills dashboard smoke (timeout 3s)"
 	@printf "  %-23s %s\n" "dogfood-skill-diff" "skill-diff --format json validates as JSON"
-	@printf "  %-23s %s\n" "plugin-validate-direct" "validate_plugin.py against ./plugins/skrills"
-	@printf "  %-23s %s\n" "plugin-modernize-direct" "check_hook_modernization.py --json"
-	@printf "  %-23s %s\n" "plugin-registrations-direct" "update_plugin_registrations.py --dry-run"
 
 require-cargo:
 	@command -v $(CARGO) >/dev/null 2>&1 || { \
@@ -261,9 +246,6 @@ test-unit:
 
 test-integration:
 	$(TEST_ENV) $(CARGO_CMD) test --workspace --test '*' --all-features -- $(TEST_THREADS_FLAG)
-
-test-setup:
-	$(CARGO_CMD) test --package skrills-server --lib setup --all-features
 
 test-install:
 	@echo "==> Testing install.sh helper functions"
@@ -333,10 +315,6 @@ status:
 # directory (on PATH), not the repo-local build cache.
 install:
 	$(CARGO) install --path crates/cli --locked
-
-coverage:
-	$(CARGO_CMD) tarpaulin --workspace --all-features --out Html
-	$(call open_file,$(CURDIR)/tarpaulin-report.html)
 
 cold-window: build
 	@echo "Starting cold-window dashboard at http://localhost:8888/dashboard"
@@ -415,34 +393,6 @@ demo-skill-lifecycle: demo-fixtures build
 	$(DEMO_RUN) skill-score || echo "    (No skills to score)"
 	@echo "==> Skill lifecycle demo complete"
 
-demo-analytics: demo-fixtures build
-	@echo "==> Demo: Analytics Export/Import"
-	@echo "--- export-analytics"
-	$(DEMO_RUN) export-analytics --output $(HOME_DIR)/analytics-test.json
-	@test -f $(HOME_DIR)/analytics-test.json || (echo "ERROR: Export failed" && exit 1)
-	@echo "--- import-analytics"
-	$(DEMO_RUN) import-analytics $(HOME_DIR)/analytics-test.json --overwrite
-	@echo "--- Verify round-trip"
-	@test -f $(HOME_DIR)/.skrills/analytics_cache.json || (echo "ERROR: Import failed" && exit 1)
-	@echo "==> Analytics demo complete"
-
-demo-gateway: build
-	@echo "==> Demo: MCP Gateway Tools (unit tests)"
-	@for filter in mcp_gateway list_mcp_tools describe_mcp_tool get_context_stats; do \
-		$(CARGO_CMD) test --package skrills-server --lib -- $$filter --test-threads=1 || exit 1; \
-	done
-	@echo "==> Gateway demo complete"
-
-demo-multi-cli-agent: demo-fixtures build
-	@echo "==> Demo: Multi-CLI Agent Routing"
-	@echo "--- multi-cli-agent --help"
-	$(DEMO_RUN) multi-cli-agent --help >/dev/null
-	@echo "--- multi-cli-agent dry-run (agent not found expected)"
-	out=$$($(DEMO_RUN) multi-cli-agent test-agent --dry-run 2>&1); echo "$$out" | grep -qi "not found" || { echo "ERROR: expected 'not found'"; echo "$$out"; exit 1; }
-	@echo "--- multi-cli-agent unit tests"
-	$(CARGO_CMD) test --package skrills --lib multi_cli_agent --all-features -- --test-threads=1
-	@echo "==> Multi-CLI agent demo complete"
-
 demo-fixtures:
 	@mkdir -p $(HOME_DIR)/.codex/skills/demo
 	@mkdir -p $(HOME_DIR)/.codex/bin
@@ -453,7 +403,7 @@ demo-fixtures:
 	@printf '[mcp_servers.skrills]\ntype = "stdio"\ncommand = "$(HOME_DIR)/.codex/bin/skrills"\nargs = ["serve"]\n' > $(HOME_DIR)/.codex/config.toml
 	@# Create symlink to release binary for doctor validation
 	@ln -sf $(abspath $(BIN_PATH)) $(HOME_DIR)/.codex/bin/skrills 2>/dev/null || cp $(abspath $(BIN_PATH)) $(HOME_DIR)/.codex/bin/skrills 2>/dev/null || true
-	@# Create mock Claude session data for empirical demo
+	@# Create mock Claude session data for the analytics export demo
 	@mkdir -p $(HOME_DIR)/.claude/projects/demo-project
 	@for i in 01 02 03 04 05 06 07 08 09 10 11 12; do \
 		echo '{"message":{"role":"user","content":[{"type":"text","text":"help me write code"}]},"timestamp":"2025-01-'$$i'T10:00:00Z"}' > $(HOME_DIR)/.claude/projects/demo-project/session-$$i.jsonl; \
@@ -466,28 +416,6 @@ demo-doctor: demo-fixtures build
 	@echo "==> Demo: Doctor diagnostics"
 	$(DEMO_RUN) doctor
 	@echo "==> Doctor demo complete"
-
-demo-release-consistency:
-	@echo "==> Demo: Release-Consistency Invariants (LIVE)"
-	@echo "--- Invariant 1: workspace crate versions (must agree)"
-	@grep -hE '^version = "' crates/*/Cargo.toml | sort -u
-	@echo "--- Invariant 2: plugin.json version (must match workspace)"
-	@grep -E '"version":' plugins/skrills/.claude-plugin/plugin.json | head -1 | sed 's/^[[:space:]]*//'
-	@echo "--- Invariants 3 & 4: command parity"
-	@printf "    plugin.json commands.length: "
-	@jq '.commands | length' plugins/skrills/.claude-plugin/plugin.json
-	@printf "    plugins/skrills/commands/*.md (top-level): "
-	@find plugins/skrills/commands -maxdepth 1 -name '*.md' | wc -l
-	@echo "--- Invariant 5: marketplace.json plugin entries + sources"
-	@jq -r '"    metadata.version: \(.metadata.version // "-")", (.plugins | to_entries[] | "    plugins[\(.key)] \(.value.name) v\(.value.version) source=\(.value.source)")' .claude-plugin/marketplace.json
-	@echo "--- Running parity test suite"
-	$(CARGO_CMD) test -p skrills-test-utils --test release_consistency
-	@echo "==> Release-consistency demo complete"
-
-demo-empirical: demo-fixtures build
-	@echo "==> Demo: Empirical skill creation (dry-run)"
-	$(DEMO_RUN) create-skill test-empirical --description "Demo skill from session patterns" --method empirical --dry-run || echo "(Empirical demo requires session history)"
-	@echo "==> Empirical demo complete"
 
 demo-cli: demo-fixtures build
 	@echo "==> Testing all CLI commands"
@@ -546,7 +474,7 @@ demo-cli: demo-fixtures build
 	$(DEMO_RUN) setup --help >/dev/null
 	@echo "==> All CLI commands tested successfully"
 
-demo-all: demo-fixtures build demo-doctor demo-empirical demo-cli demo-setup-all demo-cert demo-skill-lifecycle demo-multi-cli-agent
+demo-all: demo-fixtures build demo-doctor demo-cli demo-setup-all demo-cert demo-skill-lifecycle
 	@echo "==> All demos completed successfully"
 	@echo "    Note: demo-http excluded (blocking server)"
 
@@ -865,31 +793,9 @@ dogfood-precommit: build
 	  exit 1 ; \
 	fi
 
-# Direct-script targets: exercise the in-tree Python ports under scripts/
-# even when audit-plugins.sh would route to NIGHT_MARKET_ROOT instead.
-plugin-validate-direct:
-	@echo "==> [direct] validate_plugin.py plugins/skrills"
-	@python3 scripts/validate_plugin.py plugins/skrills
-	@echo "==> [validate-direct] OK"
-
-plugin-modernize-direct:
-	@echo "==> [direct] check_hook_modernization.py --json --root ."
-	@TMPD=$(DOGFOOD_TMP) ; TMP=$$TMPD/hooks.json ; trap 'rm -rf "$$TMPD"' EXIT ; \
-	python3 scripts/check_hook_modernization.py --root . --json >$$TMP ; \
-	jq -e '.success == true and .errors == 0' $$TMP >/dev/null \
-	  || { echo "FAIL: hook modernization audit not clean:" ; jq . $$TMP ; rm -f $$TMP ; exit 1; } ; \
-	echo "==> [modernize-direct] $$(jq -r '"errors=\(.errors) warnings=\(.warnings) findings=\(.findings | length)"' $$TMP)" ; \
-	rm -f $$TMP
-	@echo "==> [modernize-direct] OK"
-
-plugin-registrations-direct:
-	@echo "==> [direct] update_plugin_registrations.py --dry-run"
-	@python3 scripts/update_plugin_registrations.py --dry-run --plugins-root plugins
-	@echo "==> [registrations-direct] OK"
-
 dogfood-all: dogfood \
              dogfood-cold-window-headless dogfood-cold-window-chaos dogfood-cold-window-browser \
              dogfood-tui dogfood-dashboard dogfood-skill-diff dogfood-validate-contract \
              dogfood-tui-interactive \
-             plugin-validate-direct plugin-modernize-direct plugin-registrations-direct
+             plugin-doctor
 	@echo "==> Full v0.8.0 dogfood pass complete"

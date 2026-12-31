@@ -6,13 +6,10 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-import pytest
-
 REPO_ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = REPO_ROOT / ".github" / "workflows"
 CI_WORKFLOW = WORKFLOWS / "ci.yml"
 AUDIT = WORKFLOWS / "audit.yml"
-INTEGRATION = WORKFLOWS / "integration-tests.yml"
 
 
 def _job(name: str, workflow: Path = CI_WORKFLOW) -> str:
@@ -85,25 +82,3 @@ def test_windows_checks_that_planted_network_paths_are_not_followed() -> None:
     assert "if: matrix.os == 'windows-latest'" in job
     assert "run: ./scripts/test-network-paths.ps1 target/" in job
     assert "scripts/**" in _path_filter("rust")
-
-
-@pytest.mark.parametrize("suite", ["server", "subagents", "sync"])
-@pytest.mark.parametrize("chosen", ["all", "server", "subagents", "sync"])
-def test_dispatch_runs_only_the_chosen_suite(suite: str, chosen: str) -> None:
-    """The path filter reports every file as changed on a manual run, so its
-    outputs must not override the test_type choice."""
-    text = INTEGRATION.read_text()
-    match = re.search(rf"^  {suite}-integration-tests:\n.*?^    if: ([^\n]*)$", text, re.M | re.S)
-    assert match
-    condition = match.group(1)
-    values = {
-        "github.event_name": "workflow_dispatch",
-        "github.event.inputs.test_type": chosen,
-        "needs.prepare-integration-test-environment.result": "success",
-        **{f"needs.integration-test-filter.outputs.{k}": "true"
-           for k in ("all", "server", "subagents", "sync")},
-    }
-    for name in sorted(values, key=len, reverse=True):
-        condition = condition.replace(name, repr(values[name]))
-    condition = condition.replace("&&", " and ").replace("||", " or ")
-    assert eval(condition) is (chosen in ("all", suite)), condition

@@ -6,7 +6,7 @@
 //! `runtime` manages runtime options.
 //! Internal components are subject to change.
 //!
-//! See `docs/semver-policy.md` for versioning.
+//! See `book/src/semver.md` for versioning.
 //!
 //! The `watch` feature enables filesystem monitoring. Build with `--no-default-features` to disable.
 //!
