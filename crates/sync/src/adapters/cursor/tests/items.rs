@@ -492,3 +492,27 @@ fn invalid_utf8_is_skipped_not_mangled() {
         );
     }
 }
+
+/// A linked skill folder is read, but a `SKILL.md` that is itself a link could
+/// be any file on disk, and it would be copied into every other tool.
+#[cfg(unix)]
+#[test]
+fn a_linked_skill_md_is_not_read() {
+    let outside = TempDir::new().unwrap();
+    std::fs::write(outside.path().join("secret"), "key").unwrap();
+    std::fs::create_dir(outside.path().join("mine")).unwrap();
+    std::fs::write(outside.path().join("mine/SKILL.md"), "body").unwrap();
+    let tmp = TempDir::new().unwrap();
+    let skills = tmp.path().join("skills");
+    std::fs::create_dir_all(skills.join("leak")).unwrap();
+    let link = std::os::unix::fs::symlink::<std::path::PathBuf, std::path::PathBuf>;
+    link(outside.path().join("secret"), skills.join("leak/SKILL.md")).unwrap();
+    link(outside.path().join("mine"), skills.join("mine")).unwrap();
+
+    let read = CursorAdapter::with_root(tmp.path().to_path_buf())
+        .read_skills()
+        .unwrap();
+
+    let names: Vec<&str> = read.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["mine"]);
+}

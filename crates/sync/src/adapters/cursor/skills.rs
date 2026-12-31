@@ -23,7 +23,7 @@ use super::paths::skills_dir;
 use super::utils::{
     parse_frontmatter, restore_skill, stash_frontmatter, strip_yaml_quotes, trim_skill_body,
 };
-use crate::adapters::utils::{collect_module_files, read_restored_command};
+use crate::adapters::utils::{collect_module_files, read_restored_command, skill_md_in};
 use crate::common::{Command, PluginOrigin};
 use crate::report::{SkipReason, WriteReport};
 use crate::Result;
@@ -217,10 +217,9 @@ pub fn read_skills(root: &Path) -> Result<Vec<Command>> {
             continue;
         }
 
-        let skill_md = path.join("SKILL.md");
-        if !skill_md.exists() {
+        let Some(skill_md) = skill_md_in(&path) else {
             continue;
-        }
+        };
 
         let name = path
             .file_name()

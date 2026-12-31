@@ -11,8 +11,8 @@ use super::claude::instructions::{read_instructions_at, write_instructions_at};
 use super::json_config::{self, Dialect};
 use super::traits::{AgentAdapter, FieldSupport};
 use super::utils::{
-    collect_module_files, entries, read_command, read_markdown_dir, write_markdown_dir,
-    write_skill_dirs,
+    collect_module_files, entries, read_command, read_markdown_dir, skill_md_in,
+    write_markdown_dir, write_skill_dirs,
 };
 use crate::adapter_config::{AdapterConfig, McpLocation};
 use crate::common::{Command, McpServer, Preferences};
@@ -125,7 +125,7 @@ impl AgentAdapter for ConfigAdapter {
         Ok(entries(dir, std::fs::FileType::is_dir)?
             .into_iter()
             .filter_map(|(name, folder)| {
-                let skill = read_command(name, &folder.join("SKILL.md"))?;
+                let skill = read_command(name, &skill_md_in(&folder)?)?;
                 Some(Command {
                     modules: collect_module_files(&folder),
                     ..skill

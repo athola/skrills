@@ -246,6 +246,9 @@ fn a_custom_adapter_does_not_read_linked_or_hidden_items() {
     put(&root.join("skills/real/SKILL.md"), "real\n");
     put(&root.join("skills/.hidden/SKILL.md"), "hidden\n");
     std::os::unix::fs::symlink(outside.join("linked"), root.join("skills/linked")).unwrap();
+    fs::create_dir_all(root.join("skills/leak")).unwrap();
+    std::os::unix::fs::symlink(outside.join("secret.md"), root.join("skills/leak/SKILL.md"))
+        .unwrap();
 
     let commands: Vec<String> = adapter
         .read_commands(false)

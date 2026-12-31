@@ -85,6 +85,19 @@ pub(crate) fn read_restored_command(
     Some(item_command(name, path, content, modified))
 }
 
+/// The `SKILL.md` directly in `folder`, or `None` when there is none.
+///
+/// One that is a link is left out with a warning: it could be any file on
+/// disk, and it would be copied into every other tool.
+pub(crate) fn skill_md_in(folder: &Path) -> Option<PathBuf> {
+    let path = folder.join("SKILL.md");
+    let kind = std::fs::symlink_metadata(&path).ok()?.file_type();
+    if kind.is_symlink() {
+        warn!(path = %path.display(), "Skipping a skill whose SKILL.md is a link");
+    }
+    kind.is_file().then_some(path)
+}
+
 /// Every file up to `max_depth` below `dir`, in the order the walk meets them.
 /// A missing directory has none, and an unreadable entry is skipped with a
 /// warning.

@@ -37,6 +37,8 @@
   - The `stream` argument of `run-subagent` had no effect. It is still accepted.
   - `skill-profile --format json` no longer has `avg_tokens` and `success_rate`, which were always null.
 
+- **Security: sync skips a linked `SKILL.md`** in Cursor's and a configured adapter's skill folders, with a warning. The link could name any file you can read, and sync copied that file into the other tools. The other clients' readers already skipped it. A linked skill folder in Cursor is still read.
+
 - **Analytics cache holds no prompt text**: skrills saved command history, keywords from prompts and pairs of skills used together in `~/.skrills/analytics_cache.json` and in exports, and never read them. It no longer collects them. An older file still loads, and keeps its prompt text until the cache is saved again (`skrills export-analytics --force-rebuild`) or deleted.
 
 - **Subagent run records drop `async_mode`**: skrills reads older `runs.json` files. Skrills 0.10 or earlier cannot read a newer one and moves it aside, so back up `~/.codex/subagents/runs.json` before a downgrade.
