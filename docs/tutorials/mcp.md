@@ -196,6 +196,8 @@ All tools accept both kebab-case (`search-papers`) and snake_case
 ### Marketplace Tools (6)
 
 Add a marketplace first with `skrills marketplace add`; no tool can.
+To have your client ask before `install-skill` and `publish-skill`, see
+[Marketplace Tools](../../book/src/cli.md#marketplace-tools).
 
 | Tool | Description |
 |------|-------------|

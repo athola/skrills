@@ -1146,7 +1146,26 @@ These work with the [marketplaces](#skill-marketplaces) you added with
 | `publish-skill` | Add a release to a marketplace that is a folder on this machine |
 
 The hash makes sure that what is installed is what was shown. It does not make
-the agent ask you: set your client to confirm `install-skill` if you want that.
+the agent ask you. To have Claude Code ask before each install or release, in
+auto mode too, add this to `~/.claude/settings.json`:
+
+```json
+{
+  "permissions": {
+    "ask": [
+      "mcp__skrills__install-skill",
+      "mcp__skrills__publish-skill",
+      "mcp__plugin_skrills_skrills__install-skill",
+      "mcp__plugin_skrills_skrills__publish-skill"
+    ]
+  }
+}
+```
+
+The first two names apply when `skrills setup` registered the server, the last
+two when the plugin did. Recent versions of Codex take `approval_mode` per tool
+in `config.toml`; Codex 0.77.0 ignores it without a warning.
+
 `publish-skill` adds only releases of skills the index lists, or of its default
 repository, at a commit on that repository's default branch. For anything else,
 run `skrills publish`.
