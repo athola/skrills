@@ -75,21 +75,35 @@ fn sync_one(request: &CallToolRequestParams, params: SyncParams) -> Result<CallT
     let args = SyncToolArgs::from_request(request)?;
     let (from, to) = args.pair()?;
     let params = SyncParams {
-        from: Some(args.from.clone()),
         dry_run: args.dry_run,
+        skip_existing_commands: args.skip_existing_commands,
+        include_marketplace: args.include_marketplace,
         exclude_plugins: skrills_sync::excluded_plugins(),
         ..params
     };
     let report = sync_between(from, to, &params)?;
     let succeeded = report.success;
     let content = vec![ContentBlock::text(report.summary.clone())];
-    let structured = Some(json!({
+    let mut structured = json!({
         "from": args.from,
         "to": to.as_str(),
         "report": report,
         "dry_run": args.dry_run
-    }));
-    Ok(tool_result(succeeded, content, structured))
+    });
+    if params.sync_commands {
+        structured["skip_existing_commands"] = json!(args.skip_existing_commands);
+    }
+    Ok(tool_result(succeeded, content, Some(structured)))
+}
+
+/// A string argument a tool cannot run without. An empty one is accepted.
+pub(crate) fn required_str<'a>(
+    args: &'a serde_json::Map<String, serde_json::Value>,
+    name: &str,
+) -> Result<&'a str> {
+    args.get(name)
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| invalid_params(format!("Missing required parameter: {name}")))
 }
 
 /// An optional boolean argument of a tool that writes, false when missing.
@@ -192,7 +206,8 @@ fn tool_error(e: anyhow::Error) -> rmcp::ErrorData {
     {
         rmcp::ErrorData::resource_not_found(e.to_string(), None)
     } else {
-        rmcp::ErrorData::internal_error(e.to_string(), None)
+        // With the causes: the outermost message alone may only say what failed.
+        rmcp::ErrorData::internal_error(format!("{e:#}"), None)
     }
 }
 
@@ -429,6 +444,12 @@ impl ServerHandler for SkillService {
             match canonical_name.as_str() {
                 "create-skill" => self.create_skill_tool(args).await,
                 "search-skills-github" => self.search_skills_github_tool(args).await,
+                "list-marketplaces" => self.list_marketplaces_tool().await,
+                "search-marketplace" => self.search_marketplace_tool(args).await,
+                "preview-skill" => self.preview_skill_tool(args).await,
+                "install-skill" => self.install_skill_tool(args).await,
+                "outdated-skills" => self.outdated_skills_tool().await,
+                "publish-skill" => self.publish_skill_tool(args).await,
                 // Research tools (async, require HTTP calls to external APIs)
                 "search-papers" => self.search_papers_tool(args).await,
                 "search-discussions" => self.search_discussions_tool(args).await,
@@ -480,55 +501,20 @@ impl ServerHandler for SkillService {
                         Ok(tool_result(succeeded, content, structured))
                     }
                     // Copilot-specific sync tools
-                    "sync-from-copilot" => {
-                        let args = request.arguments.clone().unwrap_or_default();
-                        self.sync_from_copilot_tool(args)
-                    }
-                    "sync-to-copilot" => {
-                        let args = request.arguments.clone().unwrap_or_default();
-                        self.sync_to_copilot_tool(args)
-                    }
+                    "sync-from-copilot" => self.sync_from_copilot_tool(args),
+                    "sync-to-copilot" => self.sync_to_copilot_tool(args),
                     // Cursor-specific sync tools
-                    "sync-from-cursor" => {
-                        let args = request.arguments.clone().unwrap_or_default();
-                        self.sync_from_cursor_tool(args)
-                    }
-                    "sync-to-cursor" => {
-                        let args = request.arguments.clone().unwrap_or_default();
-                        self.sync_to_cursor_tool(args)
-                    }
+                    "sync-from-cursor" => self.sync_from_cursor_tool(args),
+                    "sync-to-cursor" => self.sync_to_cursor_tool(args),
                     // Cross-agent sync tools
-                    "sync-skills" => {
-                        let args = request.arguments.clone().unwrap_or_default();
-                        self.sync_skills_tool(args)
-                    }
-                    "sync-commands" => {
-                        let args = SyncToolArgs::from_request(&request)?;
-                        let (from, to) = args.pair()?;
-
-                        let params = SyncParams {
-                            from: Some(args.from.clone()),
-                            dry_run: args.dry_run,
+                    "sync-skills" => self.sync_skills_tool(args),
+                    "sync-commands" => sync_one(
+                        &request,
+                        SyncParams {
                             sync_commands: true,
-                            skip_existing_commands: args.skip_existing_commands,
-                            include_marketplace: args.include_marketplace,
-                            exclude_plugins: skrills_sync::excluded_plugins(),
                             ..SyncParams::none()
-                        };
-
-                        let report = sync_between(from, to, &params)?;
-
-                        let succeeded = report.success;
-                        let content = vec![ContentBlock::text(report.summary.clone())];
-                        let structured = Some(json!({
-                                "from": args.from,
-                                "to": to.as_str(),
-                                "report": report,
-                                "dry_run": args.dry_run,
-                                "skip_existing_commands": args.skip_existing_commands
-                        }));
-                        Ok(tool_result(succeeded, content, structured))
-                    }
+                        },
+                    ),
                     "sync-mcp-servers" => sync_one(
                         &request,
                         SyncParams {
@@ -543,25 +529,19 @@ impl ServerHandler for SkillService {
                             ..SyncParams::none()
                         },
                     ),
-                    "sync-all" => {
-                        let args = request.arguments.clone().unwrap_or_default();
-                        self.sync_all_tool(args)
-                    }
+                    "sync-all" => self.sync_all_tool(args),
                     "sync-status" => {
                         let args = SyncToolArgs::from_request(&request)?;
 
                         let (from, to) = args.pair()?;
 
-                        // Same rule as sync-all, so the preview matches the run.
-                        let delivery = skrills_sync::skill_delivery(from, to);
                         let params = SyncParams {
-                            from: Some(args.from.clone()),
                             dry_run: true, // Always dry run for status
                             sync_commands: true,
                             sync_mcp_servers: true,
                             sync_preferences: true,
-                            sync_skills: delivery.sync_skills,
-                            full_plugin_mirror: delivery.full_plugin_mirror,
+                            // Same rule as sync-all, so the preview matches the run.
+                            full_plugin_mirror: skrills_sync::full_plugin_mirror(&to.into()),
                             sync_agents: true,
                             sync_instructions: true,
                             exclude_plugins: skrills_sync::excluded_plugins(),
@@ -583,18 +563,11 @@ impl ServerHandler for SkillService {
                             })),
                         ))
                     }
-                    "validate-skills" => {
-                        let args = request.arguments.clone().unwrap_or_default();
-                        self.validate_skills_tool(args)
-                    }
-                    "skill-diff" => {
-                        let args = request.arguments.clone().unwrap_or_default();
-                        self.skill_diff_tool(args)
-                    }
+                    "validate-skills" => self.validate_skills_tool(args),
+                    "skill-diff" => self.skill_diff_tool(args),
                     "analyze-skills" => {
                         use skrills_analyze::analyze_skill;
 
-                        let args = request.arguments.clone().unwrap_or_default();
                         let min_tokens = args
                             .get("min_tokens")
                             .and_then(|v| v.as_u64())
@@ -694,8 +667,6 @@ impl ServerHandler for SkillService {
                         ))
                     }
                     "resolve-dependencies" => {
-                        let args = request.arguments.clone().unwrap_or_default();
-
                         // Extract URI
                         let uri = args
                             .get("uri")
@@ -763,7 +734,6 @@ impl ServerHandler for SkillService {
                         ))
                     }
                     "skill-metrics" => {
-                        let args = request.arguments.clone().unwrap_or_default();
                         let include_validation = args
                             .get("include_validation")
                             .and_then(|v| v.as_bool())
@@ -784,8 +754,6 @@ impl ServerHandler for SkillService {
                         ))
                     }
                     "recommend-skills" => {
-                        let args = request.arguments.clone().unwrap_or_default();
-
                         let uri = args
                             .get("uri")
                             .and_then(|v| v.as_str())
@@ -824,39 +792,15 @@ impl ServerHandler for SkillService {
                             Some(serde_json::to_value(&recommendations)?),
                         ))
                     }
-                    "skill-loading-status" => {
-                        let args = request.arguments.clone().unwrap_or_default();
-                        self.skill_loading_status_tool(args)
-                    }
-                    "enable-skill-trace" => {
-                        let args = request.arguments.clone().unwrap_or_default();
-                        self.enable_skill_trace_tool(args)
-                    }
-                    "disable-skill-trace" => {
-                        let args = request.arguments.clone().unwrap_or_default();
-                        self.disable_skill_trace_tool(args)
-                    }
-                    "skill-loading-selftest" => {
-                        let args = request.arguments.clone().unwrap_or_default();
-                        self.skill_loading_selftest_tool(args)
-                    }
+                    "skill-loading-status" => self.skill_loading_status_tool(args),
+                    "enable-skill-trace" => self.enable_skill_trace_tool(args),
+                    "disable-skill-trace" => self.disable_skill_trace_tool(args),
+                    "skill-loading-selftest" => self.skill_loading_selftest_tool(args),
                     // Intelligence tools (smart recommendations, project context, skill creation)
-                    "recommend-skills-smart" => {
-                        let args = request.arguments.clone().unwrap_or_default();
-                        self.recommend_skills_smart_tool(args)
-                    }
-                    "analyze-project-context" => {
-                        let args = request.arguments.clone().unwrap_or_default();
-                        self.analyze_project_context_tool(args)
-                    }
-                    "suggest-new-skills" => {
-                        let args = request.arguments.clone().unwrap_or_default();
-                        self.suggest_new_skills_tool(args)
-                    }
-                    "search-skills-fuzzy" => {
-                        let args = request.arguments.clone().unwrap_or_default();
-                        self.search_skills_fuzzy_tool(args)
-                    }
+                    "recommend-skills-smart" => self.recommend_skills_smart_tool(args),
+                    "analyze-project-context" => self.analyze_project_context_tool(args),
+                    "suggest-new-skills" => self.suggest_new_skills_tool(args),
+                    "search-skills-fuzzy" => self.search_skills_fuzzy_tool(args),
                     // MCP Gateway tools for context optimization
                     "list-mcp-tools" => {
                         // Get tool entries from the real registry
@@ -898,26 +842,11 @@ impl ServerHandler for SkillService {
                         crate::mcp_gateway::get_context_stats(stats)
                     }
                     // Research tools (sync, local database operations)
-                    "query-knowledge-graph" => {
-                        let args = request.arguments.clone().unwrap_or_default();
-                        self.query_knowledge_graph_tool(args)
-                    }
-                    "add-knowledge-node" => {
-                        let args = request.arguments.clone().unwrap_or_default();
-                        self.add_knowledge_node_tool(args)
-                    }
-                    "link-knowledge" => {
-                        let args = request.arguments.clone().unwrap_or_default();
-                        self.link_knowledge_tool(args)
-                    }
-                    "track-citations" => {
-                        let args = request.arguments.clone().unwrap_or_default();
-                        self.track_citations_tool(args)
-                    }
-                    "resolve-contradiction" => {
-                        let args = request.arguments.clone().unwrap_or_default();
-                        self.resolve_contradiction_tool(args)
-                    }
+                    "query-knowledge-graph" => self.query_knowledge_graph_tool(args),
+                    "add-knowledge-node" => self.add_knowledge_node_tool(args),
+                    "link-knowledge" => self.link_knowledge_tool(args),
+                    "track-citations" => self.track_citations_tool(args),
+                    "resolve-contradiction" => self.resolve_contradiction_tool(args),
                     other => Err(invalid_params(format!("unknown tool {other}"))),
                 }
                 });
@@ -1484,6 +1413,179 @@ mod tests {
         result.is_error != Some(true)
     }
 
+    /// A home whose user added a marketplace on disk, `team`, with the skill
+    /// `alpha`. There is no network: only tests in `skrills-intelligence` can
+    /// put another server in GitHub's place.
+    fn marketplace_home(temp: &tempfile::TempDir) -> Vec<skrills_test_utils::EnvVarGuard> {
+        let mut env = sync_home(temp);
+        env.push(set_env_var("SKRILLS_OFFLINE", Some("1")));
+        let index = temp.path().join("index");
+        put(
+            index.join("skills.toml"),
+            &format!(
+                "name = \"team\"\n[skills.alpha]\ndescription = \"Finds bugs\"\nrepo = \"o/r\"\n\
+                 path = \"alpha\"\n[[skills.alpha.releases]]\nversion = \"1.0.0\"\n\
+                 commit = \"{}\"\nsha256 = \"{}\"\n",
+                "a".repeat(40),
+                "b".repeat(64)
+            ),
+        );
+        put(
+            temp.path().join(".skrills/marketplaces.toml"),
+            &format!("[marketplaces.team]\nsource = {index:?}\n"),
+        );
+        env
+    }
+
+    fn message(
+        temp: &tempfile::TempDir,
+        name: &'static str,
+        args: serde_json::Value,
+    ) -> (bool, String) {
+        match call(build_service(temp), name, args) {
+            Ok(CallToolResponse::Complete(result)) => {
+                let text = result.content.iter().filter_map(|c| c.as_text());
+                let text = text.map(|t| t.text.as_str()).collect();
+                (result.is_error != Some(true), text)
+            }
+            Ok(_) => panic!("{name}: expected a tool result"),
+            Err(e) => (false, e.message.to_string()),
+        }
+    }
+
+    #[test]
+    fn the_marketplaces_a_user_added_are_listed_and_searched() {
+        let _guard = test_support::env_guard();
+        let temp = tempdir().unwrap();
+        let _env = marketplace_home(&temp);
+        let result = |name, args| structured(call(build_service(&temp), name, args).unwrap());
+
+        let listed = result("list-marketplaces", json!({}));
+        assert_eq!(listed["marketplaces"][0]["name"], "team", "{listed}");
+        let found = result("search-marketplace", json!({"query": "bugs"}));
+        assert_eq!(found["total"], 1, "{found}");
+        assert_eq!(found["skills"][0]["name"], "alpha", "{found}");
+        assert_eq!(found["skills"][0]["marketplace"], "team", "{found}");
+        let none = result("outdated-skills", json!({}));
+        assert_eq!(none["skills"], json!([]), "{none}");
+    }
+
+    /// The skill is found and only its download is refused.
+    #[test]
+    fn preview_and_install_reach_the_download_and_write_nothing_without_it() {
+        let _guard = test_support::env_guard();
+        let temp = tempdir().unwrap();
+        let _env = marketplace_home(&temp);
+        for (name, args) in [
+            ("preview-skill", json!({"skill": "alpha@team"})),
+            (
+                "install-skill",
+                json!({"skill": "alpha", "targets": ["codex"], "sha256": "b".repeat(64)}),
+            ),
+        ] {
+            let (ok, text) = message(&temp, name, args);
+            assert!(!ok && text.contains("offline"), "{name}: {text}");
+        }
+        assert!(!temp.path().join(".claude/skills").exists());
+        assert!(!temp.path().join(".agents/skills").exists());
+    }
+
+    /// A client could otherwise have the server read an index, or ask a
+    /// repository, that the user never chose.
+    #[test]
+    fn a_marketplace_the_user_did_not_add_is_not_used() {
+        let _guard = test_support::env_guard();
+        let temp = tempdir().unwrap();
+        let _env = marketplace_home(&temp);
+        let index = temp.path().join("index");
+        for other in ["o/r", index.to_str().unwrap()] {
+            for (name, args) in [
+                ("preview-skill", json!({"skill": format!("alpha@{other}")})),
+                ("search-marketplace", json!({"marketplace": other})),
+                (
+                    "publish-skill",
+                    json!({"skill_dir": temp.path(), "marketplace": other}),
+                ),
+            ] {
+                let (ok, text) = message(&temp, name, args);
+                assert!(!ok, "{name} {other}: {text}");
+                // Offline would mean that it was about to ask GitHub.
+                assert!(!text.contains("offline"), "{name} {other}: {text}");
+            }
+        }
+    }
+
+    /// Otherwise a client could list any skill and then install it, and the
+    /// user would not have chosen whose skills to trust.
+    #[test]
+    fn publish_lists_no_skill_from_a_repository_the_user_did_not_choose() {
+        let _guard = test_support::env_guard();
+        let temp = tempdir().unwrap();
+        let _env = marketplace_home(&temp);
+        let checkout = temp.path().join("checkout");
+        for name in ["alpha", "other"] {
+            put(
+                checkout.join(name).join("SKILL.md"),
+                &format!("---\nname: {name}\ndescription: d\n---\nBody\n"),
+            );
+        }
+        for args in [
+            &["init", "-q"][..],
+            &["add", "."],
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-qm",
+                "x",
+            ],
+        ] {
+            let git = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&checkout)
+                .args(args)
+                .status();
+            assert!(git.unwrap().success(), "git {args:?}");
+        }
+        let publish = |skill: &str, dry_run: bool| {
+            let args = json!({
+                "skill_dir": checkout.join(skill), "marketplace": "team",
+                "repo": "o/r", "dry_run": dry_run,
+            });
+            message(&temp, "publish-skill", args)
+        };
+
+        let (ok, text) = publish("other", false);
+        assert!(!ok && text.contains("does not list"), "{text}");
+        // These pass that check and stop at the download.
+        for (skill, dry_run) in [("alpha", false), ("other", true)] {
+            let (ok, text) = publish(skill, dry_run);
+            assert!(!ok && text.contains("offline"), "{skill}: {text}");
+        }
+    }
+
+    #[test]
+    fn a_skill_to_publish_must_be_in_a_project_root() {
+        let _guard = test_support::env_guard();
+        let temp = tempdir().unwrap();
+        let _env = marketplace_home(&temp);
+        let (allowed, outside) = (temp.path().join("src"), temp.path().join("other"));
+        for dir in [&allowed, &outside] {
+            put(dir.join("SKILL.md"), "x");
+        }
+        let service = build_service(&temp).with_project_roots(vec![allowed]);
+        let error = call(
+            service,
+            "publish-skill",
+            json!({"skill_dir": outside, "marketplace": "team"}),
+        )
+        .unwrap_err();
+        assert!(error.message.contains("skill_dir"), "{}", error.message);
+        assert!(error.message.contains("project_roots"), "{}", error.message);
+    }
+
     fn files_holding(dir: &std::path::Path, needle: &str) -> Vec<std::path::PathBuf> {
         let mut found = Vec::new();
         for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
@@ -1636,7 +1738,7 @@ mod tests {
     }
 
     /// Plugin skills reach Cursor through the plugin mirror, so these tools
-    /// follow `skill_delivery` as `sync-all` does.
+    /// follow `full_plugin_mirror` as `sync-all` does.
     #[test]
     fn cursor_skill_sync_and_status_carry_plugin_skills_in_the_mirror() {
         let _guard = test_support::env_guard();
@@ -1775,6 +1877,19 @@ mod tests {
                 json!({"name": "x", "description": "d", "target_dir": outside.to_str().unwrap()}),
             ),
             ("search-skills-github", json!({})),
+            ("search-marketplace", json!({"category": 1})),
+            ("preview-skill", json!({})),
+            ("preview-skill", json!({"skill": "a", "targets": "claude"})),
+            ("preview-skill", json!({"skill": "a", "targets": []})),
+            ("preview-skill", json!({"skill": "a", "targets": ["/tmp"]})),
+            ("preview-skill", json!({"skill": "a", "version": 1})),
+            ("install-skill", json!({"skill": "a"})),
+            ("install-skill", json!({"skill": "a", "sha256": ""})),
+            ("publish-skill", json!({"skill_dir": "."})),
+            (
+                "publish-skill",
+                json!({"skill_dir": ".", "marketplace": outside.to_str().unwrap()}),
+            ),
             ("search-skills-fuzzy", json!({})),
             ("skill-diff", json!({})),
             ("validate-skills", json!({"target": "bogus"})),
@@ -2225,7 +2340,13 @@ mod tests {
         let _home = set_env_var("HOME", temp.path().to_str());
         let service = build_service(&temp);
         let stats = service.context_stats.clone();
-        let registry_tokens = service.mcp_registry.lock().total_estimated_tokens() as u64;
+        let registry_tokens = service
+            .mcp_registry
+            .lock()
+            .list_all()
+            .iter()
+            .map(|e| e.estimated_tokens as u64)
+            .sum::<u64>();
         let categorized_tokens: u64 = service
             .mcp_registry
             .lock()

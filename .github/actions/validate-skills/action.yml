@@ -9,7 +9,7 @@ branding:
 inputs:
   targets:
     description: >
-      Validation target passed to `skrills validate --target`.
+      CLIs to validate for, as a comma-separated list.
       Accepted values: claude, codex, copilot, all, both.
     required: false
     default: "all"

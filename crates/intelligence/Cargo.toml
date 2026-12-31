@@ -23,7 +23,10 @@ tokio = { workspace = true, features = ["process", "fs", "time"] }
 reqwest = { workspace = true, features = ["json"] }
 walkdir.workspace = true
 toml.workspace = true
+# Adds to an index without losing its comments.
+toml_edit.workspace = true
 dirs.workspace = true
+tempfile.workspace = true
 tracing.workspace = true
 skrills-snapshot = { path = "../snapshot", version = "0.10.0" }
 skrills-subagents = { path = "../subagents", version = "0.10.0" }
@@ -32,8 +35,11 @@ skrills-subagents = { path = "../subagents", version = "0.10.0" }
 time.workspace = true
 trigram = "0.4"
 
+# Registry content hashes
+sha2.workspace = true
+hex = "0.4.3"
+
 [dev-dependencies]
-tempfile.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
 wiremock = "0.6"
 serial_test = "4"

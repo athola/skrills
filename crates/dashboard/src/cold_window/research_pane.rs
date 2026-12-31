@@ -69,7 +69,7 @@ impl ResearchPaneState {
     /// bump `badge_count`. When the pane is **expanded**, the user
     /// is actively viewing them; they're acknowledged on next ingest.
     pub fn ingest(&mut self, snap_state: &ColdWindowState) {
-        let snap = match snap_state.current.as_deref() {
+        let snap = match snap_state.current() {
             Some(s) => s,
             None => return,
         };
@@ -97,7 +97,7 @@ impl ResearchPaneState {
         self.collapsed = !self.collapsed;
         if !self.collapsed {
             // Opening: ack everything visible.
-            if let Some(snap) = snap_state.current.as_deref() {
+            if let Some(snap) = snap_state.current() {
                 for finding in &snap.research_findings {
                     self.seen_keys.insert(finding.to_string());
                 }
@@ -105,18 +105,6 @@ impl ResearchPaneState {
             self.badge_count = 0;
         }
     }
-}
-
-/// Action returned by the pane after handling a keystroke.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ResearchAction {
-    /// No state change.
-    NoOp,
-    /// Pane toggled.
-    Toggled {
-        /// New collapsed state (true = collapsed after toggle).
-        collapsed: bool,
-    },
 }
 
 /// Stateless renderer and key handler for the research pane.
@@ -179,7 +167,7 @@ impl ResearchPane {
         focused: bool,
         selected: Option<usize>,
     ) {
-        let snap = snap_state.current.as_deref();
+        let snap = snap_state.current();
         let findings: Vec<&ResearchFinding> = match snap {
             Some(s) => s.research_findings.iter().collect(),
             None => Vec::new(),
@@ -255,15 +243,9 @@ impl ResearchPane {
         snap_state: &ColdWindowState,
         pane_state: &mut ResearchPaneState,
         key: KeyCode,
-    ) -> ResearchAction {
-        match key {
-            KeyCode::Char('R') => {
-                pane_state.toggle(snap_state);
-                ResearchAction::Toggled {
-                    collapsed: pane_state.collapsed,
-                }
-            }
-            _ => ResearchAction::NoOp,
+    ) {
+        if key == KeyCode::Char('R') {
+            pane_state.toggle(snap_state);
         }
     }
 }
@@ -284,11 +266,12 @@ mod tests {
     use std::sync::Arc;
 
     use ratatui::backend::TestBackend;
-    use skrills_snapshot::{LoadSample, TokenLedger, WindowSnapshot};
+    use skrills_snapshot::WindowSnapshot;
+    use skrills_test_utils::cold_window_fixtures::WindowSnapshotBuilder;
 
     fn finding(fp: &str, channel: ResearchChannel) -> ResearchFinding {
         ResearchFinding {
-            fingerprint: fp.to_string(),
+            fingerprint: fp.into(),
             channel,
             title: format!("title-{fp}"),
             url: format!("https://example.com/{fp}"),
@@ -298,17 +281,11 @@ mod tests {
     }
 
     fn snap(findings: Vec<ResearchFinding>) -> Arc<WindowSnapshot> {
-        Arc::new(WindowSnapshot {
-            version: 1,
-            timestamp_ms: 0,
-            token_ledger: TokenLedger::default(),
-            alerts: vec![],
-            hints: vec![],
-            research_findings: findings,
-            plugin_health: vec![],
-            load_sample: LoadSample::default(),
-            next_tick_ms: 2_000,
-        })
+        Arc::new(
+            WindowSnapshotBuilder::empty()
+                .with_research_findings(findings)
+                .build(),
+        )
     }
 
     #[test]
@@ -374,19 +351,19 @@ mod tests {
     }
 
     #[test]
-    fn toggle_keystroke_returns_action() {
+    fn toggle_keystroke_expands_the_pane() {
         let snap_state = ColdWindowState::new();
         let mut pane_state = ResearchPaneState::new();
-        let action = ResearchPane::handle_key(&snap_state, &mut pane_state, KeyCode::Char('R'));
-        assert_eq!(action, ResearchAction::Toggled { collapsed: false });
+        ResearchPane::handle_key(&snap_state, &mut pane_state, KeyCode::Char('R'));
+        assert!(!pane_state.collapsed);
     }
 
     #[test]
     fn unrelated_keystroke_is_noop() {
         let snap_state = ColdWindowState::new();
         let mut pane_state = ResearchPaneState::new();
-        let action = ResearchPane::handle_key(&snap_state, &mut pane_state, KeyCode::Char('q'));
-        assert_eq!(action, ResearchAction::NoOp);
+        ResearchPane::handle_key(&snap_state, &mut pane_state, KeyCode::Char('q'));
+        assert!(pane_state.collapsed);
     }
 
     #[test]

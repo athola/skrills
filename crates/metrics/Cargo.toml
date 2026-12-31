@@ -18,7 +18,6 @@ path = "src/lib.rs"
 serde.workspace = true
 serde_json.workspace = true
 dirs.workspace = true
-tokio = { workspace = true, features = ["sync"] }
 rusqlite = { version = "0.44", features = ["bundled"] }
 thiserror.workspace = true
 tracing.workspace = true
@@ -26,4 +25,3 @@ parking_lot.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
-tokio = { workspace = true, features = ["rt", "macros"] }

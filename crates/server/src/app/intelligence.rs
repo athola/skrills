@@ -4,8 +4,8 @@
 //! per ADR-0001. These methods provide smart recommendations, project context analysis,
 //! skill gap detection, and skill creation capabilities.
 
-use crate::handler::{bool_arg, invalid_params, run_blocking};
-use crate::mcp_result::{tool_err, tool_ok, tool_result};
+use crate::handler::{bool_arg, invalid_params, required_str, run_blocking};
+use crate::mcp_result::{tool_ok, tool_result};
 use anyhow::{anyhow, Result};
 use rmcp::model::{CallToolResult, ContentBlock};
 use serde_json::{json, Map as JsonMap, Value};
@@ -48,7 +48,7 @@ impl SkillService {
     ) -> Result<CallToolResult> {
         use crate::metrics_types::RecommendationRelationship;
         use skrills_analyze::analyze_skill;
-        use skrills_intelligence::recommend::{RecommendationScorer, Scorer};
+        use skrills_intelligence::recommend::RecommendationScorer;
         use skrills_intelligence::{analyze_project, build_analytics, RecommendationSignal};
 
         let uri = args.get("uri").and_then(|v| v.as_str());
@@ -76,7 +76,7 @@ impl SkillService {
         let (skills, _) = self.current_skills_with_dups()?;
         let mut path_to_uri: HashMap<PathBuf, String> = HashMap::new();
         for meta in &skills {
-            let uri = format!("skill://skrills/{}/{}", meta.source.label(), meta.name);
+            let uri = meta.uri();
             path_to_uri.insert(meta.path.clone(), uri.clone());
             if let Ok(canonical) = meta.path.canonicalize() {
                 path_to_uri.insert(canonical, uri.clone());
@@ -127,7 +127,7 @@ impl SkillService {
         for meta in &skills {
             if let Ok(content) = fs::read_to_string(&meta.path) {
                 let analysis = analyze_skill(&meta.path, &content);
-                let skill_uri = format!("skill://skrills/{}/{}", meta.source.label(), meta.name);
+                let skill_uri = meta.uri();
                 quality_scores.insert(skill_uri, analysis.quality_score);
             }
         }
@@ -173,7 +173,7 @@ impl SkillService {
                 query.split_whitespace().map(|s| s.to_lowercase()).collect();
 
             for meta in &skills {
-                let skill_uri = format!("skill://skrills/{}/{}", meta.source.label(), meta.name);
+                let skill_uri = meta.uri();
                 if seen_uris.contains(&skill_uri) {
                     continue;
                 }
@@ -202,7 +202,7 @@ impl SkillService {
         // If no URI or prompt, recommend based on project context and usage
         if uri.is_none() && prompt.is_none() {
             for meta in &skills {
-                let skill_uri = format!("skill://skrills/{}/{}", meta.source.label(), meta.name);
+                let skill_uri = meta.uri();
                 if seen_uris.contains(&skill_uri) {
                     continue;
                 }
@@ -459,7 +459,7 @@ impl SkillService {
     ) -> Result<Option<PathBuf>> {
         match (project_dir, self.project_roots.as_deref()) {
             (Some(dir), Some(roots)) => {
-                ensure_within_project_roots(Path::new(dir), roots).map(Some)
+                ensure_within_project_roots("project_dir", Path::new(dir), roots).map(Some)
             }
             _ => Ok(resolve_project_dir(project_dir, context)),
         }
@@ -491,14 +491,9 @@ impl SkillService {
         args: JsonMap<String, Value>,
         policy: TargetDirPolicy,
     ) -> Result<CallToolResult> {
-        use skrills_intelligence::{
-            analyze_project, generate_skill_with_llm, CreateSkillRequest, CreationMethod,
-        };
+        use skrills_intelligence::{analyze_project, generate_skill_with_llm, CreationMethod};
 
-        let name = args
-            .get("name")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| invalid_params("Missing required parameter: name"))?;
+        let name = required_str(&args, "name")?;
 
         // Security: Reject path traversal attempts and hidden files
         if name.contains("..") {
@@ -522,18 +517,15 @@ impl SkillService {
                 "Invalid name: use a simple directory name without path separators",
             ));
         }
-        let description = args
-            .get("description")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| invalid_params("Missing required parameter: description"))?;
+        let description = required_str(&args, "description")?;
         let method_str = args
             .get("method")
             .and_then(|v| v.as_str())
             .unwrap_or("both");
         let target_dir = args.get("target_dir").and_then(|v| v.as_str());
         let dry_run = bool_arg(Some(&args), "dry_run")?;
-        // Path resolution, the project walk and session parsing below are
-        // blocking file I/O; only the GitHub and LLM calls are awaited.
+        // Path resolution and the project walk below are blocking file I/O;
+        // only the GitHub and LLM calls are awaited.
         let project_dir = match args.get("project_dir").and_then(|v| v.as_str()) {
             Some(dir) => run_blocking(|| self.client_project_dir(Some(dir), "create_skill"))?,
             None => None,
@@ -550,21 +542,9 @@ impl SkillService {
             run_blocking(|| ensure_within_roots(&expanded, &self.writable_skill_roots()))?;
         }
 
-        // Build request with optional project context
-        let mut request = CreateSkillRequest::new(name, description);
-        request.method = method.clone();
-        request.dry_run = dry_run;
-
-        if let Some(dir) = target_dir {
-            request = request.with_target_dir(dir);
-        }
-
-        // Add project context if available
-        if let Some(dir) = project_dir {
-            if let Ok(profile) = run_blocking(|| analyze_project(&dir)) {
-                request = request.with_context(profile);
-            }
-        }
+        // An unreadable project informs nothing; the skill is still generated.
+        let project_context =
+            project_dir.and_then(|dir| run_blocking(|| analyze_project(&dir)).ok());
 
         let mut github_results = Vec::new();
         let mut github_notice: Option<String> = None;
@@ -598,93 +578,18 @@ impl SkillService {
                 "LLM generation skipped: offline mode ({source}), and it needs the network"
             ));
         } else if method == CreationMethod::LLMGenerate || method == CreationMethod::Both {
-            match generate_skill_with_llm(&request).await {
-                Ok(result) => {
-                    if result.success {
-                        llm_content = result.content;
-                    } else if let Some(err) = result.error {
-                        errors.push(format!("LLM generation failed: {}", err));
-                    }
-                }
-                Err(e) => {
-                    errors.push(format!("LLM generation error: {}", e));
-                }
+            match generate_skill_with_llm(name, description, project_context.as_ref()).await {
+                Ok(content) => llm_content = Some(content),
+                Err(e) => errors.push(format!("LLM generation failed: {e}")),
             }
         }
 
-        // Empirical generation from session patterns
         if method == CreationMethod::Empirical {
-            use skrills_intelligence::parse_claude_sessions;
-
-            // Try to load session data from Claude projects directory
-            let claude_projects = match skrills_state::home_dir() {
-                Ok(home) => home.join(".claude").join("projects"),
-                Err(e) => {
-                    let error_msg = format!(
-                        "Could not determine home directory: {}. \
-                         Use --method llm or --method both instead.",
-                        e
-                    );
-                    errors.push(error_msg.clone());
-                    return Ok(tool_err(
-                        vec![ContentBlock::text(error_msg)],
-                        Some(json!({
-                            "success": false,
-                            "method": method_str,
-                            "name": name,
-                            "errors": errors,
-                        })),
-                    ));
-                }
-            };
-
-            if claude_projects.exists() {
-                match run_blocking(|| parse_claude_sessions(&claude_projects)) {
-                    Ok(events) if events.len() >= 10 => {
-                        // Empirical generation needs tool sequences and file
-                        // accesses; the session parsers only yield skill uses.
-                        // Nothing is generated on this path, so report it as
-                        // not done rather than as a success.
-                        let preview_msg = format!(
-                            "Found {} session events, but empirical skill generation \
-                             is not implemented yet; no skill was created. Use \
-                             --method llm or --method both.",
-                            events.len()
-                        );
-                        return Ok(tool_err(
-                            vec![ContentBlock::text(&preview_msg)],
-                            Some(json!({
-                                "success": false,
-                                "method": method_str,
-                                "name": name,
-                                "dry_run": dry_run,
-                                "preview": true,
-                                "session_events": events.len(),
-                                "message": preview_msg,
-                            })),
-                        ));
-                    }
-                    Ok(events) => {
-                        errors.push(format!(
-                            "Found {} session events, but empirical generation requires \
-                             at least 10 sessions with detailed behavioral data. \
-                             Use Claude Code more to build up patterns, or use \
-                             --method llm or --method both.",
-                            events.len()
-                        ));
-                    }
-                    Err(e) => {
-                        errors.push(format!("Failed to parse session history: {}", e));
-                    }
-                }
-            } else {
-                errors.push(format!(
-                    "Session history directory not found: {}. \
-                     Use Claude Code to build up behavioral patterns, or use \
-                     --method llm or --method both.",
-                    claude_projects.display()
-                ));
-            }
+            errors.push(
+                "empirical skill generation is not implemented; \
+                 use --method llm or --method both"
+                    .to_string(),
+            );
         }
 
         let has_github = !github_results.is_empty();
@@ -758,10 +663,7 @@ impl SkillService {
         &self,
         args: JsonMap<String, Value>,
     ) -> Result<CallToolResult> {
-        let query = args
-            .get("query")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| invalid_params("Missing required parameter: query"))?;
+        let query = required_str(&args, "query")?;
         let limit = clamp_limit(args.get("limit").and_then(|v| v.as_u64()), 10);
 
         let (results, notice) = search_github_cached(query, limit).await?;
@@ -825,10 +727,7 @@ impl SkillService {
         use anyhow::Context;
         use skrills_intelligence::{find_similar_skills, SkillInfo, DEFAULT_THRESHOLD};
 
-        let query = args
-            .get("query")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| invalid_params("Missing required parameter: query"))?;
+        let query = required_str(&args, "query")?;
 
         // Validate and clamp threshold to valid range [0.0, 1.0]
         let threshold = args
@@ -868,7 +767,7 @@ impl SkillService {
         let skill_infos: Vec<(String, String, Option<String>)> = skills
             .iter()
             .map(|meta| {
-                let uri = format!("skill://skrills/{}/{}", meta.source.label(), meta.name);
+                let uri = meta.uri();
                 let desc = if include_description {
                     meta.description.clone()
                 } else {
@@ -1196,11 +1095,15 @@ fn ensure_within_roots(target: &Path, roots: &[PathBuf]) -> Result<()> {
 /// canonicalized, so `..` and symlinks are judged by where they lead. A path
 /// that cannot be canonicalized (it does not exist) is refused too. Returns
 /// the canonical path, which is what the caller should analyze.
-fn ensure_within_project_roots(dir: &Path, roots: &[PathBuf]) -> Result<PathBuf> {
+pub(super) fn ensure_within_project_roots(
+    name: &str,
+    dir: &Path,
+    roots: &[PathBuf],
+) -> Result<PathBuf> {
     let setting = "[serve] project_roots in ~/.skrills/config.toml";
     let resolved = dir.canonicalize().map_err(|e| {
         crate::handler::invalid_params(format!(
-            "project_dir {} cannot be resolved ({e}); with {setting} set, it must be an existing directory inside one of them",
+            "{name} {} cannot be resolved ({e}); with {setting} set, it must be an existing directory inside one of them",
             dir.display()
         ))
     })?;
@@ -1213,7 +1116,7 @@ fn ensure_within_project_roots(dir: &Path, roots: &[PathBuf]) -> Result<PathBuf>
         Ok(resolved)
     } else {
         Err(crate::handler::invalid_params(format!(
-            "project_dir {} is outside {setting} ({})",
+            "{name} {} is outside {setting} ({})",
             dir.display(),
             roots
                 .iter()

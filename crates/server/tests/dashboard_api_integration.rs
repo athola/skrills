@@ -666,38 +666,6 @@ fn seeded_metrics_app() -> Router {
         )
         .unwrap();
 
-    // Seed rule triggers
-    collector
-        .record_rule_trigger(
-            "no-console",
-            Some("lint"),
-            Some("user"),
-            Some(50),
-            skrills_metrics::RuleOutcome::Pass,
-            None,
-        )
-        .unwrap();
-    collector
-        .record_rule_trigger(
-            "no-console",
-            Some("lint"),
-            Some("ci"),
-            Some(30),
-            skrills_metrics::RuleOutcome::Fail,
-            None,
-        )
-        .unwrap();
-    collector
-        .record_rule_trigger(
-            "require-tests",
-            Some("quality"),
-            Some("ci"),
-            Some(80),
-            skrills_metrics::RuleOutcome::Pass,
-            None,
-        )
-        .unwrap();
-
     let state = Arc::new(MetricsState { collector });
     metrics_routes(state)
 }
@@ -822,68 +790,6 @@ async fn get_sync_summary_returns_json() {
     assert_eq!(json["total_syncs"], 2);
     assert_eq!(json["successful_syncs"], 1);
     assert_eq!(json["failed_syncs"], 1);
-}
-
-#[tokio::test]
-async fn get_rule_analytics_summary_returns_json() {
-    let app = seeded_metrics_app();
-
-    let req = Request::builder()
-        .uri("/api/metrics/rules/analytics")
-        .body(Body::empty())
-        .unwrap();
-
-    let response = app.oneshot(req).await.unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-
-    let body = body_string(response.into_body()).await;
-    let json: serde_json::Value = serde_json::from_str(&body).unwrap();
-
-    assert_eq!(json["total_triggers"], 3);
-    assert_eq!(json["unique_rules"], 2);
-}
-
-#[tokio::test]
-async fn get_top_rules_returns_json() {
-    let app = seeded_metrics_app();
-
-    let req = Request::builder()
-        .uri("/api/metrics/rules/top")
-        .body(Body::empty())
-        .unwrap();
-
-    let response = app.oneshot(req).await.unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-
-    let body = body_string(response.into_body()).await;
-    let json: serde_json::Value = serde_json::from_str(&body).unwrap();
-
-    assert!(json["rules"].is_array());
-    let rules = json["rules"].as_array().unwrap();
-    assert!(!rules.is_empty());
-    // "no-console" has 2 triggers, should be first
-    assert_eq!(rules[0]["rule_name"], "no-console");
-}
-
-#[tokio::test]
-async fn get_rule_effectiveness_returns_json() {
-    let app = seeded_metrics_app();
-
-    let req = Request::builder()
-        .uri("/api/metrics/rules/no-console")
-        .body(Body::empty())
-        .unwrap();
-
-    let response = app.oneshot(req).await.unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-
-    let body = body_string(response.into_body()).await;
-    let json: serde_json::Value = serde_json::from_str(&body).unwrap();
-
-    assert_eq!(json["rule_name"], "no-console");
-    assert_eq!(json["total_triggers"], 2);
-    assert_eq!(json["pass_count"], 1);
-    assert_eq!(json["fail_count"], 1);
 }
 
 // ── Rules API Tests ──

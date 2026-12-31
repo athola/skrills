@@ -11,11 +11,11 @@ use super::claude::instructions::{read_instructions_at, write_instructions_at};
 use super::json_config::{self, Dialect};
 use super::traits::{AgentAdapter, FieldSupport};
 use super::utils::{
-    collect_module_files, hash_content, is_hidden_component, read_item_file, sanitize_name,
-    skill_folder_name, BatchWriter,
+    collect_module_files, entries, read_command, read_markdown_dir, skill_md_in,
+    write_markdown_dir, write_skill_dirs,
 };
 use crate::adapter_config::{AdapterConfig, McpLocation};
-use crate::common::{Command, ContentFormat, McpServer, ModuleFile, Preferences};
+use crate::common::{Command, McpServer, Preferences};
 use crate::report::WriteReport;
 use crate::Result;
 use std::collections::HashMap;
@@ -66,83 +66,17 @@ impl ConfigAdapter {
     }
 }
 
-/// Every immediate entry of `dir` that `keep` accepts, by name. A missing
-/// directory has no entries. Links are not followed: a linked file could be
-/// any file on disk and would be copied into every other tool.
-fn entries(dir: &Path, keep: fn(&std::fs::FileType) -> bool) -> Result<Vec<(String, PathBuf)>> {
-    let reader = match std::fs::read_dir(dir) {
-        Ok(reader) => reader,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(e.into()),
-    };
-    let mut found = Vec::new();
-    for entry in reader {
-        let entry = match entry {
-            Ok(entry) => entry,
-            Err(e) => {
-                tracing::warn!(error = %e, "Skipping unreadable directory entry");
-                continue;
-            }
-        };
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if is_hidden_component(&name) || !entry.file_type().is_ok_and(|kind| keep(&kind)) {
-            continue;
-        }
-        found.push((name, entry.path()));
-    }
-    found.sort();
-    Ok(found)
+/// The `<name>.md` items of a directory the config may not name.
+fn read_configured_dir(dir: Option<&Path>) -> Result<Vec<Command>> {
+    dir.map_or_else(|| Ok(Vec::new()), |dir| read_markdown_dir(dir, |_| None))
 }
 
-/// The command read from one item file, or `None` when it cannot be read.
-fn read_command(name: String, path: &Path, modules: Vec<ModuleFile>) -> Option<Command> {
-    let (content, modified) = read_item_file(path)?;
-    Some(Command {
-        name,
-        hash: hash_content(&content),
-        content,
-        source_path: path.to_path_buf(),
-        modified,
-        modules,
-        content_format: ContentFormat::default(),
-        plugin_origin: None,
-    })
-}
-
-fn read_markdown_dir(dir: Option<&Path>) -> Result<Vec<Command>> {
-    let Some(dir) = dir else {
-        return Ok(Vec::new());
-    };
-    Ok(entries(dir, std::fs::FileType::is_file)?
-        .into_iter()
-        .filter(|(_, path)| path.extension().is_some_and(|ext| ext == "md"))
-        .filter_map(|(_, path)| {
-            let name = path.file_stem()?.to_string_lossy().into_owned();
-            read_command(name, &path, Vec::new())
-        })
-        .collect())
-}
-
-fn write_markdown_dir(dir: Option<&Path>, documents: &[Command]) -> Result<WriteReport> {
-    let mut report = WriteReport::default();
-    let Some(dir) = dir else {
-        return Ok(report);
-    };
-    if documents.is_empty() {
-        return Ok(report);
-    }
-    crate::adapters::utils::create_dir_all(dir)?;
-    let mut writer = BatchWriter::new(dir);
-    for document in documents {
-        writer.write_single(
-            &document.name,
-            &sanitize_name(&document.name),
-            ".md",
-            &document.content,
-            &mut report,
-        )?;
-    }
-    Ok(report)
+/// [`write_markdown_dir`] for a directory the config may not name.
+fn write_configured_dir(dir: Option<&Path>, documents: &[Command]) -> Result<WriteReport> {
+    dir.map_or_else(
+        || Ok(WriteReport::default()),
+        |dir| write_markdown_dir(dir, documents),
+    )
 }
 
 impl AgentAdapter for ConfigAdapter {
@@ -170,7 +104,7 @@ impl AgentAdapter for ConfigAdapter {
     }
 
     fn read_commands(&self, _include_marketplace: bool) -> Result<Vec<Command>> {
-        read_markdown_dir(self.config.commands_dir())
+        read_configured_dir(self.config.commands_dir())
     }
 
     fn read_mcp_servers(&self) -> Result<HashMap<String, McpServer>> {
@@ -191,11 +125,11 @@ impl AgentAdapter for ConfigAdapter {
         Ok(entries(dir, std::fs::FileType::is_dir)?
             .into_iter()
             .filter_map(|(name, folder)| {
-                read_command(
-                    name,
-                    &folder.join("SKILL.md"),
-                    collect_module_files(&folder),
-                )
+                let skill = read_command(name, &skill_md_in(&folder)?)?;
+                Some(Command {
+                    modules: collect_module_files(&folder),
+                    ..skill
+                })
             })
             .collect())
     }
@@ -205,7 +139,7 @@ impl AgentAdapter for ConfigAdapter {
     }
 
     fn read_agents(&self) -> Result<Vec<Command>> {
-        read_markdown_dir(self.config.agents_dir())
+        read_configured_dir(self.config.agents_dir())
     }
 
     fn read_instructions(&self) -> Result<Vec<Command>> {
@@ -216,7 +150,7 @@ impl AgentAdapter for ConfigAdapter {
     }
 
     fn write_commands(&self, commands: &[Command]) -> Result<WriteReport> {
-        write_markdown_dir(self.config.commands_dir(), commands)
+        write_configured_dir(self.config.commands_dir(), commands)
     }
 
     fn write_mcp_servers(&self, servers: &HashMap<String, McpServer>) -> Result<WriteReport> {
@@ -248,24 +182,10 @@ impl AgentAdapter for ConfigAdapter {
     }
 
     fn write_skills(&self, skills: &[Command]) -> Result<WriteReport> {
-        let mut report = WriteReport::default();
-        let Some(dir) = self.config.skills_dir() else {
-            return Ok(report);
-        };
-        if skills.is_empty() {
-            return Ok(report);
+        match self.config.skills_dir() {
+            Some(dir) => write_skill_dirs(dir, skills),
+            None => Ok(WriteReport::default()),
         }
-        crate::adapters::utils::create_dir_all(dir)?;
-        let mut writer = BatchWriter::new(dir);
-        for skill in skills {
-            writer.write_skill(
-                skill,
-                &skill_folder_name(skill),
-                &skill.content,
-                &mut report,
-            )?;
-        }
-        Ok(report)
     }
 
     fn write_hooks(&self, _hooks: &[Command]) -> Result<WriteReport> {
@@ -273,7 +193,7 @@ impl AgentAdapter for ConfigAdapter {
     }
 
     fn write_agents(&self, agents: &[Command]) -> Result<WriteReport> {
-        write_markdown_dir(self.config.agents_dir(), agents)
+        write_configured_dir(self.config.agents_dir(), agents)
     }
 
     fn write_instructions(&self, instructions: &[Command]) -> Result<WriteReport> {

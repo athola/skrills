@@ -237,9 +237,14 @@ fn excluded_plugins_stay_behind_in_every_sync_command() -> Result<()> {
             &["mirror", "--skip-existing-commands"],
             ".agents/skills/deep-work",
         ),
+        (&["sync-commands"], ".codex/prompts/focus.md"),
     ] {
         let tmp = tempfile::tempdir()?;
         seed_claude_plugin_skill(tmp.path())?;
+        let plugin = ".claude/plugins/cache/market/my-plugin/1.0.0";
+        let commands = tmp.path().join(plugin).join("commands");
+        fs::create_dir_all(&commands)?;
+        fs::write(commands.join("focus.md"), "# Focus\n")?;
         run_with(tmp.path(), &excluded, args);
         assert!(!tmp.path().join(copied).exists(), "{args:?}");
         run_with(tmp.path(), &[], args);

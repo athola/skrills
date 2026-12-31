@@ -20,6 +20,13 @@ pub struct CachedAgent {
     pub config: AgentConfig,
 }
 
+impl CachedAgent {
+    /// Whether the agent names tools, which only a CLI run can give it.
+    pub fn requires_cli(&self) -> bool {
+        self.config.tools.as_ref().is_some_and(|t| !t.is_empty())
+    }
+}
+
 /// Registry of discovered agents with cached configurations.
 ///
 /// The registry discovers agents from standard locations and caches
@@ -116,17 +123,6 @@ impl AgentRegistry {
         let mut agents: Vec<(&String, &CachedAgent)> = self.agents.iter().collect();
         agents.sort_by(|a, b| a.0.cmp(b.0));
         agents.into_iter().map(|(_, agent)| agent).collect()
-    }
-
-    /// Check if agent requires CLI execution (has tools specified).
-    ///
-    /// Returns `true` if the agent has a non-empty tools list.
-    /// Returns `false` if the agent doesn't exist, has no tools field,
-    /// or has an empty tools list.
-    pub fn requires_cli(&self, name: &str) -> bool {
-        self.get(name)
-            .map(|ca| ca.config.tools.as_ref().is_some_and(|t| !t.is_empty()))
-            .unwrap_or(false)
     }
 
     /// Number of agents in registry.
@@ -377,7 +373,7 @@ Content."#,
         let roots = agent_roots(home);
         let registry = AgentRegistry::discover_from_roots(&roots).unwrap();
 
-        assert!(registry.requires_cli("tool-agent"));
+        assert!(registry.get("tool-agent").unwrap().requires_cli());
     }
 
     #[test]
@@ -399,7 +395,7 @@ Content."#,
         let roots = agent_roots(home);
         let registry = AgentRegistry::discover_from_roots(&roots).unwrap();
 
-        assert!(!registry.requires_cli("no-tool-agent"));
+        assert!(!registry.get("no-tool-agent").unwrap().requires_cli());
     }
 
     #[test]
@@ -422,18 +418,7 @@ Content."#,
         let roots = agent_roots(home);
         let registry = AgentRegistry::discover_from_roots(&roots).unwrap();
 
-        assert!(!registry.requires_cli("empty-tool-agent"));
-    }
-
-    #[test]
-    fn test_requires_cli_nonexistent_agent() {
-        let tmp = tempdir().unwrap();
-        let home = tmp.path();
-
-        let roots = agent_roots(home);
-        let registry = AgentRegistry::discover_from_roots(&roots).unwrap();
-
-        assert!(!registry.requires_cli("nonexistent"));
+        assert!(!registry.get("empty-tool-agent").unwrap().requires_cli());
     }
 
     #[test]

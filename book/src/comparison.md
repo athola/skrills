@@ -23,7 +23,7 @@ Skrills analyzes skills to estimate token usage and track dependencies. It provi
 Skrills supports full bidirectional sync for skills, commands, MCP servers, and preferences. It uses byte-for-byte command sync to preserve non-UTF-8 content and includes a `--skip-existing-commands` flag to protect local customizations from being overwritten.
 
 ## Planned Improvements
-Future work includes signed artifacts and version pinning for synced skills to improve security and reproducibility. Additional goals include improved Windows path detection, default configurations, and skill dependency resolution to manage complex skill sets.
+Future work includes signed artifacts for synced skills, improved Windows path detection and default configurations.
 
 ## Summary
 

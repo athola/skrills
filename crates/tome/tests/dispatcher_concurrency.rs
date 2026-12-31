@@ -41,7 +41,7 @@ fn concurrent_dispatch_never_oversells_capacity() {
                 for i in 0..per_thread {
                     let fp = format!("t{t}-fp{i}");
                     if let DispatchVerdict::Allowed =
-                        budget.try_dispatch(&fp, ResearchChannel::GitHub)
+                        budget.try_dispatch(&fp.into(), ResearchChannel::GitHub)
                     {
                         allowed += 1;
                     }
@@ -84,7 +84,7 @@ fn concurrent_dispatch_dedupes_same_fingerprint_under_race() {
             let barrier = Arc::clone(&barrier);
             thread::spawn(move || {
                 barrier.wait();
-                budget.try_dispatch("shared-fp", ResearchChannel::GitHub)
+                budget.try_dispatch(&"shared-fp".into(), ResearchChannel::GitHub)
             })
         })
         .collect();
@@ -126,7 +126,7 @@ fn persist_bucket_atomic_no_temp_leakage() {
     let dir = tempfile::TempDir::new().unwrap();
     let path = dir.path().join("quota.json");
     let budget = BucketedBudget::persistent(5, path.clone()).unwrap();
-    let _ = budget.try_dispatch("fp", ResearchChannel::GitHub);
+    let _ = budget.try_dispatch(&"fp".into(), ResearchChannel::GitHub);
 
     let parent = path.parent().unwrap();
     let entries: Vec<_> = std::fs::read_dir(parent)

@@ -13,6 +13,7 @@ use crate::common::PluginAsset;
 use crate::Result;
 
 use std::fs;
+use std::sync::LazyLock;
 
 use walkdir::WalkDir;
 
@@ -259,7 +260,7 @@ pub(super) fn read_plugin_assets_capped(
             let has_manifest = assets[assets_before..]
                 .iter()
                 .any(|a| a.relative_path == manifest_rel_path);
-            if !has_manifest {
+            if !has_manifest && identity_is_loadable(&plugin_name, &version) {
                 let description = derive_description(&version_path, &plugin_name);
                 let manifest = synthesize_manifest(&plugin_name, &version, &description);
                 tracing::info!(
@@ -317,7 +318,6 @@ fn synthesize_manifest(name: &str, version: &str, description: &str) -> Vec<u8> 
         "skills": [],
         "agents": [],
         "hooks": [],
-        "_synthesized": true,
     });
     // Serialization of a `serde_json::Value` built from primitive fields
     // cannot fail. Using `expect` instead of `unwrap_or_else` ensures any
@@ -329,20 +329,269 @@ fn synthesize_manifest(name: &str, version: &str, description: &str) -> Vec<u8> 
     out
 }
 
+/// Longest plugin name or version, in characters, a synthesized manifest holds.
+const MAX_IDENTITY_CHARS: usize = 256;
+
+/// Whether a manifest can be synthesized from these two directory names, with
+/// a warning when it cannot, or when the version is an odd one.
+///
+/// A refused plugin keeps its files in the batch but no manifest, so the
+/// Cursor mirror deletes nothing from it and skips it if it was never loadable.
+fn identity_is_loadable(name: &str, version: &str) -> bool {
+    let problem = if name.chars().count() > MAX_IDENTITY_CHARS {
+        "the plugin name is over 256 characters"
+    } else if version.chars().count() > MAX_IDENTITY_CHARS {
+        "the version is over 256 characters"
+    } else if name
+        .chars()
+        .any(|c| c.is_control() || matches!(c, '"' | '\\'))
+    {
+        "the plugin name holds a quote, a backslash or a control character"
+    } else {
+        if !is_semver(version) && !is_commit_hash(version) {
+            tracing::warn!(
+                plugin = ?name,
+                version = ?version,
+                "The version directory of a manifest-less plugin is not a semantic version"
+            );
+        }
+        return true;
+    };
+    tracing::warn!(
+        plugin = ?name,
+        version = ?version,
+        "No plugin.json synthesized: {problem}"
+    );
+    false
+}
+
+/// Whether `version` follows <https://semver.org>, by the pattern it suggests.
+fn is_semver(version: &str) -> bool {
+    static SEMVER: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)",
+            r"(-(0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*)",
+            r"(\.(0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*))*)?",
+            r"(\+[0-9a-zA-Z-]+(\.[0-9a-zA-Z-]+)*)?$",
+        ))
+        .expect("the pattern is a constant")
+    });
+    SEMVER.is_match(version)
+}
+
+/// Whether `version` is an abbreviated or full commit hash, which is how Claude
+/// Code names the version directory of a plugin that declares no version.
+fn is_commit_hash(version: &str) -> bool {
+    (7..=40).contains(&version.len())
+        && version
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Most bytes of a README read to find its first line of prose.
+const MAX_README_BYTES: u64 = 64 * 1024;
+
 /// Pull a one-line description from README.md (first non-empty,
 /// non-heading paragraph). Falls back to a generic string so the
 /// manifest always has a `description` field.
 fn derive_description(version_path: &std::path::Path, plugin_name: &str) -> String {
     let readme = version_path.join("README.md");
-    if let Ok(text) = fs::read_to_string(&readme) {
-        for raw in text.lines() {
-            let line = raw.trim();
-            if line.is_empty() || line.starts_with('#') {
-                continue;
+    match open_inside_plugin(&readme, version_path).and_then(first_prose_line) {
+        Ok(prose) => {
+            if prose.invalid_utf8 {
+                tracing::warn!(
+                    path = %readme.display(),
+                    "README.md is not valid UTF-8; unreadable characters are replaced"
+                );
             }
-            // Stop at the first prose line; truncate to keep manifests compact.
-            return line.chars().take(280).collect();
+            if let Some(line) = prose.line {
+                return line;
+            }
+        }
+        // Plenty of plugins ship no README.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            tracing::warn!(path = %readme.display(), error = %e, "Could not read README.md");
         }
     }
+    tracing::debug!(plugin = %plugin_name, "No README prose; using the generic description");
     format!("Plugin '{plugin_name}' (manifest synthesized by skrills sync)")
+}
+
+/// Open `path` for reading if it is a regular file inside `plugin_dir`.
+///
+/// A link that leads elsewhere would copy a line of some other file into the
+/// manifest, and opening a pipe would block until something wrote to it.
+fn open_inside_plugin(
+    path: &std::path::Path,
+    plugin_dir: &std::path::Path,
+) -> std::io::Result<fs::File> {
+    let refuse = |why| Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, why));
+    // Follows links, so a dangling one is `NotFound`.
+    let metadata = fs::metadata(path)?;
+    if !crate::adapters::utils::is_path_contained(path, plugin_dir) {
+        return refuse("it is a link that points outside the plugin");
+    }
+    if !metadata.is_file() {
+        return refuse("it is not a regular file");
+    }
+    fs::File::open(path)
+}
+
+/// What [`first_prose_line`] found.
+struct Prose {
+    /// The line, cut to 280 characters to keep manifests compact.
+    line: Option<String>,
+    invalid_utf8: bool,
+}
+
+/// The first line that is neither blank nor a heading within the first
+/// [`MAX_README_BYTES`] of `reader`.
+fn first_prose_line(reader: impl std::io::Read) -> std::io::Result<Prose> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    reader.take(MAX_README_BYTES).read_to_end(&mut bytes)?;
+    if let Err(e) = std::str::from_utf8(&bytes) {
+        // `error_len` is `None` when the input ends inside a character. At the
+        // cap that is our own cut, not a fault in the file.
+        if e.error_len().is_none() && bytes.len() as u64 == MAX_README_BYTES {
+            bytes.truncate(e.valid_up_to());
+        }
+    }
+    let text = String::from_utf8_lossy(&bytes);
+    let line = text
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty() && !line.starts_with('#'))
+        .map(|line| line.chars().take(280).collect());
+    Ok(Prose {
+        line,
+        invalid_utf8: matches!(text, std::borrow::Cow::Owned(_)),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Read;
+
+    /// Counts the bytes taken from an endless source.
+    struct Counting<R> {
+        inner: R,
+        read: u64,
+    }
+
+    impl<R: Read> Read for Counting<R> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = self.inner.read(buf)?;
+            self.read += n as u64;
+            Ok(n)
+        }
+    }
+
+    #[test]
+    fn a_huge_readme_is_read_only_up_to_the_cap() {
+        let mut source = Counting {
+            inner: b"# Big\n\nFirst prose.\n".chain(std::io::repeat(b'x')),
+            read: 0,
+        };
+
+        let prose = first_prose_line(&mut source).unwrap();
+
+        assert_eq!(prose.line.as_deref(), Some("First prose."));
+        assert_eq!(source.read, MAX_README_BYTES);
+    }
+
+    #[test]
+    fn prose_past_the_cap_is_not_found() {
+        let headings = "# h\n".repeat(MAX_README_BYTES as usize / 4);
+        let prose = first_prose_line(format!("{headings}Late.\n").as_bytes()).unwrap();
+        assert_eq!(prose.line, None);
+    }
+
+    /// The cap falls inside a crab. That must not read as a broken file.
+    #[test]
+    fn a_character_cut_by_the_cap_is_not_invalid_utf8() {
+        let text = format!("ab{}", "🦀".repeat(MAX_README_BYTES as usize / 4));
+        let prose = first_prose_line(text.as_bytes()).unwrap();
+        assert!(!prose.invalid_utf8);
+        assert_eq!(prose.line.unwrap().chars().count(), 280);
+    }
+
+    #[test]
+    fn a_short_file_that_ends_inside_a_character_is_invalid_utf8() {
+        let prose = first_prose_line(&b"crab \xf0\x9f"[..]).unwrap();
+        assert!(prose.invalid_utf8);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_readme_linked_from_outside_the_plugin_is_not_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        let plugin = tmp.path().join("plugin");
+        fs::create_dir(&plugin).unwrap();
+        fs::write(tmp.path().join("private.txt"), "Private line.\n").unwrap();
+        std::os::unix::fs::symlink("../private.txt", plugin.join("README.md")).unwrap();
+
+        let mut description = String::new();
+        let logs = skrills_test_utils::capture_logs(|| {
+            description = derive_description(&plugin, "demo");
+        });
+
+        assert!(!description.contains("Private"), "{description}");
+        assert!(logs.contains("outside the plugin"), "{logs}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_readme_linked_from_inside_the_plugin_is_read() {
+        let plugin = tempfile::tempdir().unwrap();
+        fs::write(plugin.path().join("INTRO.md"), "Inside line.\n").unwrap();
+        std::os::unix::fs::symlink("INTRO.md", plugin.path().join("README.md")).unwrap();
+
+        assert_eq!(derive_description(plugin.path(), "demo"), "Inside line.");
+    }
+
+    /// Opening a pipe with no writer blocks, so this would hang.
+    #[cfg(unix)]
+    #[test]
+    fn a_readme_that_is_a_pipe_is_not_opened() {
+        let plugin = tempfile::tempdir().unwrap();
+        let made = std::process::Command::new("mkfifo")
+            .arg(plugin.path().join("README.md"))
+            .status()
+            .unwrap();
+        assert!(made.success());
+
+        assert!(derive_description(plugin.path(), "demo").contains("synthesized"));
+    }
+
+    /// A file system caps names at 255 bytes, so this cannot be a fixture.
+    #[test]
+    fn oversized_names_and_versions_are_refused() {
+        assert!(identity_is_loadable(&"n".repeat(256), "1.0.0"));
+        assert!(!identity_is_loadable(&"n".repeat(257), "1.0.0"));
+        assert!(!identity_is_loadable("n", &"1".repeat(257)));
+    }
+
+    #[test]
+    fn names_with_characters_a_loader_cannot_resolve_are_refused() {
+        for name in ["a\"b", "a\\b", "a\nb", "a\u{7f}b"] {
+            assert!(!identity_is_loadable(name, "1.0.0"), "{name:?}");
+        }
+        assert!(identity_is_loadable("typescript-lsp", "1.0.0"));
+    }
+
+    #[test]
+    fn semver_and_commit_hashes_are_told_from_other_names() {
+        for version in ["1.0.0", "0.10.2-rc.1", "2.0.0+sha.5114f85"] {
+            assert!(is_semver(version), "{version}");
+        }
+        for version in ["HEAD", "1.0", "01.0.0", "v1.0.0", "1.0.0-01", ""] {
+            assert!(!is_semver(version), "{version}");
+        }
+        assert!(is_commit_hash("921c90ff926e"));
+        assert!(!is_commit_hash("HEAD"));
+        assert!(!is_commit_hash("unknown"));
+    }
 }

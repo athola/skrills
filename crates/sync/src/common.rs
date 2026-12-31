@@ -63,20 +63,6 @@ pub struct ModuleFile {
     pub hash: String,
 }
 
-/// Describes the format of a [`Command`]'s content bytes.
-///
-/// Used to avoid ambiguous parse-and-fallback when content could be either
-/// structured data (JSON) or plain text (markdown/shell commands).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ContentFormat {
-    /// Markdown or plain text (default for commands, skills, instructions).
-    #[default]
-    Markdown,
-    /// JSON-structured content (e.g., hook entries serialized as a JSON array).
-    Json,
-}
-
 /// Identifies the plugin a synced artifact originated from.
 ///
 /// When set, target adapters that support plugin-aware writing (e.g., Cursor)
@@ -94,8 +80,7 @@ pub struct PluginOrigin {
 
 /// A slash command that can be synced between agents.
 ///
-/// The same type also carries skills, agents, hooks and instructions; the
-/// [`Artifact`] alias names it neutrally.
+/// The same type also carries skills, agents, hooks and instructions.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Command {
     /// Command name without leading slash (e.g., "commit-msg")
@@ -113,23 +98,11 @@ pub struct Command {
     /// Empty for commands; populated for directory-based skills.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub modules: Vec<ModuleFile>,
-    /// Format of the content bytes. Defaults to [`ContentFormat::Markdown`].
-    /// Hook adapters should set this to [`ContentFormat::Json`] when the
-    /// content is a serialized JSON array of hook entries.
-    #[serde(default)]
-    pub content_format: ContentFormat,
     /// Which plugin this artifact came from, if any.
     /// Set by source adapters when reading from plugin caches.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugin_origin: Option<PluginOrigin>,
 }
-
-/// Any synced file-based artifact: a skill, agent, hook, command or
-/// instruction file.
-///
-/// An alias of [`Command`], which carries all of these despite its name.
-/// Prefer `Artifact` in new code that handles more than slash commands.
-pub type Artifact = Command;
 
 impl Command {
     /// Creates a new Command with auto-computed SHA-256 hash.
@@ -142,7 +115,6 @@ impl Command {
             modified: SystemTime::now(),
             hash,
             modules: vec![],
-            content_format: ContentFormat::default(),
             plugin_origin: None,
         }
     }
@@ -204,37 +176,12 @@ fn default_true() -> bool {
 pub struct Preferences {
     /// Preferred model (if set)
     pub model: Option<String>,
-    /// Agent-specific fields that don't map cleanly
-    #[serde(default)]
-    pub custom: HashMap<String, serde_json::Value>,
-}
-
-/// Complete syncable configuration.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct CommonConfig {
-    pub commands: Vec<Command>,
-    pub mcp_servers: HashMap<String, McpServer>,
-    pub preferences: Preferences,
-    pub skills: Vec<Command>,
-    pub hooks: Vec<Command>,
-    pub agents: Vec<Command>,
-    pub instructions: Vec<Command>,
-    pub plugin_assets: Vec<PluginAsset>,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::path::PathBuf;
-
-    /// SY-41: `Artifact` is the neutral, re-exported name for `Command`.
-    #[test]
-    fn artifact_is_the_command_type() {
-        let skill: crate::Artifact =
-            Command::new("s".to_string(), b"x".to_vec(), PathBuf::from("s/SKILL.md"));
-        let as_command: Command = skill;
-        assert_eq!(as_command.name, "s");
-    }
 
     #[test]
     fn command_new_computes_hash() {
@@ -248,7 +195,6 @@ mod tests {
         assert_eq!(cmd.source_path, PathBuf::from("/test/cmd.md"));
         assert!(!cmd.hash.is_empty(), "hash should be auto-computed");
         assert!(cmd.modules.is_empty());
-        assert_eq!(cmd.content_format, ContentFormat::Markdown);
     }
 
     #[test]

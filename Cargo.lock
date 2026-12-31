@@ -4410,7 +4410,6 @@ dependencies = [
  "crossterm",
  "dirs 7.0.0",
  "hex",
- "indexmap",
  "inquire",
  "libc",
  "rcgen",
@@ -4423,6 +4422,7 @@ dependencies = [
  "skrills-dashboard",
  "skrills-discovery",
  "skrills-intelligence",
+ "skrills-marketplace",
  "skrills-server",
  "skrills-setup",
  "skrills-snapshot",
@@ -4512,11 +4512,13 @@ version = "0.10.0"
 dependencies = [
  "anyhow",
  "dirs 7.0.0",
+ "hex",
  "proptest",
  "reqwest",
  "serde",
  "serde_json",
  "serial_test",
+ "sha2 0.11.3",
  "skrills-snapshot",
  "skrills-subagents",
  "skrills-test-utils",
@@ -4525,10 +4527,31 @@ dependencies = [
  "time",
  "tokio",
  "toml",
+ "toml_edit",
  "tracing",
  "trigram",
  "walkdir 3.1.1",
  "wiremock",
+]
+
+[[package]]
+name = "skrills-marketplace"
+version = "0.10.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+ "shellexpand",
+ "skrills-intelligence",
+ "skrills-state",
+ "skrills-validate",
+ "skrills_sync",
+ "tempfile",
+ "tokio",
+ "toml",
+ "toml_edit",
+ "tracing",
+ "walkdir 3.1.1",
 ]
 
 [[package]]
@@ -4542,7 +4565,6 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.24",
- "tokio",
  "tracing",
 ]
 
@@ -4575,6 +4597,7 @@ dependencies = [
  "skrills-dashboard",
  "skrills-discovery",
  "skrills-intelligence",
+ "skrills-marketplace",
  "skrills-metrics",
  "skrills-setup",
  "skrills-snapshot",
@@ -4666,6 +4689,8 @@ dependencies = [
  "skrills-snapshot",
  "tempfile",
  "toml",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -4679,6 +4704,7 @@ dependencies = [
  "serde",
  "serde_json",
  "skrills-snapshot",
+ "skrills-test-utils",
  "strum",
  "tempfile",
  "thiserror 2.0.24",
@@ -4692,7 +4718,6 @@ version = "0.10.0"
 dependencies = [
  "anyhow",
  "clap",
- "libc",
  "notify",
  "proptest",
  "serde",
@@ -4724,7 +4749,6 @@ dependencies = [
  "skrills-validate",
  "tempfile",
  "thiserror 2.0.24",
- "tokio",
  "toml",
  "toml_edit",
  "tracing",

@@ -35,8 +35,8 @@ pub mod optimize;
 pub mod tokens;
 
 pub use deps::{
-    analyze_dependencies, Dependency, DependencyAnalysis, DependencyFileList, DependencyType,
-    Warning, WarningKind, WarningLevel,
+    analyze_dependencies, Dependency, DependencyAnalysis, DependencyType, Warning, WarningKind,
+    WarningLevel,
 };
 pub use graph::RelationshipGraph;
 pub use optimize::{

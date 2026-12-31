@@ -3,24 +3,9 @@
 //! These tests follow TDD/BDD principles, focusing on business logic and use cases.
 
 use super::*;
+use skrills_test_utils::TempHome;
 use std::fs;
 use tempfile::TempDir;
-
-fn env_guard() -> std::sync::MutexGuard<'static, ()> {
-    skrills_test_utils::env_guard()
-}
-
-/// Test fixture helper for creating temporary home directories
-fn create_test_home() -> Result<TempDir> {
-    TempDir::new().context("Failed to create temp dir")
-}
-
-/// Set HOME environment variable to test directory, returning an RAII guard
-/// that restores the original value on drop.
-/// Note: dirs::home_dir() may not respect this on all platforms
-fn set_test_home(dir: &TempDir) -> skrills_test_utils::EnvVarGuard {
-    skrills_test_utils::set_env_var("HOME", Some(dir.path().to_str().unwrap()))
-}
 
 /// The installer passes `--bin-dir ~/.skrills/bin` while running the binary
 /// it just put there. When the two paths name the same file through a
@@ -28,9 +13,7 @@ fn set_test_home(dir: &TempDir) -> skrills_test_utils::EnvVarGuard {
 #[cfg(unix)]
 #[test]
 fn install_binary_leaves_the_running_binary_alone_behind_a_symlink() -> Result<()> {
-    let _guard = env_guard();
-    let home = create_test_home()?;
-    let _home = set_test_home(&home);
+    let home = TempHome::new();
 
     let real_dir = home.path().join("real-bin");
     fs::create_dir_all(&real_dir)?;
@@ -51,34 +34,10 @@ mod client_tests {
     use super::*;
 
     #[test]
-    fn test_client_base_dir_claude() -> Result<()> {
-        let _guard = env_guard();
-        let temp = create_test_home()?;
-        let _home = set_test_home(&temp);
-
-        let base_dir = Client::Claude.base_dir()?;
-        assert!(base_dir.ends_with(".claude"));
-        Ok(())
-    }
-
-    #[test]
-    fn test_client_base_dir_codex() -> Result<()> {
-        let _guard = env_guard();
-        let temp = create_test_home()?;
-        let _home = set_test_home(&temp);
-
-        let base_dir = Client::Codex.base_dir()?;
-        assert!(base_dir.ends_with(".codex"));
-        Ok(())
-    }
-
-    #[test]
     fn test_client_default_bin_dir() -> Result<()> {
-        let _guard = env_guard();
-        let temp = create_test_home()?;
-        let _home = set_test_home(&temp);
+        let _home = TempHome::new();
 
-        let bin_dir = Client::Claude.default_bin_dir()?;
+        let bin_dir = default_bin_dir(Client::Claude)?;
         assert!(bin_dir.ends_with(".claude/bin"));
         Ok(())
     }
@@ -89,89 +48,29 @@ mod client_tests {
     #[test]
     fn copilot_base_dir_matches_the_sync_adapter() -> Result<()> {
         use skrills_sync::adapters::traits::AgentAdapter;
-        let _guard = env_guard();
-        let temp = create_test_home()?;
-        let _home = set_test_home(&temp);
+        let _home = TempHome::new();
 
         assert_eq!(
-            Client::Copilot.base_dir()?,
+            base_dir(Client::Copilot)?,
             skrills_sync::CopilotAdapter::new()?.config_root()
         );
         Ok(())
     }
 
     #[test]
-    fn test_client_base_dir_copilot() -> Result<()> {
-        let _guard = env_guard();
-        let temp = create_test_home()?;
-        let _home = set_test_home(&temp);
-
-        // With no legacy .copilot dir, falls back to config dir or legacy path
-        let base_dir = Client::Copilot.base_dir()?;
-        // Should end with "copilot" regardless of XDG or legacy path
-        assert!(
-            base_dir.ends_with("copilot") || base_dir.ends_with(".copilot"),
-            "Copilot base_dir should end with copilot: {:?}",
-            base_dir
-        );
-        Ok(())
-    }
-
-    #[test]
     fn test_client_base_dir_copilot_legacy_takes_precedence() -> Result<()> {
-        let _guard = env_guard();
-        let temp = create_test_home()?;
-        let _home = set_test_home(&temp);
+        let temp = TempHome::new();
 
         // Create legacy .copilot directory
         fs::create_dir_all(temp.path().join(".copilot"))?;
 
-        let base_dir = Client::Copilot.base_dir()?;
+        let base_dir = base_dir(Client::Copilot)?;
         assert!(
             base_dir.ends_with(".copilot"),
             "Legacy .copilot should take precedence: {:?}",
             base_dir
         );
         Ok(())
-    }
-
-    #[test]
-    fn test_client_base_dir_cursor() -> Result<()> {
-        let _guard = env_guard();
-        let temp = create_test_home()?;
-        let _home = set_test_home(&temp);
-
-        let base_dir = Client::Cursor.base_dir()?;
-        assert!(base_dir.ends_with(".cursor"));
-        Ok(())
-    }
-
-    #[test]
-    fn test_client_as_str() {
-        assert_eq!(Client::Claude.as_str(), "claude");
-        assert_eq!(Client::Codex.as_str(), "codex");
-        assert_eq!(Client::Copilot.as_str(), "copilot");
-        assert_eq!(Client::Cursor.as_str(), "cursor");
-    }
-
-    #[test]
-    fn test_client_from_str_valid() -> Result<()> {
-        assert_eq!(Client::from_str("claude")?, Client::Claude);
-        assert_eq!(Client::from_str("codex")?, Client::Codex);
-        assert_eq!(Client::from_str("copilot")?, Client::Copilot);
-        assert_eq!(Client::from_str("cursor")?, Client::Cursor);
-        assert_eq!(Client::from_str("CLAUDE")?, Client::Claude);
-        assert_eq!(Client::from_str("Codex")?, Client::Codex);
-        assert_eq!(Client::from_str("COPILOT")?, Client::Copilot);
-        assert_eq!(Client::from_str("Cursor")?, Client::Cursor);
-        Ok(())
-    }
-
-    #[test]
-    fn test_client_from_str_invalid() {
-        assert!(Client::from_str("invalid").is_err());
-        assert!(Client::from_str("").is_err());
-        assert!(Client::from_str("vscode").is_err());
     }
 }
 
@@ -180,32 +79,12 @@ mod detection_tests {
     use super::*;
 
     #[test]
-    fn test_is_setup_detects_fresh_install() -> Result<()> {
-        let _guard = env_guard();
-        let temp = create_test_home()?;
-        let _home = set_test_home(&temp);
-
-        // Fresh install - no setup
-        assert!(!is_setup(Client::Claude)?);
-        assert!(!is_setup(Client::Codex)?);
-        Ok(())
-    }
-
-    // Note: These tests verify the logic but may not work with dirs::home_dir()
-    // which doesn't always respect HOME env var. They demonstrate the intended behavior.
-
-    #[test]
     fn test_is_first_run_no_setup() -> Result<()> {
-        let _guard = env_guard();
-        let temp = create_test_home()?;
-        let _home = set_test_home(&temp);
+        let _home = TempHome::new();
 
-        assert!(is_first_run()?);
+        assert!(check_first_run()?);
         Ok(())
     }
-
-    // Note: These tests demonstrate expected behavior but may be skipped
-    // due to HOME directory limitations in test environment
 }
 
 #[cfg(test)]
@@ -213,18 +92,10 @@ mod parse_tests {
     use super::*;
 
     #[test]
-    fn test_parse_clients_claude() -> Result<()> {
-        let clients = parse_clients("claude")?;
-        assert_eq!(clients.len(), 1);
-        assert_eq!(clients[0], Client::Claude);
-        Ok(())
-    }
-
-    #[test]
-    fn test_parse_clients_codex() -> Result<()> {
-        let clients = parse_clients("codex")?;
-        assert_eq!(clients.len(), 1);
-        assert_eq!(clients[0], Client::Codex);
+    fn parse_clients_accepts_each_name() -> Result<()> {
+        for client in Client::ALL {
+            assert_eq!(parse_clients(client.as_str())?, [client]);
+        }
         Ok(())
     }
 
@@ -234,22 +105,6 @@ mod parse_tests {
         assert_eq!(clients.len(), 2);
         assert_eq!(clients[0], Client::Claude);
         assert_eq!(clients[1], Client::Codex);
-        Ok(())
-    }
-
-    #[test]
-    fn test_parse_clients_copilot() -> Result<()> {
-        let clients = parse_clients("copilot")?;
-        assert_eq!(clients.len(), 1);
-        assert_eq!(clients[0], Client::Copilot);
-        Ok(())
-    }
-
-    #[test]
-    fn test_parse_clients_cursor() -> Result<()> {
-        let clients = parse_clients("cursor")?;
-        assert_eq!(clients.len(), 1);
-        assert_eq!(clients[0], Client::Cursor);
         Ok(())
     }
 
@@ -288,53 +143,12 @@ mod parse_tests {
 }
 
 #[cfg(test)]
-mod bdd_scenarios {
-    use super::*;
-
-    // BDD: Given-When-Then style tests for business scenarios
-
-    #[test]
-    fn scenario_fresh_install_detects_no_setup() -> Result<()> {
-        // Given: A fresh system with no existing skrills setup
-        let _guard = env_guard();
-        let temp = create_test_home()?;
-        let _home = set_test_home(&temp);
-
-        // When: I check if setup exists
-        let is_first = is_first_run()?;
-
-        // Then: The system should detect this is a first run
-        assert!(is_first);
-        Ok(())
-    }
-
-    // Note: Integration tests use actual HOME directory - see Makefile demos
-
-    #[test]
-    fn scenario_user_wants_both_clients() -> Result<()> {
-        // Given: A user wants to set up both Claude and Codex
-        let client_spec = "both";
-
-        // When: I parse the client specification
-        let clients = parse_clients(client_spec)?;
-
-        // Then: I should get both clients
-        assert_eq!(clients.len(), 2);
-        assert!(clients.contains(&Client::Claude));
-        assert!(clients.contains(&Client::Codex));
-        Ok(())
-    }
-}
-
-#[cfg(test)]
 mod is_setup_detection_tests {
     use super::*;
 
     #[test]
     fn test_is_setup_claude_with_mcp_json() -> Result<()> {
-        let _guard = env_guard();
-        let temp = create_test_home()?;
-        let _home = set_test_home(&temp);
+        let temp = TempHome::new();
 
         // Create .claude directory
         let claude_dir = temp.path().join(".claude");
@@ -354,9 +168,7 @@ mod is_setup_detection_tests {
 
     #[test]
     fn test_is_setup_claude_no_setup() -> Result<()> {
-        let _guard = env_guard();
-        let temp = create_test_home()?;
-        let _home = set_test_home(&temp);
+        let temp = TempHome::new();
 
         // Create .claude directory but no setup files
         let claude_dir = temp.path().join(".claude");
@@ -369,9 +181,7 @@ mod is_setup_detection_tests {
 
     #[test]
     fn test_is_setup_codex_with_config_toml() -> Result<()> {
-        let _guard = env_guard();
-        let temp = create_test_home()?;
-        let _home = set_test_home(&temp);
+        let temp = TempHome::new();
 
         // Create .codex directory
         let codex_dir = temp.path().join(".codex");
@@ -388,9 +198,7 @@ mod is_setup_detection_tests {
 
     #[test]
     fn test_is_setup_codex_no_setup() -> Result<()> {
-        let _guard = env_guard();
-        let temp = create_test_home()?;
-        let _home = set_test_home(&temp);
+        let temp = TempHome::new();
 
         // Create .codex directory but no setup files
         let codex_dir = temp.path().join(".codex");
@@ -403,9 +211,7 @@ mod is_setup_detection_tests {
 
     #[test]
     fn test_is_setup_copilot_with_mcp_config_json() -> Result<()> {
-        let _guard = env_guard();
-        let temp = create_test_home()?;
-        let _home = set_test_home(&temp);
+        let temp = TempHome::new();
 
         // Create .copilot directory (legacy path, so base_dir finds it)
         let copilot_dir = temp.path().join(".copilot");
@@ -424,9 +230,7 @@ mod is_setup_detection_tests {
 
     #[test]
     fn test_is_setup_copilot_no_setup() -> Result<()> {
-        let _guard = env_guard();
-        let temp = create_test_home()?;
-        let _home = set_test_home(&temp);
+        let temp = TempHome::new();
 
         // Create .copilot directory but no setup files
         let copilot_dir = temp.path().join(".copilot");
@@ -438,9 +242,7 @@ mod is_setup_detection_tests {
 
     #[test]
     fn test_is_setup_cursor_with_mcp_json() -> Result<()> {
-        let _guard = env_guard();
-        let temp = create_test_home()?;
-        let _home = set_test_home(&temp);
+        let temp = TempHome::new();
 
         // Create .cursor directory
         let cursor_dir = temp.path().join(".cursor");
@@ -459,9 +261,7 @@ mod is_setup_detection_tests {
 
     #[test]
     fn test_is_setup_cursor_no_setup() -> Result<()> {
-        let _guard = env_guard();
-        let temp = create_test_home()?;
-        let _home = set_test_home(&temp);
+        let temp = TempHome::new();
 
         // Create .cursor directory but no setup files
         let cursor_dir = temp.path().join(".cursor");
@@ -475,21 +275,12 @@ mod is_setup_detection_tests {
     /// neither a first run nor a client to offer.
     #[test]
     fn a_config_that_does_not_parse_is_not_reported_as_no_setup() -> Result<()> {
-        let _guard = env_guard();
-        let temp = create_test_home()?;
-        let _home = set_test_home(&temp);
-        let _copilot = skrills_test_utils::set_env_var("COPILOT_HOME", None);
-        let _xdg = skrills_test_utils::set_env_var("XDG_CONFIG_HOME", None);
-        let _codex = skrills_test_utils::set_env_var("CODEX_HOME", None);
+        let temp = TempHome::new();
         fs::create_dir_all(temp.path().join(".codex"))?;
         fs::write(temp.path().join(".codex/config.toml"), "[unclosed\n")?;
 
         let err = check_first_run().unwrap_err();
         assert!(err.to_string().contains("Codex"), "{err}");
-        assert!(
-            is_first_run()?,
-            "callers of the older function see no change"
-        );
         assert_eq!(
             clients_to_add(setup_state())?,
             ["Claude Code", "Copilot", "Cursor"]
@@ -508,15 +299,12 @@ mod is_setup_detection_tests {
             r#"{"mcpServers": {"skrills": {"command": "skrills"}}}"#,
         )?;
         assert!(!check_first_run()?);
-        assert!(!is_first_run()?);
         Ok(())
     }
 
     #[test]
     fn test_is_first_run_partial_setup() -> Result<()> {
-        let _guard = env_guard();
-        let temp = create_test_home()?;
-        let _home = set_test_home(&temp);
+        let temp = TempHome::new();
 
         // Set up Claude only
         let claude_dir = temp.path().join(".claude");
@@ -525,7 +313,7 @@ mod is_setup_detection_tests {
         fs::write(&mcp_path, r#"{"mcpServers": {"skrills": {}}}"#)?;
 
         // Should not be first run (Claude is set up)
-        assert!(!is_first_run()?);
+        assert!(!check_first_run()?);
         Ok(())
     }
 }
@@ -580,7 +368,7 @@ mod register_claude_mcp_tests {
 
     #[test]
     fn test_register_claude_mcp_creates_new_file() -> Result<()> {
-        let temp = create_test_home()?;
+        let temp = TempDir::new()?;
         let claude_dir = temp.path().join(".claude");
         fs::create_dir_all(&claude_dir)?;
         let fake = FakeClaude::missing();
@@ -600,7 +388,7 @@ mod register_claude_mcp_tests {
 
     #[test]
     fn test_register_claude_mcp_updates_existing() -> Result<()> {
-        let temp = create_test_home()?;
+        let temp = TempDir::new()?;
         let claude_dir = temp.path().join(".claude");
         fs::create_dir_all(&claude_dir)?;
         let mcp_path = claude_dir.join(".mcp.json");
@@ -626,7 +414,7 @@ mod register_claude_mcp_tests {
     /// The CLI's default scope is per-directory, which `is_setup` never sees.
     #[test]
     fn register_claude_mcp_uses_user_scope_and_skips_the_fallback() -> Result<()> {
-        let temp = create_test_home()?;
+        let temp = TempDir::new()?;
         let claude_dir = temp.path().join(".claude");
         fs::create_dir_all(&claude_dir)?;
         let fake = FakeClaude::answering(true);
@@ -660,9 +448,7 @@ mod register_claude_mcp_tests {
 
     #[test]
     fn is_setup_claude_reads_the_user_scope_registration() -> Result<()> {
-        let _guard = env_guard();
-        let temp = create_test_home()?;
-        let _home = set_test_home(&temp);
+        let temp = TempHome::new();
 
         assert!(!is_setup(Client::Claude)?);
         fs::write(
@@ -675,9 +461,7 @@ mod register_claude_mcp_tests {
 
     #[test]
     fn uninstall_claude_removes_the_user_scope_registration() -> Result<()> {
-        let _guard = env_guard();
-        let temp = create_test_home()?;
-        let _home = set_test_home(&temp);
+        let temp = TempHome::new();
         fs::write(
             temp.path().join(".claude.json"),
             r#"{"mcpServers": {"skrills": {"command": "skrills"}}}"#,
@@ -695,9 +479,7 @@ mod register_claude_mcp_tests {
 
     #[test]
     fn uninstall_claude_leaves_the_cli_alone_when_nothing_is_registered() -> Result<()> {
-        let _guard = env_guard();
-        let temp = create_test_home()?;
-        let _home = set_test_home(&temp);
+        let _home = TempHome::new();
         let fake = FakeClaude::answering(true);
 
         uninstall_claude_with(&|a, input| fake.run(a, input))?;
@@ -738,9 +520,7 @@ mod register_codex_mcp_tests {
 
     #[test]
     fn test_register_codex_mcp_new_file() -> Result<()> {
-        let _guard = env_guard();
-        let temp = create_test_home()?;
-        let _home = set_test_home(&temp);
+        let temp = TempHome::new();
 
         let codex_dir = temp.path().join(".codex");
         fs::create_dir_all(&codex_dir)?;
@@ -760,9 +540,7 @@ mod register_codex_mcp_tests {
 
     #[test]
     fn test_register_codex_mcp_already_registered() -> Result<()> {
-        let _guard = env_guard();
-        let temp = create_test_home()?;
-        let _home = set_test_home(&temp);
+        let temp = TempHome::new();
 
         let codex_dir = temp.path().join(".codex");
         fs::create_dir_all(&codex_dir)?;
@@ -793,9 +571,7 @@ mod uninstall_tests {
 
     #[test]
     fn test_uninstall_claude_removes_hook() -> Result<()> {
-        let _guard = env_guard();
-        let temp = create_test_home()?;
-        let _home = set_test_home(&temp);
+        let temp = TempHome::new();
 
         let claude_dir = temp.path().join(".claude");
         fs::create_dir_all(claude_dir.join("hooks"))?;
@@ -813,9 +589,7 @@ mod uninstall_tests {
 
     #[test]
     fn test_uninstall_claude_removes_mcp() -> Result<()> {
-        let _guard = env_guard();
-        let temp = create_test_home()?;
-        let _home = set_test_home(&temp);
+        let temp = TempHome::new();
 
         let claude_dir = temp.path().join(".claude");
         fs::create_dir_all(&claude_dir)?;
@@ -838,9 +612,7 @@ mod uninstall_tests {
 
     #[test]
     fn test_uninstall_codex_removes_agents_md_section() -> Result<()> {
-        let _guard = env_guard();
-        let temp = create_test_home()?;
-        let _home = set_test_home(&temp);
+        let temp = TempHome::new();
 
         let codex_dir = temp.path().join(".codex");
         fs::create_dir_all(&codex_dir)?;
@@ -867,9 +639,7 @@ mod uninstall_tests {
 
     #[test]
     fn test_uninstall_codex_removes_config_toml_section() -> Result<()> {
-        let _guard = env_guard();
-        let temp = create_test_home()?;
-        let _home = set_test_home(&temp);
+        let temp = TempHome::new();
 
         let codex_dir = temp.path().join(".codex");
         fs::create_dir_all(&codex_dir)?;
@@ -897,9 +667,7 @@ mod sync_universal_tests {
 
     #[test]
     fn test_sync_universal_no_source() -> Result<()> {
-        let _guard = env_guard();
-        let temp = create_test_home()?;
-        let _home = set_test_home(&temp);
+        let temp = TempHome::new();
 
         let config = SetupConfig {
             clients: vec![Client::Claude],
@@ -923,9 +691,7 @@ mod sync_universal_tests {
     /// there, and they must land even with no installed binary to shell out to.
     #[test]
     fn sync_universal_copies_skills_and_nothing_else() -> Result<()> {
-        let _guard = env_guard();
-        let temp = create_test_home()?;
-        let _home = set_test_home(&temp);
+        let temp = TempHome::new();
 
         let claude = temp.path().join(".claude");
         fs::create_dir_all(claude.join("skills/demo"))?;
@@ -958,7 +724,7 @@ mod sync_universal_tests {
         Ok(())
     }
 
-    fn universal_config(temp: &TempDir, include_marketplace: bool) -> SetupConfig {
+    fn universal_config(temp: &TempHome, include_marketplace: bool) -> SetupConfig {
         SetupConfig {
             clients: vec![Client::Claude],
             bin_dir: temp.path().join("bin"),
@@ -972,7 +738,7 @@ mod sync_universal_tests {
         }
     }
 
-    fn write_marketplace_skill(temp: &TempDir) -> Result<()> {
+    fn write_marketplace_skill(temp: &TempHome) -> Result<()> {
         let skill = temp
             .path()
             .join(".claude/plugins/marketplaces/a/plugins/b/skills/market");
@@ -988,9 +754,7 @@ mod sync_universal_tests {
     /// the way `sync --include-marketplace` does.
     #[test]
     fn sync_universal_copies_marketplace_skills_when_included() -> Result<()> {
-        let _guard = env_guard();
-        let temp = create_test_home()?;
-        let _home = set_test_home(&temp);
+        let temp = TempHome::new();
         write_marketplace_skill(&temp)?;
 
         sync_universal(&universal_config(&temp, true))?;
@@ -1003,9 +767,7 @@ mod sync_universal_tests {
     /// default leaves them out.
     #[test]
     fn sync_universal_skips_marketplace_skills_by_default() -> Result<()> {
-        let _guard = env_guard();
-        let temp = create_test_home()?;
-        let _home = set_test_home(&temp);
+        let temp = TempHome::new();
         write_marketplace_skill(&temp)?;
 
         sync_universal(&universal_config(&temp, false))?;
@@ -1023,7 +785,7 @@ mod mcp_json_tests {
     /// back, deleting every other server the user had registered.
     #[test]
     fn read_mcp_json_refuses_a_file_that_does_not_parse() -> Result<()> {
-        let temp = create_test_home()?;
+        let temp = TempDir::new()?;
         let path = temp.path().join("mcp.json");
         let original = "{\"mcpServers\": {\"other\": {}},}";
         fs::write(&path, original)?;
@@ -1036,7 +798,7 @@ mod mcp_json_tests {
 
     #[test]
     fn read_mcp_json_refuses_a_root_that_is_not_an_object() -> Result<()> {
-        let temp = create_test_home()?;
+        let temp = TempDir::new()?;
         let path = temp.path().join("mcp.json");
         fs::write(&path, "[]")?;
 
@@ -1046,7 +808,7 @@ mod mcp_json_tests {
 
     #[test]
     fn read_mcp_json_treats_a_missing_file_as_empty() -> Result<()> {
-        let temp = create_test_home()?;
+        let temp = TempDir::new()?;
         let config = read_mcp_json(&temp.path().join("absent.json"))?;
         assert!(config.is_empty());
         Ok(())
@@ -1061,7 +823,7 @@ mod mcp_json_tests {
 
     #[test]
     fn register_cursor_mcp_keeps_a_malformed_file_untouched() -> Result<()> {
-        let temp = create_test_home()?;
+        let temp = TempDir::new()?;
         let original = "{\"mcpServers\": {\"other\": {}},}";
         fs::write(temp.path().join("mcp.json"), original)?;
 
@@ -1072,7 +834,7 @@ mod mcp_json_tests {
 
     #[test]
     fn register_copilot_mcp_keeps_other_servers() -> Result<()> {
-        let temp = create_test_home()?;
+        let temp = TempDir::new()?;
         fs::write(
             temp.path().join("mcp-config.json"),
             r#"{"mcpServers": {"other": {"command": "other"}}, "keep": 1}"#,
@@ -1097,9 +859,7 @@ mod codex_toml_tests {
     /// the table header right after it, leaving the registration in place.
     #[test]
     fn register_then_uninstall_codex_removes_the_registration() -> Result<()> {
-        let _guard = env_guard();
-        let temp = create_test_home()?;
-        let _home = set_test_home(&temp);
+        let temp = TempHome::new();
 
         let codex_dir = temp.path().join(".codex");
         fs::create_dir_all(&codex_dir)?;
@@ -1123,9 +883,7 @@ mod codex_toml_tests {
 
     #[test]
     fn uninstall_codex_keeps_tables_that_follow_the_registration() -> Result<()> {
-        let _guard = env_guard();
-        let temp = create_test_home()?;
-        let _home = set_test_home(&temp);
+        let temp = TempHome::new();
 
         let codex_dir = temp.path().join(".codex");
         fs::create_dir_all(&codex_dir)?;
@@ -1148,7 +906,7 @@ mod codex_toml_tests {
     /// escapes; the file must still parse and name the same path.
     #[test]
     fn register_codex_mcp_escapes_the_binary_path() -> Result<()> {
-        let temp = create_test_home()?;
+        let temp = TempDir::new()?;
         let bin = PathBuf::from(r"C:\Users\me\.codex\bin\skrills.exe");
 
         register_codex_mcp(temp.path(), &bin, false)?;
@@ -1171,7 +929,7 @@ mod codex_toml_tests {
     }
 
     fn feature_config(initial: &str) -> Result<(TempDir, PathBuf)> {
-        let temp = create_test_home()?;
+        let temp = TempDir::new()?;
         let path = temp.path().join("config.toml");
         fs::write(&path, initial)?;
         Ok((temp, path))
@@ -1223,11 +981,34 @@ mod codex_toml_tests {
         Ok(())
     }
 
-    /// A form the line editor cannot change safely must not be rewritten into
-    /// a file Codex can no longer parse.
+    /// The flag joins the table in whichever form the user wrote it, and
+    /// everything else in the file stays as it was.
     #[test]
-    fn feature_flag_refuses_to_write_an_invalid_file() -> Result<()> {
-        let initial = "features = { other = 1 }\n";
+    fn feature_flag_keeps_comments_and_layout() -> Result<()> {
+        for (initial, expected) in [
+            (
+                "# mine\nfeatures = { other = 1 } # why\nmodel = \"o3\"\n",
+                "# mine\nfeatures = { other = 1 , skills = true } # why\nmodel = \"o3\"\n",
+            ),
+            (
+                "[features] # experiments\n# off for now\nskills = false # flaky\n\n# next\n[tui]\ntheme  =  \"dark\"\n",
+                "[features] # experiments\n# off for now\nskills = true # flaky\n\n# next\n[tui]\ntheme  =  \"dark\"\n",
+            ),
+            (
+                "model = \"o3\" # best\n",
+                "model = \"o3\" # best\n\n[features]\nskills = true\n",
+            ),
+        ] {
+            let (_temp, path) = feature_config(initial)?;
+            ensure_codex_skills_feature_enabled(&path)?;
+            assert_eq!(fs::read_to_string(&path)?, expected);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn feature_flag_leaves_a_file_that_does_not_parse_alone() -> Result<()> {
+        let initial = "[features\nother = 1\n";
         let (_temp, path) = feature_config(initial)?;
 
         assert!(ensure_codex_skills_feature_enabled(&path).is_err());
@@ -1256,7 +1037,7 @@ mod reinstall_tests {
 
     #[test]
     fn replacing_a_json_registration_updates_only_the_command() -> Result<()> {
-        let temp = create_test_home()?;
+        let temp = TempDir::new()?;
         let path = temp.path().join("mcp.json");
         fs::write(
             &path,
@@ -1273,7 +1054,7 @@ mod reinstall_tests {
 
     #[test]
     fn replacing_a_codex_registration_updates_only_the_command() -> Result<()> {
-        let temp = create_test_home()?;
+        let temp = TempDir::new()?;
         let path = temp.path().join("config.toml");
         fs::write(
             &path,
@@ -1295,7 +1076,7 @@ mod reinstall_tests {
     /// user config"), so a stale registration has to be removed first.
     #[test]
     fn replacing_a_claude_registration_removes_it_then_adds_the_new_command() -> Result<()> {
-        let temp = create_test_home()?;
+        let temp = TempDir::new()?;
         let claude_dir = temp.path().join(".claude");
         fs::create_dir_all(&claude_dir)?;
         fs::write(
@@ -1339,7 +1120,7 @@ mod reinstall_tests {
     /// the old entry is already gone.
     #[test]
     fn a_failed_claude_replacement_puts_the_old_entry_back() -> Result<()> {
-        let temp = create_test_home()?;
+        let temp = TempDir::new()?;
         let claude_dir = temp.path().join(".claude");
         fs::create_dir_all(&claude_dir)?;
         let config = temp.path().join(".claude.json");
@@ -1393,9 +1174,7 @@ fn a_new_config_file_is_private() -> Result<()> {
 #[cfg(target_os = "linux")]
 #[test]
 fn install_binary_replaces_a_binary_that_is_running() -> Result<()> {
-    let _guard = env_guard();
-    let home = create_test_home()?;
-    let _home = set_test_home(&home);
+    let home = TempHome::new();
     let bin_dir = home.path().join("bin");
     fs::create_dir_all(&bin_dir)?;
     let installed = installed_binary_path(&bin_dir);
@@ -1424,11 +1203,20 @@ fn removing_the_codex_table_keeps_the_comment_above_the_next_one() {
     assert_eq!(out, "# my note\n[mcp_servers.other]\ncommand = \"o\"\n");
 }
 
+/// `skrills setup --uninstall --yes`.
+fn uninstall_everything() -> SetupOptions {
+    SetupOptions {
+        uninstall: true,
+        yes: true,
+        ..Default::default()
+    }
+}
+
 /// F12: `--uninstall` needs no client, bin dir or sync answer: it removes
 /// what is configured.
 #[test]
 fn uninstall_without_a_client_asks_nothing() -> Result<()> {
-    let config = interactive_setup(None, None, false, true, false, true, false, None, false)?;
+    let config = interactive_setup(uninstall_everything())?;
 
     assert!(config.clients.is_empty());
     assert!(config.uninstall);
@@ -1440,9 +1228,7 @@ fn uninstall_without_a_client_asks_nothing() -> Result<()> {
 /// removing it runs the `claude` CLI.
 #[test]
 fn uninstall_without_a_client_removes_every_configured_one() -> Result<()> {
-    let _guard = env_guard();
-    let home = create_test_home()?;
-    let _home = set_test_home(&home);
+    let home = TempHome::new();
     let cursor = home.path().join(".cursor/mcp.json");
     let codex = home.path().join(".codex/config.toml");
     fs::create_dir_all(cursor.parent().unwrap())?;
@@ -1450,9 +1236,7 @@ fn uninstall_without_a_client_removes_every_configured_one() -> Result<()> {
     register_json_mcp(&cursor, stdio_entry(Path::new("/opt/skrills")), false)?;
     fs::write(&codex, "[mcp_servers.skrills]\ncommand = \"s\"\n")?;
 
-    run_setup(interactive_setup(
-        None, None, false, true, false, true, false, None, false,
-    )?)?;
+    run_setup(interactive_setup(uninstall_everything())?)?;
 
     assert!(!cursor.exists());
     assert!(!codex.exists());
@@ -1465,7 +1249,7 @@ fn uninstall_without_a_client_removes_every_configured_one() -> Result<()> {
 #[test]
 fn config_rewrite_is_atomic_and_keeps_a_symlink_and_its_mode() -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
-    let temp = create_test_home()?;
+    let temp = TempDir::new()?;
     let real = temp.path().join("dotfiles.json");
     fs::write(&real, "{}")?;
     fs::set_permissions(&real, fs::Permissions::from_mode(0o600))?;
@@ -1485,7 +1269,7 @@ fn config_rewrite_is_atomic_and_keeps_a_symlink_and_its_mode() -> Result<()> {
 
 #[test]
 fn replacing_a_codex_command_finds_a_header_with_a_trailing_comment() -> Result<()> {
-    let temp = create_test_home()?;
+    let temp = TempDir::new()?;
     let config = temp.path().join("config.toml");
     fs::write(
         &config,
@@ -1506,14 +1290,10 @@ fn replacing_a_codex_command_finds_a_header_with_a_trailing_comment() -> Result<
 mod run_tests {
     use super::*;
     use serde_json::{json, Value};
-    use skrills_test_utils::{set_env_var, EnvVarGuard};
     use std::cell::{Cell, RefCell};
 
     struct Rig {
-        home: TempDir,
-        /// Restored in this order, then the lock is let go.
-        _env: Vec<EnvVarGuard>,
-        _lock: std::sync::MutexGuard<'static, ()>,
+        home: TempHome,
         calls: RefCell<Vec<String>>,
         /// Whether the CLI refuses `add` and `add-json`.
         refuse_add: Cell<bool>,
@@ -1524,21 +1304,8 @@ mod run_tests {
 
     impl Rig {
         fn new() -> Self {
-            let lock = env_guard();
-            let home = create_test_home().unwrap();
-            let env = vec![
-                set_test_home(&home),
-                set_env_var(
-                    "COPILOT_HOME",
-                    Some(home.path().join(".copilot").to_str().unwrap()),
-                ),
-                set_env_var("XDG_CONFIG_HOME", None),
-                set_env_var("CODEX_HOME", None),
-            ];
             Self {
-                home,
-                _env: env,
-                _lock: lock,
+                home: TempHome::new(),
                 calls: RefCell::new(Vec::new()),
                 refuse_add: Cell::new(false),
                 refuse_remove: Cell::new(false),
@@ -1917,17 +1684,12 @@ mod run_tests {
     /// from another directory found no binary.
     #[test]
     fn a_relative_bin_dir_is_made_absolute() {
-        let config = interactive_setup(
-            Some("cursor".into()),
-            Some("some/bin".into()),
-            false,
-            false,
-            false,
-            true,
-            false,
-            None,
-            false,
-        )
+        let config = interactive_setup(SetupOptions {
+            client: Some("cursor".into()),
+            bin_dir: Some("some/bin".into()),
+            yes: true,
+            ..Default::default()
+        })
         .unwrap();
 
         assert_eq!(
@@ -2138,7 +1900,7 @@ mod codex_config_forms {
     ];
 
     fn config(content: &str) -> (TempDir, PathBuf) {
-        let temp = create_test_home().unwrap();
+        let temp = TempDir::new().unwrap();
         let path = temp.path().join("config.toml");
         fs::write(&path, content).unwrap();
         (temp, path)

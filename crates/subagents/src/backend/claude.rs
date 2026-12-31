@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use async_trait::async_trait;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -52,19 +52,13 @@ impl ClaudeAdapter {
     pub fn new(model: String) -> Result<Self> {
         let (config, config_error) =
             AdapterConfig::from_env_or_default("CLAUDE", &model, DEFAULT_BASE, DEFAULT_TIMEOUT_MS);
-        if let Some(ref e) = config_error {
-            tracing::warn!(error = %e, "adapter config invalid; API calls will fail");
-        }
         let mut adapter = Self::with_config(config)?;
         adapter.config_error = config_error;
         Ok(adapter)
     }
 
     pub fn with_config(config: AdapterConfig) -> Result<Self> {
-        let client = reqwest::Client::builder()
-            .timeout(config.timeout)
-            .build()
-            .context("failed to build HTTP client")?;
+        let client = config.http_client()?;
         Ok(Self {
             config,
             client,
@@ -137,7 +131,7 @@ fn build_anthropic_body(model: &str, max_tokens: u32, request: &RunRequest) -> A
             content: request.prompt.clone(),
         }],
         max_tokens,
-        stream: None, // streaming not currently supported; do not conflate with async_mode
+        stream: None, // streaming not currently supported
         output_config,
     }
 }
@@ -188,9 +182,6 @@ impl BackendAdapter for ClaudeAdapter {
     fn capabilities(&self) -> AdapterCapabilities {
         AdapterCapabilities {
             supports_schema: true,
-            supports_async: true,
-            supports_tracing: false,
-            supports_secure_transcript: false,
         }
     }
 
@@ -271,9 +262,6 @@ mod tests {
         let capabilities = adapter.capabilities();
 
         assert!(capabilities.supports_schema);
-        assert!(capabilities.supports_async);
-        assert!(!capabilities.supports_tracing);
-        assert!(!capabilities.supports_secure_transcript);
     }
 
     #[tokio::test]
@@ -294,13 +282,8 @@ mod tests {
     #[test]
     fn test_build_anthropic_body_default() {
         let request = RunRequest {
-            backend: BackendKind::Claude,
-            prompt: "Hello, world!".to_string(),
             template_id: Some("test".to_string()),
-            output_schema: None,
-            tracing: false,
-            async_mode: false,
-            model: None,
+            ..RunRequest::new(BackendKind::Claude, "Hello, world!")
         };
 
         let body = build_anthropic_body("claude-3-haiku-20240307", DEFAULT_MAX_TOKENS, &request);
@@ -323,13 +306,10 @@ mod tests {
         );
 
         let request = RunRequest {
-            backend: BackendKind::Claude,
-            prompt: "Generate JSON".to_string(),
             template_id: Some("test".to_string()),
             output_schema: Some(serde_json::Value::Object(schema)),
             tracing: true,
-            async_mode: true,
-            model: None,
+            ..RunRequest::new(BackendKind::Claude, "Generate JSON")
         };
 
         let body = build_anthropic_body("claude-3-haiku-20240307", 512, &request);
@@ -466,13 +446,8 @@ mod tests {
         // Note: This test shows the intended usage pattern
         // In practice, you'd need an implementation of RunStore
         let _request = RunRequest {
-            backend: BackendKind::Claude,
-            prompt: "Test prompt".to_string(),
             template_id: Some("test".to_string()),
-            output_schema: None,
-            tracing: false,
-            async_mode: false,
-            model: None,
+            ..RunRequest::new(BackendKind::Claude, "Test prompt")
         };
 
         // The run method would:

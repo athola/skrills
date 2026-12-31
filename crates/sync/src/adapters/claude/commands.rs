@@ -4,15 +4,13 @@
 //! optional marketplace sources. Each commands location yields .md
 //! files keyed by file stem.
 
-use crate::adapters::utils::{hash_content, is_hidden_path, sanitize_name};
-use crate::common::{Command, ContentFormat};
+use crate::adapters::utils::{is_hidden_path, read_command, write_markdown_dir};
+use crate::common::Command;
 use crate::report::WriteReport;
 use crate::Result;
 
 use std::collections::HashSet;
-use std::fs;
 use std::path::Path;
-use std::time::SystemTime;
 
 use walkdir::WalkDir;
 
@@ -79,41 +77,12 @@ pub(super) fn collect_commands_from_dir(
             continue;
         }
 
-        if let Some(command) = read_command(name, path, None) {
+        if let Some(command) = read_command(name, path) {
             commands.push(command);
         }
     }
 
     Ok(())
-}
-
-/// Reads one command file; an unreadable file is skipped with a warning rather
-/// than failing the whole sync.
-fn read_command(
-    name: String,
-    path: &Path,
-    plugin_origin: Option<crate::common::PluginOrigin>,
-) -> Option<Command> {
-    let read = fs::read(path).and_then(|c| Ok((c, fs::metadata(path)?)));
-    let (content, metadata) = match read {
-        Ok(pair) => pair,
-        Err(e) => {
-            tracing::warn!(path = %path.display(), error = %e, "Skipping unreadable command");
-            return None;
-        }
-    };
-    let modified = metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-    let hash = hash_content(&content);
-    Some(Command {
-        name,
-        content,
-        source_path: path.to_path_buf(),
-        modified,
-        hash,
-        modules: Vec::new(),
-        content_format: ContentFormat::default(),
-        plugin_origin,
-    })
 }
 
 pub(super) fn read_commands_impl(
@@ -135,8 +104,11 @@ pub(super) fn read_commands_impl(
         if !seen.insert(name.clone()) {
             continue;
         }
-        if let Some(command) = read_command(name, &path, Some(origin)) {
-            commands.push(command);
+        if let Some(command) = read_command(name, &path) {
+            commands.push(Command {
+                plugin_origin: Some(origin),
+                ..command
+            });
         }
     }
 
@@ -153,23 +125,7 @@ pub(super) fn write_commands_impl(
     adapter: &ClaudeAdapter,
     commands: &[Command],
 ) -> Result<WriteReport> {
-    let dir = adapter.commands_dir();
-    crate::adapters::utils::create_dir_all(&dir)?;
-
-    let mut report = WriteReport::default();
-
-    let mut writer = crate::adapters::utils::BatchWriter::new(&dir);
-    for cmd in commands {
-        writer.write_single(
-            &cmd.name,
-            &sanitize_name(&cmd.name),
-            ".md",
-            &cmd.content,
-            &mut report,
-        )?;
-    }
-
-    Ok(report)
+    write_markdown_dir(&adapter.commands_dir(), commands)
 }
 
 /// Collects `.md` files under a `commands` directory anywhere below the
@@ -219,7 +175,7 @@ fn collect_marketplace_commands(
         if !seen.insert(name.clone()) {
             continue;
         }
-        if let Some(command) = read_command(name, path, None) {
+        if let Some(command) = read_command(name, path) {
             commands.push(command);
         }
     }

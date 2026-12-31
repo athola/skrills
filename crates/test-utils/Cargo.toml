@@ -9,6 +9,8 @@ publish = false
 
 [dependencies]
 tempfile = "3"
+tracing.workspace = true
+tracing-subscriber.workspace = true
 skrills-snapshot = { path = "../snapshot", version = "0.10.0" }
 
 [dev-dependencies]

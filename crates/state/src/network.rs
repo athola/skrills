@@ -19,11 +19,6 @@ pub enum NetworkStatus {
 }
 
 impl NetworkStatus {
-    /// Returns true if network is confirmed online.
-    pub fn is_online(self) -> bool {
-        self == NetworkStatus::Online
-    }
-
     /// Returns true if network is confirmed offline.
     pub fn is_offline(self) -> bool {
         self == NetworkStatus::Offline
@@ -62,12 +57,7 @@ const PROXY_ENV: &[&str] = &["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_pro
 /// Returns `NetworkStatus::Online` if any endpoint is reachable,
 /// `NetworkStatus::Offline` if none are, or `NetworkStatus::Unknown` on error.
 pub fn check_connectivity() -> NetworkStatus {
-    check_connectivity_with_timeout(CONNECT_TIMEOUT)
-}
-
-/// Check connectivity with a custom timeout.
-pub fn check_connectivity_with_timeout(timeout: Duration) -> NetworkStatus {
-    probe(PROBE_TARGETS, timeout)
+    probe(PROBE_TARGETS, CONNECT_TIMEOUT)
 }
 
 /// Probes `targets`: `Online` when one accepts a TCP connection, `Offline`
@@ -93,13 +83,6 @@ fn probe(targets: &[&str], timeout: Duration) -> NetworkStatus {
     } else {
         NetworkStatus::Unknown
     }
-}
-
-/// Returns true if the system appears to have network connectivity.
-///
-/// This is a convenience wrapper around `check_connectivity()`.
-pub fn is_online() -> bool {
-    check_connectivity().is_online()
 }
 
 /// Environment switch that overrides the connectivity probe.
@@ -253,14 +236,11 @@ mod tests {
     }
 
     #[test]
-    fn network_status_predicates() {
-        assert!(NetworkStatus::Online.is_online());
+    fn only_offline_is_offline() {
         assert!(!NetworkStatus::Online.is_offline());
 
         assert!(NetworkStatus::Offline.is_offline());
-        assert!(!NetworkStatus::Offline.is_online());
 
-        assert!(!NetworkStatus::Unknown.is_online());
         assert!(!NetworkStatus::Unknown.is_offline());
     }
 

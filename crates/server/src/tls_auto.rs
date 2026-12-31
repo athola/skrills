@@ -10,9 +10,7 @@
 
 use anyhow::{Context, Result};
 use std::fs;
-#[cfg(feature = "http-transport")]
-use std::path::Path;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Directory name for TLS certificates within ~/.skrills/
 const TLS_DIR: &str = "tls";
@@ -57,12 +55,10 @@ fn tls_dir() -> Result<PathBuf> {
 /// - TLS directory cannot be created
 /// - Certificate generation fails
 /// - File I/O fails
-#[cfg(feature = "http-transport")]
 pub fn ensure_auto_tls_certs() -> Result<(PathBuf, PathBuf)> {
     ensure_auto_tls_certs_in(&tls_dir()?)
 }
 
-#[cfg(feature = "http-transport")]
 /// Whether the certificate at `cert_path` was written long enough ago that it
 /// has expired or is about to. An unreadable timestamp counts as stale.
 fn cert_is_stale(cert_path: &Path) -> bool {
@@ -76,7 +72,6 @@ fn cert_is_stale(cert_path: &Path) -> bool {
         .is_none_or(|age| age >= max_age)
 }
 
-#[cfg(feature = "http-transport")]
 /// Restricts the private key to its owner.
 fn restrict_key_permissions(key_path: &Path) -> Result<()> {
     #[cfg(unix)]
@@ -94,7 +89,6 @@ fn restrict_key_permissions(key_path: &Path) -> Result<()> {
     Ok(())
 }
 
-#[cfg(feature = "http-transport")]
 fn ensure_auto_tls_certs_in(tls_path: &Path) -> Result<(PathBuf, PathBuf)> {
     let cert_path = tls_path.join(CERT_FILENAME);
     let key_path = tls_path.join(KEY_FILENAME);
@@ -181,7 +175,6 @@ fn ensure_auto_tls_certs_in(tls_path: &Path) -> Result<(PathBuf, PathBuf)> {
     Ok((cert_path, key_path))
 }
 
-#[cfg(feature = "http-transport")]
 /// Writes `bytes` to `dest` through a temporary file in `dir`, which is
 /// created owner-only.
 fn write_atomically(dir: &Path, dest: &Path, bytes: &[u8]) -> Result<()> {
@@ -193,7 +186,6 @@ fn write_atomically(dir: &Path, dest: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-#[cfg(feature = "http-transport")]
 /// Whether the private key in `key_pem` belongs to the certificate in
 /// `cert_pem`: the key's public half appears verbatim in the certificate's
 /// subject public key. `None` when either cannot be parsed.
@@ -221,7 +213,6 @@ fn pair_matches(cert_pem: &str, key_pem: &str) -> Option<bool> {
 /// Generates a self-signed certificate and private key.
 ///
 /// Returns (certificate_pem, private_key_pem).
-#[cfg(feature = "http-transport")]
 pub fn generate_self_signed_cert() -> Result<(String, String)> {
     use rcgen::{CertificateParams, DnType, KeyPair, SanType};
 
@@ -276,7 +267,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "http-transport")]
     fn generate_cert_produces_valid_pem() {
         let result = generate_self_signed_cert();
         let (cert, key) = result.expect("generate_self_signed_cert should succeed");
@@ -289,7 +279,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "http-transport")]
     fn ensure_auto_tls_certs_creates_files() {
         let temp_dir = tempfile::tempdir().unwrap();
         let tls_path = temp_dir.path().join("tls");
@@ -313,7 +302,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "http-transport")]
     fn ensure_auto_tls_certs_reuses_a_fresh_pair() {
         let temp_dir = tempfile::tempdir().unwrap();
         let tls_path = temp_dir.path().join("tls");
@@ -328,7 +316,6 @@ mod tests {
     /// Reuse used to check existence only, so an expired certificate was
     /// served indefinitely.
     #[test]
-    #[cfg(feature = "http-transport")]
     fn ensure_auto_tls_certs_regenerates_an_expired_pair() {
         let temp_dir = tempfile::tempdir().unwrap();
         let tls_path = temp_dir.path().join("tls");
@@ -349,7 +336,7 @@ mod tests {
     }
 
     /// The `0o600` mode applied only when the key file was created.
-    #[cfg(all(unix, feature = "http-transport"))]
+    #[cfg(unix)]
     #[test]
     fn ensure_auto_tls_certs_tightens_a_reused_key() {
         use std::os::unix::fs::PermissionsExt;
@@ -368,7 +355,6 @@ mod tests {
     /// certificate from one generation beside the key of another; that pair
     /// cannot serve TLS and must be replaced, not reused.
     #[test]
-    #[cfg(feature = "http-transport")]
     fn ensure_auto_tls_certs_replaces_a_mismatched_pair() {
         let temp_dir = tempfile::tempdir().unwrap();
         let tls_path = temp_dir.path().join("tls");
@@ -384,7 +370,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "http-transport")]
     fn pair_matches_tells_matching_and_mismatched_pairs_apart() {
         let (cert, key) = generate_self_signed_cert().unwrap();
         let (_, other_key) = generate_self_signed_cert().unwrap();

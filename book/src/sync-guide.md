@@ -100,18 +100,14 @@ When a Claude plugin ships without `.claude-plugin/plugin.json` (some upstream p
 |-------|--------|
 | `name` | Plugin directory name in the cache layout |
 | `version` | Version segment of the cache path (e.g. `.../typescript-lsp/1.0.0/`) |
-| `description` | First non-heading prose line of `README.md`, or `"Plugin '<name>' (manifest synthesized by skrills sync)"` when no README exists |
+| `description` | First non-heading prose line of `README.md`, or `"Plugin '<name>' (manifest synthesized by skrills sync)"` when the first 64 KiB hold no prose or no README exists |
 | `commands` / `skills` / `agents` / `hooks` | Empty arrays, matching on-disk reality for plugins that ship no registered components |
-| `_synthesized` | `true`, an audit marker so downstream tools can distinguish synthesized manifests from real ones |
 
 Synthesis is gated to **full-mirror sync only** (the default for `--to cursor`). Skill-mirror targets such as Codex, which only consume `skills/` and never read `plugin.json`, leave manifest-less plugins as-is. Real manifests are never overwritten. Synthesis runs only when the plugin walk finds no `plugin.json` on disk.
 
-To audit synthesized manifests after a sync, query the marker:
+The manifest holds only keys Claude Code documents; `claude plugin validate` warns about any other. To see which plugins got one, look for `Synthesized .claude-plugin/plugin.json` in the sync log.
 
-```bash
-find ~/.cursor/plugins/local -name plugin.json \
-  -exec jq -r 'select(._synthesized == true) | .name' {} \;
-```
+No manifest is written, and a warning is logged, when the plugin's directory name holds a quote, a backslash or a control character, or when the name or version is longer than 256 characters. A version that is neither a semantic version nor a commit hash (`HEAD`) is used as it is, with a warning.
 
 ## Sync-All Command
 

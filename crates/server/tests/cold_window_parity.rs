@@ -47,11 +47,14 @@ use skrills_dashboard::cold_window::{
     AlertPane, ColdWindowState, FocusTarget, HintPane, HintPaneState, ResearchPane,
     ResearchPaneState, StatusBar,
 };
+use skrills_server::api::cold_window::ResearchQuotaSource;
 use skrills_server::api::{cold_window_routes, ColdWindowDashboardState};
 use skrills_snapshot::{
-    Alert, AlertBand, HealthStatus, Hint, HintCategory, LoadSample, PluginHealth, ResearchChannel,
-    ResearchFinding, ResearchQuota, ScoredHint, Severity, TokenEntry, TokenLedger, WindowSnapshot,
+    Alert, AlertBand, HealthStatus, Hint, HintCategory, HintSignals, LoadSample, PluginHealth,
+    ResearchChannel, ResearchFinding, ResearchQuota, Score, ScoredHint, Severity, TokenEntry,
+    TokenLedger, TokenTotal, WindowSnapshot,
 };
+use skrills_test_utils::cold_window_fixtures::WindowSnapshotBuilder;
 use tokio::sync::broadcast;
 
 /// Token-budget ceiling shared by both surfaces. The "Caution"
@@ -66,10 +69,9 @@ const BUDGET: u64 = 50_000;
 /// would give us a parity test that vacuously passes. We need at least
 /// one of every user-visible record type to exercise SC4.
 fn parity_snapshot() -> WindowSnapshot {
-    WindowSnapshot {
-        version: 7,
-        timestamp_ms: 1_700_000_000_000,
-        token_ledger: TokenLedger {
+    WindowSnapshotBuilder::empty()
+        .with_version(7)
+        .with_token_ledger(TokenLedger {
             per_skill: vec![],
             per_plugin: vec![],
             per_mcp: vec![TokenEntry {
@@ -78,52 +80,56 @@ fn parity_snapshot() -> WindowSnapshot {
             }],
             conversation_cache_reads: 0,
             conversation_cache_writes: 0,
-            total: 25_000,
-        },
-        alerts: vec![
-            Alert {
-                fingerprint: "alert-token-budget".into(),
-                severity: Severity::Caution,
-                title: "TokenBudgetApproaching".into(),
-                message: "github MCP source consumes half the budget".into(),
-                band: Some(AlertBand::new(0.0, 0.0, 0.5, 0.45).expect("test fixture")),
-                fired_at_ms: 1_700_000_000_000,
-                dwell_ticks: 3,
-            },
+            total: TokenTotal::new(25_000),
+        })
+        .with_alerts(vec![
+            Alert::new(
+                "alert-token-budget",
+                Severity::Caution,
+                "TokenBudgetApproaching",
+                "github MCP source consumes half the budget",
+            )
+            .expect("fingerprint is not empty")
+            .with_band(AlertBand::new(0.0, 0.0, 0.5, 0.45).expect("test fixture"))
+            .with_fired_at_ms(1_700_000_000_000)
+            .with_dwell_ticks(3),
             // N9: include a Warning alert so the rendered surfaces
             // both contain the WARN severity label, enabling a
             // byte-equality check between TUI and SSE outputs.
-            Alert {
-                fingerprint: "alert-budget-exceeded".into(),
-                severity: Severity::Warning,
-                title: "TokenBudgetExceeded".into(),
-                message: "github MCP source has exceeded the budget".into(),
-                band: None,
-                fired_at_ms: 1_700_000_000_001,
-                dwell_ticks: 1,
-            },
-        ],
-        hints: vec![ScoredHint {
-            hint: Hint {
-                uri: "skill://demo-redundant".into(),
-                category: HintCategory::Redundancy,
-                message: "ManifestValidationDuplicate".into(),
-                frequency: 5,
-                impact: 7.0,
-                ease_score: 4.0,
-                age_days: 2.0,
-            },
-            score: 12.5,
+            Alert::new(
+                "alert-budget-exceeded",
+                Severity::Warning,
+                "TokenBudgetExceeded",
+                "github MCP source has exceeded the budget",
+            )
+            .expect("fingerprint is not empty")
+            .with_fired_at_ms(1_700_000_000_001)
+            .with_dwell_ticks(1),
+        ])
+        .with_hints(vec![ScoredHint {
+            hint: Hint::new(
+                "skill://demo-redundant",
+                HintCategory::Redundancy,
+                "ManifestValidationDuplicate",
+                HintSignals {
+                    frequency: 5,
+                    impact: 7.0,
+                    ease_score: 4.0,
+                    age_days: 2.0,
+                },
+            )
+            .expect("signals are in range"),
+            score: Score::new(12.5),
             pinned: false,
-        }],
-        research_findings: vec![ResearchFinding {
+        }])
+        .with_research_findings(vec![ResearchFinding {
             fingerprint: "rf-1".into(),
             channel: ResearchChannel::HackerNews,
             title: "SkillManifestPatternsHN".into(),
             url: "https://news.ycombinator.com/item?id=42000000".into(),
             score: 142.0,
             fetched_at_ms: 1_700_000_000_000,
-        }],
+        }])
         // N9: non-empty plugin_health so the parity test exercises
         // the field instead of vacuously passing on `vec![]`. Note:
         // neither surface currently surfaces plugin_health to the user
@@ -132,17 +138,17 @@ fn parity_snapshot() -> WindowSnapshot {
         // assertions below to compare its output. For now this just
         // ensures the snapshot type round-trips through both render
         // paths without panicking.
-        plugin_health: vec![PluginHealth {
+        .with_plugin_health(vec![PluginHealth {
             plugin_name: "test-plugin".into(),
             overall: HealthStatus::Warn,
             checks: vec![],
-        }],
-        load_sample: LoadSample {
+        }])
+        .with_load(LoadSample {
             loadavg_1min: 0.42,
             last_edit_age_ms: None,
-        },
-        next_tick_ms: 4_000,
-    }
+        })
+        .with_next_tick_ms(4_000)
+        .build()
 }
 
 /// Render every TUI pane into a single `TestBackend` buffer and
@@ -207,6 +213,13 @@ fn flatten_buffer(backend: &TestBackend) -> String {
     out
 }
 
+struct FixedQuota;
+impl ResearchQuotaSource for FixedQuota {
+    fn quota_snapshot(&self) -> ResearchQuota {
+        ResearchQuota::new(3, 10)
+    }
+}
+
 /// Drive the real browser surface end-to-end: bind an ephemeral port,
 /// issue a reqwest SSE GET, send a snapshot via the broadcast bus once
 /// the handler has subscribed, and collect bytes until all four named
@@ -214,13 +227,8 @@ fn flatten_buffer(backend: &TestBackend) -> String {
 /// fragments stripped of their tags and decoded entities.
 async fn render_browser_text(snap: Arc<WindowSnapshot>) -> String {
     let (tx, _keep_rx) = broadcast::channel(16);
-    let dash_state = ColdWindowDashboardState {
-        bus: tx.clone(),
-        budget_ceiling: BUDGET,
-        research_quota: Some(ResearchQuota::new(3, 10)),
-        quota_source: None,
-        shutdown: None,
-    };
+    let dash_state =
+        ColdWindowDashboardState::new(tx.clone(), BUDGET).with_research_quota_source(FixedQuota);
     let app = cold_window_routes(dash_state);
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

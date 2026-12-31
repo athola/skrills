@@ -24,7 +24,7 @@
 
 - [MCP Token Optimization](mcp-token-optimization.md)
 - [Security Considerations](security.md)
-- [Observability and Logging](observability.md)
+- [Observability](observability.md)
 - [Performance Tuning](performance.md)
 
 ## Development

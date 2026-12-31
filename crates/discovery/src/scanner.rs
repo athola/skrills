@@ -72,29 +72,6 @@ pub fn priority_labels_and_rank_map() -> (Vec<String>, serde_json::Map<String, s
     (labels, rank_map)
 }
 
-/// Loads and parses priority override settings.
-pub fn load_priority_override(
-    settings: &dyn Fn() -> Result<Option<Vec<String>>>,
-) -> Result<Option<Vec<SkillSource>>> {
-    let Some(list) = settings()? else {
-        return Ok(None);
-    };
-    let mut seen = std::collections::HashSet::new();
-    let mut out = Vec::new();
-    for key in list {
-        if let Some(src) = parse_source_key(&key) {
-            if seen.insert(src.label()) {
-                out.push(src);
-            }
-        }
-    }
-    if out.is_empty() {
-        Ok(None)
-    } else {
-        Ok(Some(out))
-    }
-}
-
 /// Checks if a `DirEntry` is a `SKILL.md` file.
 ///
 /// This is the one rule skill discovery uses to recognise a skill file, so a
@@ -298,6 +275,46 @@ fn log_skipped_symlink(path: &Path) {
     );
 }
 
+/// Every directory entry under `root` that discovery looks at, sorted so dedup
+/// winners and output order are the same on every filesystem. `what` names the
+/// kind of scan in the warning about an unreadable entry.
+fn walk<'a>(root: &'a Path, what: &'a str) -> impl Iterator<Item = walkdir::DirEntry> + 'a {
+    WalkDir::new(root)
+        .min_depth(1)
+        .max_depth(DEFAULT_MAX_DEPTH)
+        .sort_by_file_name()
+        .into_iter()
+        .filter_entry(|e| {
+            // NOTE (TOCTOU, #135): a file could become a symlink between this
+            // check and the later read. Mitigated by WalkDir's
+            // follow_links(false) default and by skill directories being
+            // user-controlled. Output paths are sanitized by the callers that
+            // write them, not here.
+            // See: https://github.com/athola/skrills/issues/135
+            if e.file_type().is_symlink() {
+                log_skipped_symlink(e.path());
+                return false;
+            }
+            let name = e.file_name().to_string_lossy();
+            if name.starts_with('.') {
+                return false;
+            }
+            !e.file_type().is_dir() || descend_into_dir(e, &name)
+        })
+        // Walkdir errors are surfaced via `tracing::warn!` so a single
+        // unreadable subdirectory doesn't silently shrink the discovered count.
+        .filter_map(move |e| {
+            e.inspect_err(|err| {
+                tracing::warn!(
+                    error = %err,
+                    root = %root.display(),
+                    "{what} walk error (entry skipped)"
+                );
+            })
+            .ok()
+        })
+}
+
 /// Signature of the per-file hash step. Production passes [`file_hash`]; tests
 /// pass a stand-in to provoke failures a real walk only hits by racing.
 type HashFn = fn(&Path) -> Result<String>;
@@ -330,15 +347,6 @@ fn hash_unless_vanished(path: &Path, hash: HashFn) -> Result<Option<String>> {
     }
 }
 
-/// Collects skill metadata from the provided roots.
-fn collect_skills_from(
-    roots: &[SkillRoot],
-    dup_log: Option<&mut Vec<DuplicateInfo>>,
-    max_depth: usize,
-) -> Result<Vec<SkillMeta>> {
-    collect_skills_with_hasher(roots, dup_log, max_depth, file_hash)
-}
-
 /// Which skills that stand for the same one are dropped.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Dedup {
@@ -348,19 +356,9 @@ enum Dedup {
     ByPath,
 }
 
-fn collect_skills_with_hasher(
-    roots: &[SkillRoot],
-    dup_log: Option<&mut Vec<DuplicateInfo>>,
-    max_depth: usize,
-    hash_fn: HashFn,
-) -> Result<Vec<SkillMeta>> {
-    collect_deduped(roots, dup_log, max_depth, hash_fn, Dedup::ByIdentity)
-}
-
 fn collect_deduped(
     roots: &[SkillRoot],
     mut dup_log: Option<&mut Vec<DuplicateInfo>>,
-    max_depth: usize,
     hash_fn: HashFn,
     dedup: Dedup,
 ) -> Result<Vec<SkillMeta>> {
@@ -380,47 +378,7 @@ fn collect_deduped(
             continue;
         }
         let rules_root = is_cursor_rules_root(root_cfg);
-        // Sorted, so dedup winners and output order are the same on every
-        // filesystem.
-        let entries: Vec<_> = WalkDir::new(root)
-            .min_depth(1)
-            .max_depth(max_depth)
-            .sort_by_file_name()
-            .into_iter()
-            .filter_entry(|e| {
-                // NOTE (TOCTOU, #135): a file could become a symlink between this
-                // check and the later read. Mitigated by WalkDir's
-                // follow_links(false) default and by skill directories being
-                // user-controlled. Output paths are sanitized by the callers that
-                // write them, not here.
-                // See: https://github.com/athola/skrills/issues/135
-                if e.file_type().is_symlink() {
-                    log_skipped_symlink(e.path());
-                    return false;
-                }
-                let name = e.file_name().to_string_lossy();
-                if name.starts_with('.') {
-                    return false;
-                }
-                if e.file_type().is_dir() {
-                    return descend_into_dir(e, &name);
-                }
-                true
-            })
-            // Walkdir errors are surfaced via
-            // `tracing::warn!` so a single unreadable subdirectory
-            // doesn't silently shrink the discovered skill count.
-            .filter_map(|e| match e {
-                Ok(entry) => Some(entry),
-                Err(err) => {
-                    tracing::warn!(
-                        error = %err,
-                        root = %root.display(),
-                        "skill walk error (entry skipped)"
-                    );
-                    None
-                }
-            })
+        let entries: Vec<_> = walk(root, "skill")
             .filter(|e| {
                 if rules_root {
                     is_cursor_rule_file(e)
@@ -460,79 +418,71 @@ fn collect_deduped(
                             (None, None)
                         }
                     };
-                Ok(Some((name, path, hash, frontmatter_name, description)))
+                Ok(Some(SkillMeta {
+                    name,
+                    path,
+                    source: root_cfg.source.clone(),
+                    root: root.clone(),
+                    hash,
+                    description,
+                    frontmatter_name,
+                }))
             })
             .collect::<Result<Vec<_>>>()?;
 
-        for (name, path, hash, frontmatter_name, description) in metas.into_iter().flatten() {
+        let source_label = root_cfg.source.label();
+        let root_label = root.display().to_string();
+        let mut log_dup = |name: &str, kept_source: &str, kept_root: &str| {
+            if let Some(dup_log) = dup_log.as_mut() {
+                dup_log.push(DuplicateInfo {
+                    name: name.to_string(),
+                    skipped_source: source_label.clone(),
+                    skipped_root: root_label.clone(),
+                    kept_source: kept_source.to_string(),
+                    kept_root: kept_root.to_string(),
+                });
+            }
+        };
+        for skill in metas.into_iter().flatten() {
             if dedup == Dedup::ByPath {
-                if listed.insert(path.clone()) {
-                    skills.push(SkillMeta {
-                        name,
-                        path,
-                        source: root_cfg.source.clone(),
-                        root: root.clone(),
-                        hash,
-                        description,
-                        frontmatter_name,
-                    });
+                if listed.insert(skill.path.clone()) {
+                    skills.push(skill);
                 }
                 continue;
             }
-            if let Some((seen_src, seen_root)) = seen.get(&name) {
-                if let Some(dup_log) = dup_log.as_mut() {
-                    dup_log.push(DuplicateInfo {
-                        name: name.clone(),
-                        skipped_source: root_cfg.source.label(),
-                        skipped_root: root.display().to_string(),
-                        kept_source: seen_src.clone(),
-                        kept_root: seen_root.clone(),
-                    });
-                }
+            if let Some((seen_src, seen_root)) = seen.get(&skill.name) {
+                log_dup(&skill.name, seen_src, seen_root);
                 continue;
             }
 
             // Frontmatter-name dedup: same frontmatter name and similar description means duplicate
-            if let Some(ref fm_name) = frontmatter_name {
+            if let Some(fm_name) = &skill.frontmatter_name {
                 let fm_key = fm_name.to_lowercase();
                 if let Some((prev_src, prev_root, prev_desc)) = seen_by_fm_name.get(&fm_key) {
-                    let is_dup = match (&description, prev_desc) {
+                    let is_dup = match (&skill.description, prev_desc) {
                         (Some(a), Some(b)) => jaccard_similarity(a, b) >= 0.5,
                         _ => false, // missing description = can't compare semantically
                     };
                     if is_dup {
-                        if let Some(dup_log) = dup_log.as_mut() {
-                            dup_log.push(DuplicateInfo {
-                                name: name.clone(),
-                                skipped_source: root_cfg.source.label(),
-                                skipped_root: root.display().to_string(),
-                                kept_source: prev_src.clone(),
-                                kept_root: prev_root.clone(),
-                            });
-                        }
+                        log_dup(&skill.name, prev_src, prev_root);
                         continue;
                     }
                 }
                 seen_by_fm_name.insert(
                     fm_key,
                     (
-                        root_cfg.source.label(),
-                        root.display().to_string(),
-                        description.clone(),
+                        source_label.clone(),
+                        root_label.clone(),
+                        skill.description.clone(),
                     ),
                 );
             }
 
-            skills.push(SkillMeta {
-                name: name.clone(),
-                path: path.clone(),
-                source: root_cfg.source.clone(),
-                root: root.clone(),
-                hash,
-                description,
-                frontmatter_name,
-            });
-            seen.insert(name, (root_cfg.source.label(), root.display().to_string()));
+            seen.insert(
+                skill.name.clone(),
+                (source_label.clone(), root_label.clone()),
+            );
+            skills.push(skill);
         }
     }
 
@@ -553,32 +503,14 @@ fn collect_deduped(
 /// Logs duplicate skill information if `dup_log` is provided. Duplicates happen
 /// when a skill with the same name exists in multiple roots; the copy from the
 /// root that comes first in `roots` is kept. Discovery does not reorder the
-/// roots, so callers pass them in priority order (see [`default_priority`] and
-/// [`load_priority_override`]).
+/// roots, so callers pass them in priority order (see [`skill_roots`]).
 ///
 /// Uses [`DEFAULT_MAX_DEPTH`] for directory traversal depth.
 pub fn discover_skills(
     roots: &[SkillRoot],
     dup_log: Option<&mut Vec<DuplicateInfo>>,
 ) -> Result<Vec<SkillMeta>> {
-    collect_skills_from(roots, dup_log, DEFAULT_MAX_DEPTH)
-}
-
-/// Discovers skill metadata from the provided roots with a custom depth limit.
-///
-/// Logs duplicate skill information if `dup_log` is provided. Duplicates happen
-/// when a skill with the same name exists in multiple roots; the copy from the
-/// root that comes first in `roots` is kept. Discovery does not reorder the
-/// roots, so callers pass them in priority order (see [`default_priority`] and
-/// [`load_priority_override`]).
-///
-/// The `max_depth` parameter controls how deep the scanner will traverse into subdirectories.
-pub fn discover_skills_with_depth(
-    roots: &[SkillRoot],
-    dup_log: Option<&mut Vec<DuplicateInfo>>,
-    max_depth: usize,
-) -> Result<Vec<SkillMeta>> {
-    collect_skills_from(roots, dup_log, max_depth)
+    collect_deduped(roots, dup_log, file_hash, Dedup::ByIdentity)
 }
 
 /// Every skill file under `roots`, each path once.
@@ -587,7 +519,7 @@ pub fn discover_skills_with_depth(
 /// which hides a plugin's newer version behind its older one. Cleanup compares
 /// them, so it needs them all.
 pub fn discover_every_copy(roots: &[SkillRoot]) -> Result<Vec<SkillMeta>> {
-    collect_deduped(roots, None, DEFAULT_MAX_DEPTH, file_hash, Dedup::ByPath)
+    collect_deduped(roots, None, file_hash, Dedup::ByPath)
 }
 
 /// Collects agent metadata from the provided roots.
@@ -608,44 +540,7 @@ fn collect_agents_with_hasher(
         if !root.exists() {
             continue;
         }
-        for entry in WalkDir::new(root)
-            .min_depth(1)
-            .max_depth(DEFAULT_MAX_DEPTH)
-            .sort_by_file_name()
-            .into_iter()
-            .filter_entry(|e| {
-                // NOTE (TOCTOU, #135): a file could become a symlink between this
-                // check and the later read. Mitigated by WalkDir's
-                // follow_links(false) default and by skill directories being
-                // user-controlled. Output paths are sanitized by the callers that
-                // write them, not here.
-                // See: https://github.com/athola/skrills/issues/135
-                if e.file_type().is_symlink() {
-                    log_skipped_symlink(e.path());
-                    return false;
-                }
-                let name = e.file_name().to_string_lossy();
-                if name.starts_with('.') {
-                    return false;
-                }
-                if e.file_type().is_dir() {
-                    return descend_into_dir(e, &name);
-                }
-                true
-            })
-            // See paired note in `discover_skills`.
-            .filter_map(|e| match e {
-                Ok(entry) => Some(entry),
-                Err(err) => {
-                    tracing::warn!(
-                        error = %err,
-                        root = %root.display(),
-                        "agent walk error (entry skipped)"
-                    );
-                    None
-                }
-            })
-        {
+        for entry in walk(root, "agent") {
             if !is_agent_file(&entry, root) {
                 continue;
             }
@@ -664,27 +559,6 @@ fn collect_agents_with_hasher(
         }
     }
     Ok(agents)
-}
-
-/// Extracts skill references from an AGENTS.md document.
-///
-/// Tokenizes input markdown to collect alphanumeric strings that are at least three
-/// characters long and not common keywords.
-pub fn extract_refs_from_agents(md: &str) -> std::collections::HashSet<String> {
-    let mut refs = std::collections::HashSet::new();
-    for line in md.lines() {
-        for token in line.split(|c: char| !c.is_alphanumeric() && c != '-' && c != '_') {
-            let t = token.trim();
-            if t.chars().count() < 3 {
-                continue;
-            }
-            if t.eq_ignore_ascii_case("skills") || t.eq_ignore_ascii_case("rules") {
-                continue;
-            }
-            refs.insert(t.to_ascii_lowercase());
-        }
-    }
-    refs
 }
 
 /// Which optional skill sources a scan includes, and in what order.
@@ -869,24 +743,6 @@ pub fn skill_roots_or_default(custom: &[PathBuf], settings: &RootSettings) -> Ve
 /// Computes the BLAKE2b-256 hash of a file.
 pub fn hash_file(path: &Path) -> Result<String> {
     file_hash(path)
-}
-
-/// Determines effective skill source priority.
-///
-/// Uses `override_order` if provided; otherwise, defaults to `default_priority`.
-///
-/// ```
-/// use skrills_discovery::{priority_with_override, SkillSource};
-///
-/// let override_order = vec![SkillSource::Mirror, SkillSource::Codex];
-/// let prioritized = priority_with_override(Some(override_order.clone()));
-/// assert_eq!(prioritized, override_order);
-///
-/// let fallback = priority_with_override(None);
-/// assert!(fallback.starts_with(&[SkillSource::Codex, SkillSource::Mirror]));
-/// ```
-pub fn priority_with_override(override_order: Option<Vec<SkillSource>>) -> Vec<SkillSource> {
-    override_order.unwrap_or_else(default_priority)
 }
 
 /// Discover hookify rules from known locations.
@@ -1086,14 +942,6 @@ mod tests {
     }
 
     #[test]
-    fn test_extract_refs() {
-        let md = "foo SKILL.md bar rules baz";
-        let refs = extract_refs_from_agents(md);
-        assert!(refs.contains("foo"));
-        assert!(!refs.contains("rules"));
-    }
-
-    #[test]
     fn roots_use_priority_order() {
         let _env = no_copilot_env();
         let tmp = tempdir().unwrap();
@@ -1195,7 +1043,7 @@ mod tests {
             source: SkillSource::Codex,
         }];
 
-        let skills = collect_skills_with_hasher(&roots, None, DEFAULT_MAX_DEPTH, vanish_then_hash)
+        let skills = collect_deduped(&roots, None, vanish_then_hash, Dedup::ByIdentity)
             .expect("a vanished skill must not fail the scan");
 
         let names: Vec<_> = skills.iter().map(|s| s.name.as_str()).collect();
@@ -1354,120 +1202,6 @@ mod tests {
             err.to_string().contains("SKILL.md"),
             "the error should name the file it could not hash: {err}"
         );
-    }
-
-    #[test]
-    fn test_priority_with_override_uses_override() {
-        let override_order = Some(vec![SkillSource::Claude, SkillSource::Codex]);
-        let result = priority_with_override(override_order);
-        assert_eq!(result.len(), 2);
-        assert_eq!(result[0], SkillSource::Claude);
-        assert_eq!(result[1], SkillSource::Codex);
-    }
-
-    #[test]
-    fn test_priority_with_override_uses_default_when_none() {
-        let result = priority_with_override(None);
-        assert_eq!(result, default_priority());
-    }
-
-    #[test]
-    fn test_load_priority_override_empty_returns_none() {
-        let settings = || Ok(None);
-        let result = load_priority_override(&settings).unwrap();
-        assert!(result.is_none());
-    }
-
-    #[test]
-    fn test_load_priority_override_parses_valid_keys() {
-        let settings = || Ok(Some(vec!["codex".to_string(), "claude".to_string()]));
-        let result = load_priority_override(&settings).unwrap();
-        assert!(result.is_some());
-        let order = result.unwrap();
-        assert_eq!(order.len(), 2);
-        assert_eq!(order[0], SkillSource::Codex);
-        assert_eq!(order[1], SkillSource::Claude);
-    }
-
-    #[test]
-    fn test_load_priority_override_deduplicates() {
-        let settings = || {
-            Ok(Some(vec![
-                "codex".to_string(),
-                "codex".to_string(),
-                "claude".to_string(),
-            ]))
-        };
-        let result = load_priority_override(&settings).unwrap();
-        assert!(result.is_some());
-        let order = result.unwrap();
-        assert_eq!(order.len(), 2);
-        assert_eq!(order[0], SkillSource::Codex);
-        assert_eq!(order[1], SkillSource::Claude);
-    }
-
-    #[test]
-    fn test_load_priority_override_ignores_invalid_keys() {
-        let settings = || {
-            Ok(Some(vec![
-                "codex".to_string(),
-                "invalid-key".to_string(),
-                "claude".to_string(),
-            ]))
-        };
-        let result = load_priority_override(&settings).unwrap();
-        assert!(result.is_some());
-        let order = result.unwrap();
-        assert_eq!(order.len(), 2);
-        assert_eq!(order[0], SkillSource::Codex);
-        assert_eq!(order[1], SkillSource::Claude);
-    }
-
-    #[test]
-    fn test_load_priority_override_all_invalid_returns_none() {
-        let settings = || Ok(Some(vec!["invalid1".to_string(), "invalid2".to_string()]));
-        let result = load_priority_override(&settings).unwrap();
-        assert!(result.is_none());
-    }
-
-    #[test]
-    fn test_extract_refs_from_agents_filters_skills_keyword() {
-        let md = "Use rust_testing skill for testing";
-        let refs = extract_refs_from_agents(md);
-        assert!(refs.contains("use"));
-        assert!(refs.contains("rust_testing"));
-        assert!(refs.contains("testing"));
-        assert!(!refs.contains("skills"));
-    }
-
-    #[test]
-    fn test_extract_refs_from_agents_filters_rules_keyword() {
-        let md = "Follow the rules for coding";
-        let refs = extract_refs_from_agents(md);
-        assert!(refs.contains("follow"));
-        assert!(refs.contains("coding"));
-        assert!(!refs.contains("rules"));
-    }
-
-    #[test]
-    fn test_extract_refs_from_agents_handles_multiline() {
-        let md = "Line one\nLine two with python\nLine three";
-        let refs = extract_refs_from_agents(md);
-        assert!(refs.contains("line"));
-        assert!(refs.contains("one"));
-        assert!(refs.contains("two"));
-        assert!(refs.contains("python"));
-        assert!(refs.contains("three"));
-    }
-
-    #[test]
-    fn test_extract_refs_from_agents_handles_special_chars() {
-        let md = "test-case, foo_bar; baz:qux";
-        let refs = extract_refs_from_agents(md);
-        assert!(refs.contains("test-case"));
-        assert!(refs.contains("foo_bar"));
-        assert!(refs.contains("baz"));
-        assert!(refs.contains("qux"));
     }
 
     #[test]
@@ -1720,37 +1454,6 @@ mod tests {
 
         let skills = discover_skills(&roots, None).unwrap();
         assert_eq!(skills.len(), 0);
-    }
-
-    #[test]
-    fn test_discover_skills_respects_custom_depth() {
-        let tmp = tempdir().unwrap();
-        let root = tmp.path().join("skills");
-
-        // Create skill at depth 3 (a/b/c)
-        let deep_path = root.join("a/b/c");
-        fs::create_dir_all(&deep_path).unwrap();
-        fs::write(deep_path.join("SKILL.md"), "deep skill").unwrap();
-
-        let roots = vec![SkillRoot {
-            root: root.clone(),
-            source: SkillSource::Codex,
-        }];
-
-        // With depth 2, should NOT find the skill at depth 3
-        let skills = discover_skills_with_depth(&roots, None, 2).unwrap();
-        assert!(
-            skills.is_empty(),
-            "Skill at depth 3 should not be found with max_depth=2"
-        );
-
-        // With depth 4, should find it
-        let skills = discover_skills_with_depth(&roots, None, 4).unwrap();
-        assert_eq!(
-            skills.len(),
-            1,
-            "Skill at depth 3 should be found with max_depth=4"
-        );
     }
 
     // ============================================================
@@ -2676,14 +2379,6 @@ Content
         assert!(rules[0].enabled);
     }
 
-    #[test]
-    fn extract_refs_from_agents_drops_tokens_shorter_than_three_chars() {
-        let refs = extract_refs_from_agents("a bb ccc");
-        assert!(!refs.contains("a"));
-        assert!(!refs.contains("bb"));
-        assert!(refs.contains("ccc"));
-    }
-
     /// M457: the server and the REST/dashboard/CLI surfaces built their
     /// default roots two ways; only the server honoured
     /// `SKRILLS_INCLUDE_CLAUDE`.
@@ -2747,7 +2442,11 @@ Content
         let _env = no_copilot_env();
         let home = Path::new("/home/u");
         let settings = RootSettings {
-            priority: Some(vec!["agent".into(), "cursor".into()]),
+            priority: Some(
+                ["agent", "nope", "agent", "cursor"]
+                    .map(Into::into)
+                    .to_vec(),
+            ),
             ..RootSettings::default()
         };
         let extra = PathBuf::from("/extra");

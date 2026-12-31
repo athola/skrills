@@ -4,42 +4,6 @@
 //! only where the target is known to accept it; otherwise the target keeps
 //! its own model.
 
-/// Claude model shorthand names.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ClaudeModel {
-    Opus,
-    Sonnet,
-    Haiku,
-}
-
-impl ClaudeModel {
-    /// Parse a Claude model string into the enum variant.
-    pub fn parse(s: &str) -> Option<Self> {
-        let lower = s.to_lowercase();
-        // Match both shorthand and full model IDs
-        if lower.contains("opus") {
-            Some(Self::Opus)
-        } else if lower.contains("sonnet") {
-            Some(Self::Sonnet)
-        } else if lower.contains("haiku") {
-            Some(Self::Haiku)
-        } else {
-            None
-        }
-    }
-
-    /// Get the canonical shorthand name.
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            Self::Opus => "opus",
-            Self::Sonnet => "sonnet",
-            Self::Haiku => "haiku",
-        }
-    }
-}
-
-// Public API
-
 /// Transform a model name from source platform to target platform.
 ///
 /// Returns `None` if the model is unrecognized (passthrough recommended).
@@ -55,38 +19,33 @@ pub fn transform_model(model: &str, source: &str, target: &str) -> Option<String
     }
 
     match (source, target) {
+        // Codex and Copilot both take OpenAI model ids; Cursor accepts Claude
+        // and OpenAI ids as they are.
+        ("codex", "copilot")
+        | ("copilot", "codex")
+        | ("claude" | "codex" | "copilot", "cursor") => Some(model.to_string()),
+        // Cursor's `inherit` means the parent model, so the target decides;
+        // `fast` is its lightweight model. It may also use Claude ids directly.
+        ("cursor", "claude") => match model {
+            "fast" => Some("haiku".to_string()),
+            _ if names_claude_model(model) => Some(model.to_string()),
+            _ => None,
+        },
         // No current, tested table maps between Claude and OpenAI models:
         // Codex has moved past the `gpt-4o` family the old table produced, and
-        // Copilot names Claude models with its own ids. `None` leaves the
-        // target's model as it is.
-        ("claude", "codex") | ("claude", "copilot") => None,
-        ("codex", "claude") | ("copilot", "claude") => None,
-        // Both take OpenAI model ids.
-        ("codex", "copilot") | ("copilot", "codex") => Some(model.to_string()),
-        // Cursor accepts Claude model IDs directly, pass through
-        ("claude", "cursor") => Some(model.to_string()),
-        // Cursor special values: "inherit" = use parent model, "fast" = lightweight model
-        ("cursor", "claude") => match model {
-            "inherit" => None, // No model preference, let target decide
-            "fast" => Some("haiku".to_string()),
-            _ => {
-                // Cursor may use Claude model IDs directly
-                if ClaudeModel::parse(model).is_some() {
-                    Some(model.to_string())
-                } else {
-                    None
-                }
-            }
-        },
-        // Cursor uses Claude ids and its own `fast`/`inherit`; none of them
-        // has a known Codex or Copilot id.
-        ("cursor", "codex") | ("cursor", "copilot") => None,
-        ("codex", "cursor") | ("copilot", "cursor") => {
-            // OpenAI model → pass through (Cursor accepts various model IDs)
-            Some(model.to_string())
-        }
+        // Copilot names Claude models with its own ids. Nor has any Cursor
+        // value a known Codex or Copilot id. `None` leaves the target's model
+        // as it is.
         _ => None,
     }
+}
+
+/// Whether `model` is a Claude shorthand or a full Claude model id.
+fn names_claude_model(model: &str) -> bool {
+    let lower = model.to_lowercase();
+    ["opus", "sonnet", "haiku"]
+        .iter()
+        .any(|name| lower.contains(name))
 }
 
 #[cfg(test)]
@@ -204,12 +163,6 @@ mod tests {
         use proptest::prelude::*;
 
         proptest! {
-            #[test]
-            fn claude_parse_never_panics(s in "\\PC*") {
-                // Should return Some or None, never panic
-                let _ = ClaudeModel::parse(&s);
-            }
-
             #[test]
             fn transform_model_never_panics(
                 model in "\\PC{0,100}",

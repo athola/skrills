@@ -8,11 +8,11 @@ Thanks for contributing. Focus on API stability, matching existing patterns, and
 - Update [`docs/CHANGELOG.md`](docs/CHANGELOG.md) for user-visible changes.
 
 ### Git Hook Setup
-Run [`./scripts/install-git-hooks.sh`](scripts/install-git-hooks.sh) once to automatically run `make precommit` on every `git commit`.
+Run `make hooks` once to automatically run `make precommit` on every `git commit`.
 
 ## Public API & Stability
 We prioritize API stability to ensure reliable automation.
-- **Pre-1.0**: We maintain best-effort compatibility for the documented public API (specifically `run` and `runtime`). See [`docs/semver-policy.md`](docs/semver-policy.md).
+- **Pre-1.0**: We maintain best-effort compatibility for the documented public API (`skrills::run` and the documented `skrills-server` items). See [the SemVer policy](book/src/semver.md).
 - **Check Compatibility**: Check for breaking changes by running `cargo +nightly public-api diff --deny removed --deny changed origin/master..HEAD` in `crates/server`. CI runs the same check and reports a diff as a warning on the run; it does not fail the build, so check the output yourself.
 - **Evolution**: Follow [Rust RFC 1105](https://rust-lang.github.io/rfcs/1105-api-evolution.html). Prefer additive changes.
 

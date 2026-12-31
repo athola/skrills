@@ -1,9 +1,11 @@
 use super::sync_prompt::{is_cancelled, require_terminal, PromptDecider};
-use super::validate::{run_validation, Autofix};
-use crate::cli::{Platform, SyncEndpoint};
+use super::validate::run_validation;
+use crate::cli::{Platform, SyncAllArgs, SyncEndpoint};
 use anyhow::{anyhow, bail, Result};
 use skrills_discovery::merge_extra_dirs;
 use skrills_discovery::{SkillRoot, SkillSource};
+use skrills_marketplace::user_skills_dir;
+use skrills_server::app::Autofix;
 use skrills_state::home_dir;
 use skrills_sync::{mirror_source_root, sync_agents, sync_agents_only_from_claude};
 use skrills_validate::ValidationTarget as VT;
@@ -12,7 +14,7 @@ use std::path::{Path, PathBuf};
 /// Prints the skill phase's warnings, such as a `~/.codex/config.toml` the
 /// skills feature flag could not be written to, which would otherwise leave
 /// "copied: N" on screen while Codex loads nothing.
-pub(crate) fn print_skill_warnings(report: &skrills_sync::SyncReport) {
+fn print_skill_warnings(report: &skrills_sync::SyncReport) {
     for warning in &report.skills.warnings {
         eprintln!("Warning: {warning}");
     }
@@ -21,7 +23,7 @@ pub(crate) fn print_skill_warnings(report: &skrills_sync::SyncReport) {
 
 /// Prints which directories the agent copy could not look in, whose agents
 /// are missing from its counts.
-pub(crate) fn print_agent_warnings(report: &skrills_sync::MirrorReport) {
+fn print_agent_warnings(report: &skrills_sync::MirrorReport) {
     for warning in &report.warnings {
         eprintln!("Warning: {warning}");
     }
@@ -31,17 +33,11 @@ pub(crate) fn print_agent_warnings(report: &skrills_sync::MirrorReport) {
 /// every phase, or `None` when there is nothing. It goes last so it is not
 /// buried among warnings about lossy conversions.
 fn action_needed_block(report: &skrills_sync::SyncReport) -> Option<String> {
-    let phases = [
-        &report.skills,
-        &report.commands,
-        &report.mcp_servers,
-        &report.preferences,
-        &report.agents,
-        &report.hooks,
-        &report.instructions,
-        &report.plugin_assets,
-    ];
-    let items: Vec<&String> = phases.iter().flat_map(|p| &p.action_needed).collect();
+    let items: Vec<&String> = report
+        .phases()
+        .iter()
+        .flat_map(|p| &p.action_needed)
+        .collect();
     if items.is_empty() {
         return None;
     }
@@ -65,18 +61,8 @@ fn print_action_needed(report: &skrills_sync::SyncReport) {
 ///
 /// A failed phase only sets `report.success` and leaves a warning, so a
 /// caller that returns `Ok` regardless exits 0 on a sync that did not happen.
-pub(crate) fn check_phases(report: &skrills_sync::SyncReport) -> Result<()> {
-    let phases = [
-        &report.skills,
-        &report.commands,
-        &report.mcp_servers,
-        &report.preferences,
-        &report.agents,
-        &report.hooks,
-        &report.instructions,
-        &report.plugin_assets,
-    ];
-    for warning in phases.iter().flat_map(|phase| &phase.warnings) {
+fn check_phases(report: &skrills_sync::SyncReport) -> Result<()> {
+    for warning in report.phases().iter().flat_map(|phase| &phase.warnings) {
         eprintln!("Warning: {warning}");
     }
     print_action_needed(report);
@@ -231,6 +217,13 @@ pub(crate) fn handle_mirror_command(
     Ok(())
 }
 
+fn ensure_distinct(from: &SyncEndpoint, to: &SyncEndpoint) -> Result<()> {
+    if from == to {
+        bail!("Source and target cannot be the same: {}", from.as_str());
+    }
+    Ok(())
+}
+
 /// Runs one adapter sync from `from` to `to`.
 pub(crate) fn run_sync_with_adapters(
     from: impl Into<SyncEndpoint>,
@@ -238,12 +231,7 @@ pub(crate) fn run_sync_with_adapters(
     params: &skrills_sync::SyncParams,
 ) -> Result<skrills_sync::SyncReport> {
     let (from, to) = (from.into(), to.into());
-    if from == to {
-        return Err(anyhow!(
-            "Source and target cannot be the same: {}",
-            from.as_str()
-        ));
-    }
+    ensure_distinct(&from, &to)?;
     // Adapter creation, built-in or configured, is the library's job.
     skrills_sync::orchestrator::sync_between_endpoints(&from, &to, params)
 }
@@ -257,12 +245,15 @@ pub(crate) fn sync_category(
 ) -> Result<()> {
     let target = to.unwrap_or_else(|| from.default_target());
     let params = skrills_sync::SyncParams {
-        from: Some(from.as_str().to_string()),
         exclude_plugins: skrills_sync::excluded_plugins(),
         ..params
     };
     let report = run_sync_with_adapters(from, target, &params)?;
-    tracing::info!("{}", report.summary);
+    tracing::info!(
+        "{}{}",
+        report.summary,
+        skipped_commands_note(params.skip_existing_commands, &report)
+    );
     if params.dry_run {
         tracing::info!("(dry run - no changes made)");
     }
@@ -275,12 +266,7 @@ fn run_interactive_sync(
     to: &SyncEndpoint,
     params: &skrills_sync::SyncParams,
 ) -> Result<skrills_sync::SyncReport> {
-    if from == to {
-        return Err(anyhow!(
-            "Source and target cannot be the same: {}",
-            from.as_str()
-        ));
-    }
+    ensure_distinct(from, to)?;
     skrills_sync::orchestrator::sync_between_endpoints_with_decider(
         from,
         to,
@@ -291,16 +277,10 @@ fn run_interactive_sync(
 
 /// The directory a CLI keeps its skills in, as `sync-status` counts them.
 pub(crate) fn source_skill_root(from: Platform, home: &Path) -> PathBuf {
-    use skrills_sync::adapters::traits::AgentAdapter;
     match from {
         Platform::Claude => mirror_source_root(home),
         Platform::Codex => home.join(".codex/skills"),
-        Platform::Copilot => skrills_sync::CopilotAdapter::new()
-            .map(|a| a.config_root().join("skills"))
-            .unwrap_or_else(|_| home.join(".copilot/skills")),
-        Platform::Cursor => skrills_sync::CursorAdapter::new()
-            .map(|a| a.config_root().join("skills"))
-            .unwrap_or_else(|_| home.join(".cursor/skills")),
+        other => user_skills_dir(home, other),
     }
 }
 
@@ -364,21 +344,6 @@ fn validation_target_for(targets: &[SyncEndpoint]) -> VT {
         // Claude, Cursor and configured adapters accept what Claude accepts.
         (false, false) => VT::Claude,
     }
-}
-
-/// Options for `sync-all`, one field per flag.
-#[derive(Debug, Clone)]
-pub(crate) struct SyncAllArgs {
-    pub from: SyncEndpoint,
-    pub to: Option<SyncEndpoint>,
-    pub dry_run: bool,
-    pub skip_existing_commands: bool,
-    pub include_marketplace: bool,
-    pub exclude_plugins: Vec<String>,
-    pub validate: bool,
-    pub autofix: bool,
-    pub keep_versions: bool,
-    pub interactive: bool,
 }
 
 /// Validates (and with `--autofix`, repairs) the source skills before any
@@ -505,15 +470,12 @@ pub(crate) fn handle_sync_all_command(args: SyncAllArgs) -> Result<()> {
             );
         }
 
-        let delivery = skrills_sync::skill_delivery_for(&from, target);
         let params = skrills_sync::SyncParams {
-            from: Some(from.as_str().to_string()),
             dry_run: args.dry_run,
             sync_commands: true,
             skip_existing_commands: args.skip_existing_commands,
             sync_mcp_servers: true,
             sync_preferences: true,
-            sync_skills: delivery.sync_skills,
             include_marketplace: args.include_marketplace,
             // Typed as "a, b", or read from the variable in that form.
             exclude_plugins: args
@@ -521,7 +483,7 @@ pub(crate) fn handle_sync_all_command(args: SyncAllArgs) -> Result<()> {
                 .iter()
                 .map(|name| name.trim().to_string())
                 .collect(),
-            full_plugin_mirror: delivery.full_plugin_mirror,
+            full_plugin_mirror: skrills_sync::full_plugin_mirror(target),
             keep_versions: args.keep_versions,
             interactive: args.interactive,
             ..Default::default()
@@ -585,7 +547,7 @@ fn sync_each_target(
 }
 
 /// The "kept target copy" line for `--skip-existing-commands`, or nothing.
-pub(crate) fn skipped_commands_note(
+fn skipped_commands_note(
     skip_existing_commands: bool,
     report: &skrills_sync::SyncReport,
 ) -> String {
@@ -690,17 +652,13 @@ pub(crate) fn handle_sync_status_command(
     to: Option<SyncEndpoint>,
 ) -> Result<()> {
     let target = to.unwrap_or_else(|| from.default_target());
-    // Same rule as sync-all, so the preview matches the run.
-    let delivery = skrills_sync::skill_delivery_for(&from, &target);
-
     let params = skrills_sync::SyncParams {
-        from: Some(from.as_str().to_string()),
         dry_run: true,
         sync_commands: true,
         sync_mcp_servers: true,
         sync_preferences: true,
-        sync_skills: delivery.sync_skills,
-        full_plugin_mirror: delivery.full_plugin_mirror,
+        // Same rule as sync-all, so the preview matches the run.
+        full_plugin_mirror: skrills_sync::full_plugin_mirror(&target),
         exclude_plugins: skrills_sync::excluded_plugins(),
         ..Default::default()
     };
@@ -835,6 +793,23 @@ mod tests {
 
     fn cursor() -> SyncEndpoint {
         SyncEndpoint::Builtin(Platform::Cursor)
+    }
+
+    /// A sync of a platform onto itself is refused.
+    #[test]
+    fn run_sync_with_adapters_same_source_all_variants() {
+        let params = skrills_sync::SyncParams {
+            dry_run: true,
+            ..Default::default()
+        };
+
+        for source in Platform::ALL {
+            let err = run_sync_with_adapters(source, source, &params).unwrap_err();
+            assert!(
+                err.to_string().contains("cannot be the same"),
+                "{source}: {err}"
+            );
+        }
     }
 
     #[test]

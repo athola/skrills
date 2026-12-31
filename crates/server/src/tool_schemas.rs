@@ -772,6 +772,158 @@ pub(crate) fn intelligence_tools() -> Vec<Tool> {
     ]
 }
 
+/// Returns the skill marketplace tools.
+///
+/// Tools: list-marketplaces, search-marketplace, preview-skill, install-skill,
+/// outdated-skills, publish-skill
+pub(crate) fn marketplace_tools() -> Vec<Tool> {
+    let schema = |properties: serde_json::Value, required: &[&str]| {
+        let mut schema = JsonMap::new();
+        schema.insert("type".into(), json!("object"));
+        schema.insert("properties".into(), properties);
+        schema.insert("required".into(), json!(required));
+        schema.insert("additionalProperties".into(), json!(false));
+        Arc::new(schema)
+    };
+    let reads = || ToolAnnotations::new().read_only(true).open_world(true);
+    let writes = |destructive: bool| {
+        ToolAnnotations::new()
+            .read_only(false)
+            .destructive(destructive)
+            .open_world(true)
+    };
+    let skill = json!({
+        "type": "string",
+        "description": "Exact name, as `name` or `name@marketplace`"
+    });
+    let version = json!({
+        "type": "string",
+        "description": "Version (default: the newest that was not withdrawn)"
+    });
+    let targets = json!({
+        "type": "array",
+        "items": {"type": "string"},
+        "minItems": 1,
+        "default": ["claude"],
+        "description": "Tools to install for: claude, codex, copilot, cursor, or the name of an adapter in ~/.skrills/adapters/"
+    });
+    vec![
+        tool(
+            "list-marketplaces",
+            "List skill marketplaces",
+            "Lists the skill marketplaces the user added, with their categories. Only the user \
+             can add one, with the CLI command `skrills marketplace add`.",
+            schema(json!({}), &[]),
+        )
+        .with_annotations(reads()),
+        tool(
+            "search-marketplace",
+            "Search skill marketplaces",
+            "Searches the marketplaces the user added for skills to install. A listing is not a \
+             safety check. Aligns with CLI command: `skrills search-marketplace`.",
+            schema(
+                json!({
+                    "query": {
+                        "type": "string",
+                        "description": "Words that all have to be in the name, description, category or tags (default: every skill)"
+                    },
+                    "marketplace": {
+                        "type": "string",
+                        "description": "Look only in this marketplace"
+                    },
+                    "category": {
+                        "type": "string",
+                        "description": "Look only in this category"
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "default": 20,
+                        "description": "Maximum results to return"
+                    }
+                }),
+                &[],
+            ),
+        )
+        .with_annotations(reads()),
+        tool(
+            "preview-skill",
+            "Preview a marketplace skill",
+            "Shows what installing or updating a skill would do: its files, which are scripts, \
+             where to read them, and the sha256 that install-skill needs. Writes nothing. Aligns \
+             with CLI command: `skrills install --dry-run`.",
+            schema(
+                json!({"skill": skill, "version": version, "targets": targets}),
+                &["skill"],
+            ),
+        )
+        .with_annotations(reads()),
+        tool(
+            "install-skill",
+            "Install a marketplace skill",
+            "Installs or updates a skill that preview-skill showed. Agents follow installed \
+             skills and may run their scripts, so ask the user first. Refuses a folder that was \
+             edited or came from elsewhere. Aligns with CLI command: `skrills install`.",
+            schema(
+                json!({
+                    "skill": skill,
+                    "version": version,
+                    "targets": targets,
+                    "sha256": {
+                        "type": "string",
+                        "description": "The sha256 from preview-skill; nothing else is installed"
+                    }
+                }),
+                &["skill", "sha256"],
+            ),
+        )
+        .with_annotations(writes(true)),
+        tool(
+            "outdated-skills",
+            "Check installed marketplace skills",
+            "Compares installed skills with their marketplaces: updates, withdrawn releases, \
+             local edits. Changes nothing. Aligns with CLI command: `skrills outdated`.",
+            schema(json!({}), &[]),
+        )
+        .with_annotations(reads()),
+        tool(
+            "publish-skill",
+            "Add a skill to a marketplace",
+            "Adds a release of a skill that is pushed to a public GitHub repository to the index \
+             of a marketplace the user added from this machine. One on GitHub is only checked \
+             against. The index has to list the skill already, or have its repository as the \
+             default, and the commit has to be on its default branch. \
+             Commits and pushes nothing. Aligns with CLI command: `skrills publish`.",
+            schema(
+                json!({
+                    "skill_dir": {
+                        "type": "string",
+                        "description": "The skill's folder, inside a git checkout"
+                    },
+                    "marketplace": {
+                        "type": "string",
+                        "description": "Name of a marketplace, from list-marketplaces"
+                    },
+                    "repo": {
+                        "type": "string",
+                        "description": "The skill's GitHub owner/name (default: the origin remote)"
+                    },
+                    "version": {
+                        "type": "string",
+                        "description": "Version of the release (default: from the frontmatter, else the short commit)"
+                    },
+                    "dry_run": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "Check the release without changing the index"
+                    }
+                }),
+                &["skill_dir", "marketplace"],
+            ),
+        )
+        .with_annotations(writes(false)),
+    ]
+}
+
 /// Returns research tools for academic paper search, knowledge graphs, and TRIZ.
 ///
 /// Tools: search-papers, search-discussions, resolve-doi, fetch-pdf,
@@ -999,7 +1151,7 @@ pub(crate) fn research_tools() -> Vec<Tool> {
         tool(
             "track-citations",
             "Track paper citations",
-            "Track a paper for citation monitoring, or query forward/backward citations.",
+            "Track a paper for citation monitoring.",
             Arc::new({
                 let mut schema = JsonMap::new();
                 schema.insert("type".into(), json!("object"));
@@ -1020,13 +1172,13 @@ pub(crate) fn research_tools() -> Vec<Tool> {
                         },
                         "action": {
                             "type": "string",
-                            "enum": ["track", "forward", "backward"],
+                            "enum": ["track"],
                             "default": "track",
-                            "description": "Action: 'track' to monitor, 'forward' for citing papers, 'backward' for referenced papers"
+                            "description": "Action: 'track' records the paper"
                         }
                     }),
                 );
-                schema.insert("required".into(), json!(["paper_id"]));
+                schema.insert("required".into(), json!(["paper_id", "title"]));
                 schema.insert("additionalProperties".into(), json!(false));
                 schema
             }),
@@ -1084,6 +1236,7 @@ pub fn all_tools() -> Vec<Tool> {
     tools.extend(metrics_tools());
     tools.extend(trace_tools());
     tools.extend(intelligence_tools());
+    tools.extend(marketplace_tools());
     tools.extend(research_tools());
     tools
 }
@@ -1093,25 +1246,34 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_all_tools_returns_expected_count() {
-        let tools = all_tools();
-        // 11 sync + 3 validation + 1 dependency + 1 recommend + 1 metrics + 4 trace + 6 intelligence + 9 research = 36 tools
-        assert_eq!(tools.len(), 36);
-    }
-
-    #[test]
     fn test_research_tools_count() {
         assert_eq!(research_tools().len(), 9);
     }
 
+    /// Clients decide from these whether to ask the user first.
     #[test]
-    fn test_intelligence_tools_count() {
-        assert_eq!(intelligence_tools().len(), 6);
+    fn only_the_marketplace_tools_that_write_say_so() {
+        let writes: Vec<String> = marketplace_tools()
+            .iter()
+            .filter(|t| t.annotations.as_ref().unwrap().read_only_hint != Some(true))
+            .map(|t| t.name.to_string())
+            .collect();
+        assert_eq!(writes, ["install-skill", "publish-skill"]);
     }
 
+    /// Adding one decides whose skills are trusted, so it is the user's.
     #[test]
-    fn test_recommend_tools_count() {
-        assert_eq!(recommend_tools().len(), 1);
+    fn no_tool_changes_the_list_of_marketplaces() {
+        for tool in all_tools() {
+            let is_change = ["add-", "remove-", "create-"]
+                .iter()
+                .any(|verb| tool.name.starts_with(verb));
+            assert!(
+                !(is_change && tool.name.contains("marketplace")),
+                "{}",
+                tool.name
+            );
+        }
     }
 
     /// Each one-peer sync tool offers only the platforms its handler accepts.
@@ -1131,31 +1293,6 @@ mod tests {
     }
 
     #[test]
-    fn test_sync_tools_count() {
-        assert_eq!(sync_tools().len(), 11);
-    }
-
-    #[test]
-    fn test_validation_tools_count() {
-        assert_eq!(validation_tools().len(), 3);
-    }
-
-    #[test]
-    fn test_dependency_tools_count() {
-        assert_eq!(dependency_tools().len(), 1);
-    }
-
-    #[test]
-    fn test_metrics_tools_count() {
-        assert_eq!(metrics_tools().len(), 1);
-    }
-
-    #[test]
-    fn test_trace_tools_count() {
-        assert_eq!(trace_tools().len(), 4);
-    }
-
-    #[test]
     fn every_input_schema_declares_an_object_type() {
         // Codex rejects a tool whose input schema has no `type` during its
         // MCP -> OpenAI conversion ("missing field `type`").
@@ -1170,8 +1307,8 @@ mod tests {
     }
 
     /// The builder rewrite defaults every optional field to `None`, so a
-    /// dropped `.with_title(..)` or `.with_annotations(..)` would pass the
-    /// count tests above while silently degrading the client-facing listing.
+    /// dropped `.with_title(..)` or `.with_annotations(..)` would still compile
+    /// while silently degrading the client-facing listing.
     #[test]
     fn every_tool_carries_title_and_annotations() {
         for tool in all_tools() {
@@ -1185,8 +1322,8 @@ mod tests {
     }
 
     /// The client-facing listing, in order, as it was before the definitions
-    /// moved onto the `tool` helper. The counts above would survive a mistyped
-    /// name or a title landing in the description slot, so pin the table.
+    /// moved onto the `tool` helper. A mistyped name or a title landing in the
+    /// description slot still compiles, so pin the table.
     const EXPECTED_LISTING: &[(&str, &str, bool)] = &[
         (
             "sync-from-claude",
@@ -1243,6 +1380,16 @@ mod tests {
         ("create-skill", "Create a new skill", false),
         ("search-skills-github", "Search GitHub for skills", false),
         ("search-skills-fuzzy", "Search installed skills", false),
+        ("list-marketplaces", "List skill marketplaces", false),
+        ("search-marketplace", "Search skill marketplaces", false),
+        ("preview-skill", "Preview a marketplace skill", false),
+        ("install-skill", "Install a marketplace skill", false),
+        (
+            "outdated-skills",
+            "Check installed marketplace skills",
+            false,
+        ),
+        ("publish-skill", "Add a skill to a marketplace", false),
         ("search-papers", "Search academic papers", false),
         ("search-discussions", "Search community discussions", false),
         ("resolve-doi", "Resolve DOI metadata", false),
@@ -1402,6 +1549,18 @@ mod tests {
             "search-skills-fuzzy",
             &["query", "threshold", "limit", "include_description"],
         ),
+        ("list-marketplaces", &[]),
+        (
+            "search-marketplace",
+            &["query", "marketplace", "category", "limit"],
+        ),
+        ("preview-skill", &["skill", "version", "targets"]),
+        ("install-skill", &["skill", "version", "targets", "sha256"]),
+        ("outdated-skills", &[]),
+        (
+            "publish-skill",
+            &["skill_dir", "marketplace", "repo", "version", "dry_run"],
+        ),
         ("search-papers", &["query", "limit", "sources"]),
         ("search-discussions", &["query", "limit"]),
         ("resolve-doi", &["doi"]),
@@ -1456,15 +1615,5 @@ mod tests {
         names.sort_unstable();
         names.dedup();
         assert_eq!(names.len(), total, "duplicate tool names: {names:?}");
-    }
-
-    #[test]
-    fn test_tool_names_are_unique() {
-        let tools = all_tools();
-        let names: Vec<_> = tools.iter().map(|t| t.name.as_ref()).collect();
-        let mut unique_names = names.clone();
-        unique_names.sort();
-        unique_names.dedup();
-        assert_eq!(names.len(), unique_names.len(), "Tool names must be unique");
     }
 }

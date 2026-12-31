@@ -2,55 +2,24 @@
 
 use super::paths::{agents_dir, instructions_dir};
 use super::utils::transform_agent_for_copilot;
-use crate::adapters::utils::{hash_content, is_hidden_path, sanitize_name_segments};
-use crate::common::{Command, ContentFormat};
+use crate::adapters::utils::{
+    item_command, item_files, read_command, read_item_file, sanitize_name_segments,
+};
+use crate::common::Command;
 use crate::report::WriteReport;
 use crate::Result;
 use anyhow::Context;
 use std::path::Path;
-use tracing::warn;
-use walkdir::WalkDir;
 
 /// Reads agents from the agents directory.
 pub fn read_agents(root: &Path) -> Result<Vec<Command>> {
     let agents_dir = agents_dir(root);
-    if !agents_dir.exists() {
-        return Ok(Vec::new());
-    }
-
     let mut agents = Vec::new();
-
-    for entry in WalkDir::new(&agents_dir)
-        .min_depth(1)
-        .max_depth(1) // Flat directory structure for Copilot agents
-        .follow_links(false)
-    {
-        let entry = match entry {
-            Ok(e) => e,
-            Err(e) => {
-                warn!(
-                    path = ?e.path(),
-                    error = %e,
-                    "Failed to read directory entry while scanning agents"
-                );
-                continue;
-            }
-        };
-        let path = entry.path();
-
-        // `file_type` does not follow links: a linked file could be any file
-        // on disk, and it would be copied into every other tool.
-        if !entry.file_type().is_file() {
-            continue;
-        }
-
+    // Copilot's agents directory is flat.
+    for path in item_files(&agents_dir, 1) {
         // Copilot agents are *.agent.md or *.md files
         let file_name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
         if !file_name.ends_with(".md") {
-            continue;
-        }
-
-        if is_hidden_path(path.strip_prefix(&agents_dir).unwrap_or(path)) {
             continue;
         }
 
@@ -66,21 +35,7 @@ pub fn read_agents(root: &Path) -> Result<Vec<Command>> {
                 .to_string()
         };
 
-        let Some((content, modified)) = crate::adapters::utils::read_item_file(path) else {
-            continue;
-        };
-        let hash = hash_content(&content);
-
-        agents.push(Command {
-            name,
-            content,
-            source_path: path.to_path_buf(),
-            modified,
-            hash,
-            modules: Vec::new(),
-            content_format: ContentFormat::default(),
-            plugin_origin: None,
-        });
+        agents.extend(read_command(name, &path));
     }
 
     Ok(agents)
@@ -118,43 +73,12 @@ pub fn write_agents(root: &Path, agents: &[Command]) -> Result<WriteReport> {
 /// Reads instructions from the instructions directory.
 pub fn read_instructions(root: &Path) -> Result<Vec<Command>> {
     let dir = instructions_dir(root);
-    if !dir.exists() {
-        return Ok(Vec::new());
-    }
-
     let mut instructions = Vec::new();
-    for entry in WalkDir::new(&dir)
-        .min_depth(1)
-        // Copilot CLI loads `instructions/**/*.instructions.md`.
-        .max_depth(8)
-        .follow_links(false)
-    {
-        let entry = match entry {
-            Ok(e) => e,
-            Err(e) => {
-                warn!(
-                    path = ?e.path(),
-                    error = %e,
-                    "Failed to read directory entry while scanning instructions"
-                );
-                continue;
-            }
-        };
-        let path = entry.path();
-
-        // `file_type` does not follow links: a linked file could be any file
-        // on disk, and it would be copied into every other tool.
-        if !entry.file_type().is_file() {
-            continue;
-        }
-
+    // Copilot CLI loads `instructions/**/*.instructions.md`.
+    for path in item_files(&dir, 8) {
         // Copilot instructions are *.instructions.md files
         let file_name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
         if !file_name.ends_with(".instructions.md") {
-            continue;
-        }
-
-        if is_hidden_path(path.strip_prefix(&dir).unwrap_or(path)) {
             continue;
         }
 
@@ -170,23 +94,12 @@ pub fn read_instructions(root: &Path) -> Result<Vec<Command>> {
             continue;
         };
 
-        let Some((content, modified)) = crate::adapters::utils::read_item_file(path) else {
+        let Some((content, modified)) = read_item_file(&path) else {
             continue;
         };
         // Copilot scopes with `applyTo`; the other tools call it `globs`.
         let content = rename_frontmatter_key(content, "applyTo", "globs");
-        let hash = hash_content(&content);
-
-        instructions.push(Command {
-            name,
-            content,
-            source_path: path.to_path_buf(),
-            modified,
-            hash,
-            modules: Vec::new(),
-            content_format: ContentFormat::default(),
-            plugin_origin: None,
-        });
+        instructions.push(item_command(name, &path, content, modified));
     }
 
     Ok(instructions)
@@ -245,16 +158,4 @@ fn rename_frontmatter_key(content: Vec<u8>, from: &str, to: &str) -> Vec<u8> {
         })
         .collect();
     format!("---\n{}{}", renamed.join("\n"), &rest[end..]).into_bytes()
-}
-
-/// Reads hooks - Copilot does not support hooks.
-pub fn read_hooks(_root: &Path) -> Result<Vec<Command>> {
-    // Copilot does not support hooks
-    Ok(Vec::new())
-}
-
-/// Writes hooks - Copilot does not support hooks.
-pub fn write_hooks(_root: &Path, _hooks: &[Command]) -> Result<WriteReport> {
-    // Copilot does not support hooks
-    Ok(WriteReport::default())
 }

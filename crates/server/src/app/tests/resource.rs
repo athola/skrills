@@ -1,6 +1,7 @@
 //! Resource tests - Resource reading with dependency resolution
 
 use super::super::*;
+use super::{args, service_with_skills};
 use serde_json::json;
 use skrills_discovery::SkillRoot;
 use std::time::Duration;
@@ -8,47 +9,30 @@ use tempfile::tempdir;
 
 #[test]
 fn test_read_resource_without_resolve() {
-    let temp = tempdir().expect("create temp directory");
-    let skills_dir = temp.path().join("skills");
-    fs::create_dir_all(&skills_dir).expect("create skills directory");
-
-    // Create skill A (depends on B)
-    let skill_a_dir = skills_dir.join("skill-a");
-    fs::create_dir_all(&skill_a_dir).expect("create skill-a directory");
-    fs::write(
-        skill_a_dir.join("SKILL.md"),
-        r#"---
+    let (_temp, service) = service_with_skills(&[
+        // Create skill A (depends on B)
+        (
+            "skill-a",
+            r#"---
 name: skill-a
 description: Skill A depends on B
 ---
 # Skill A
 See [skill-b](../skill-b/SKILL.md) for details.
 "#,
-    )
-    .expect("write skill-a");
-
-    // Create skill B (no dependencies)
-    let skill_b_dir = skills_dir.join("skill-b");
-    fs::create_dir_all(&skill_b_dir).expect("create skill-b directory");
-    fs::write(
-        skill_b_dir.join("SKILL.md"),
-        r#"---
+        ),
+        // Create skill B (no dependencies)
+        (
+            "skill-b",
+            r#"---
 name: skill-b
 description: Skill B
 ---
 # Skill B
 Base skill.
 "#,
-    )
-    .expect("write skill-b");
-
-    let roots = vec![SkillRoot {
-        root: skills_dir.clone(),
-        source: skrills_discovery::SkillSource::Extra(0),
-    }];
-
-    let service = SkillService::new_with_roots_for_test(roots, Duration::from_secs(60))
-        .expect("create skill service");
+        ),
+    ]);
 
     // Test reading without resolve param
     let skill_a_uri = "skill://skrills/extra0/skill-a/SKILL.md";
@@ -137,77 +121,52 @@ fn listed_and_read_skill_carry_source_metadata() {
 
 #[test]
 fn test_read_resource_with_resolve_true() {
-    let temp = tempdir().expect("create temp directory");
-    let skills_dir = temp.path().join("skills");
-    fs::create_dir_all(&skills_dir).expect("create skills directory");
-
-    // Create skill A (depends on B and C)
-    let skill_a_dir = skills_dir.join("skill-a");
-    fs::create_dir_all(&skill_a_dir).expect("create skill-a directory");
-    fs::write(
-        skill_a_dir.join("SKILL.md"),
-        r#"---
+    let (_temp, service) = service_with_skills(&[
+        // Create skill A (depends on B and C)
+        (
+            "skill-a",
+            r#"---
 name: skill-a
 description: Skill A depends on B and C
 ---
 # Skill A
 See [skill-b](../skill-b/SKILL.md) and [skill-c](../skill-c/SKILL.md).
 "#,
-    )
-    .expect("write skill-a");
-
-    // Create skill B (depends on D)
-    let skill_b_dir = skills_dir.join("skill-b");
-    fs::create_dir_all(&skill_b_dir).expect("create skill-b directory");
-    fs::write(
-        skill_b_dir.join("SKILL.md"),
-        r#"---
+        ),
+        // Create skill B (depends on D)
+        (
+            "skill-b",
+            r#"---
 name: skill-b
 description: Skill B depends on D
 ---
 # Skill B
 Uses [skill-d](../skill-d/SKILL.md).
 "#,
-    )
-    .expect("write skill-b");
-
-    // Create skill C (depends on D)
-    let skill_c_dir = skills_dir.join("skill-c");
-    fs::create_dir_all(&skill_c_dir).expect("create skill-c directory");
-    fs::write(
-        skill_c_dir.join("SKILL.md"),
-        r#"---
+        ),
+        // Create skill C (depends on D)
+        (
+            "skill-c",
+            r#"---
 name: skill-c
 description: Skill C depends on D
 ---
 # Skill C
 Also uses [skill-d](../skill-d/SKILL.md).
 "#,
-    )
-    .expect("write skill-c");
-
-    // Create skill D (no dependencies)
-    let skill_d_dir = skills_dir.join("skill-d");
-    fs::create_dir_all(&skill_d_dir).expect("create skill-d directory");
-    fs::write(
-        skill_d_dir.join("SKILL.md"),
-        r#"---
+        ),
+        // Create skill D (no dependencies)
+        (
+            "skill-d",
+            r#"---
 name: skill-d
 description: Skill D
 ---
 # Skill D
 Base skill.
 "#,
-    )
-    .expect("write skill-d");
-
-    let roots = vec![SkillRoot {
-        root: skills_dir.clone(),
-        source: skrills_discovery::SkillSource::Extra(0),
-    }];
-
-    let service = SkillService::new_with_roots_for_test(roots, Duration::from_secs(60))
-        .expect("create skill service");
+        ),
+    ]);
 
     // Test reading with resolve=true
     let skill_a_uri = "skill://skrills/extra0/skill-a/SKILL.md?resolve=true";
@@ -260,45 +219,29 @@ Base skill.
 
 #[test]
 fn test_read_resource_with_resolve_false() {
-    let temp = tempdir().unwrap();
-    let skills_dir = temp.path().join("skills");
-    fs::create_dir_all(&skills_dir).unwrap();
-
-    // Create skill A (depends on B)
-    let skill_a_dir = skills_dir.join("skill-a");
-    fs::create_dir_all(&skill_a_dir).unwrap();
-    fs::write(
-        skill_a_dir.join("SKILL.md"),
-        r#"---
+    let (_temp, service) = service_with_skills(&[
+        // Create skill A (depends on B)
+        (
+            "skill-a",
+            r#"---
 name: skill-a
 description: Skill A depends on B
 ---
 # Skill A
 See [skill-b](../skill-b/SKILL.md).
 "#,
-    )
-    .unwrap();
-
-    // Create skill B
-    let skill_b_dir = skills_dir.join("skill-b");
-    fs::create_dir_all(&skill_b_dir).unwrap();
-    fs::write(
-        skill_b_dir.join("SKILL.md"),
-        r#"---
+        ),
+        // Create skill B
+        (
+            "skill-b",
+            r#"---
 name: skill-b
 description: Skill B
 ---
 # Skill B
 "#,
-    )
-    .unwrap();
-
-    let roots = vec![SkillRoot {
-        root: skills_dir.clone(),
-        source: skrills_discovery::SkillSource::Extra(0),
-    }];
-
-    let service = SkillService::new_with_roots_for_test(roots, Duration::from_secs(60)).unwrap();
+        ),
+    ]);
 
     // Test reading with resolve=false (explicit)
     let skill_a_uri = "skill://skrills/extra0/skill-a/SKILL.md?resolve=false";
@@ -363,31 +306,18 @@ fn test_parse_uri_with_query() {
 /// THEN it should return an error indicating the skill was not found
 #[test]
 fn test_recommend_skills_uri_not_found_returns_error() {
-    let temp = tempdir().unwrap();
-    let skills_dir = temp.path().join("skills");
-    fs::create_dir_all(&skills_dir).unwrap();
-
-    // Create a valid skill
-    let skill_a_dir = skills_dir.join("skill-a");
-    fs::create_dir_all(&skill_a_dir).unwrap();
-    fs::write(
-        skill_a_dir.join("SKILL.md"),
-        r#"---
+    let (_temp, service) = service_with_skills(&[
+        // Create a valid skill
+        (
+            "skill-a",
+            r#"---
 name: skill-a
 description: Skill A
 ---
 # Skill A
 "#,
-    )
-    .unwrap();
-
-    let roots = vec![SkillRoot {
-        root: skills_dir.clone(),
-        source: skrills_discovery::SkillSource::Extra(0),
-    }];
-
-    let service = SkillService::new_with_roots_for_test(roots, Duration::from_secs(60)).unwrap();
-    service.invalidate_cache().unwrap();
+        ),
+    ]);
 
     // Try to get recommendations for non-existent skill
     let result = service.recommend_skills("skill://skrills/extra0/nonexistent/SKILL.md", 10, false);
@@ -407,61 +337,40 @@ description: Skill A
 /// THEN it should return recommendations including dependencies, dependents, and siblings
 #[test]
 fn test_recommend_skills_returns_dependencies_and_dependents() {
-    let temp = tempdir().unwrap();
-    let skills_dir = temp.path().join("skills");
-    fs::create_dir_all(&skills_dir).unwrap();
-
-    // Create skill A (depends on B)
-    let skill_a_dir = skills_dir.join("skill-a");
-    fs::create_dir_all(&skill_a_dir).unwrap();
-    fs::write(
-        skill_a_dir.join("SKILL.md"),
-        r#"---
+    let (_temp, service) = service_with_skills(&[
+        // Create skill A (depends on B)
+        (
+            "skill-a",
+            r#"---
 name: skill-a
 description: Skill A depends on B
 ---
 # Skill A
 See [skill-b](../skill-b/SKILL.md).
 "#,
-    )
-    .unwrap();
-
-    // Create skill B (depends on C)
-    let skill_b_dir = skills_dir.join("skill-b");
-    fs::create_dir_all(&skill_b_dir).unwrap();
-    fs::write(
-        skill_b_dir.join("SKILL.md"),
-        r#"---
+        ),
+        // Create skill B (depends on C)
+        (
+            "skill-b",
+            r#"---
 name: skill-b
 description: Skill B depends on C
 ---
 # Skill B
 Uses [skill-c](../skill-c/SKILL.md).
 "#,
-    )
-    .unwrap();
-
-    // Create skill C (no dependencies)
-    let skill_c_dir = skills_dir.join("skill-c");
-    fs::create_dir_all(&skill_c_dir).unwrap();
-    fs::write(
-        skill_c_dir.join("SKILL.md"),
-        r#"---
+        ),
+        // Create skill C (no dependencies)
+        (
+            "skill-c",
+            r#"---
 name: skill-c
 description: Skill C
 ---
 # Skill C
 "#,
-    )
-    .unwrap();
-
-    let roots = vec![SkillRoot {
-        root: skills_dir.clone(),
-        source: skrills_discovery::SkillSource::Extra(0),
-    }];
-
-    let service = SkillService::new_with_roots_for_test(roots, Duration::from_secs(60)).unwrap();
-    service.invalidate_cache().unwrap();
+        ),
+    ]);
 
     // Get recommendations for skill-b (has both dependency and dependent)
     let result = service
@@ -493,16 +402,11 @@ description: Skill C
 /// THEN it should include quality scores in recommendations
 #[test]
 fn test_recommend_skills_includes_quality_scores_when_requested() {
-    let temp = tempdir().unwrap();
-    let skills_dir = temp.path().join("skills");
-    fs::create_dir_all(&skills_dir).unwrap();
-
-    // Create skill A (depends on B)
-    let skill_a_dir = skills_dir.join("skill-a");
-    fs::create_dir_all(&skill_a_dir).unwrap();
-    fs::write(
-        skill_a_dir.join("SKILL.md"),
-        r#"---
+    let (_temp, service) = service_with_skills(&[
+        // Create skill A (depends on B)
+        (
+            "skill-a",
+            r#"---
 name: skill-a
 description: A high-quality skill with proper documentation
 ---
@@ -512,15 +416,11 @@ This is a well-documented skill that follows best practices.
 
 See [skill-b](../skill-b/SKILL.md) for more.
 "#,
-    )
-    .unwrap();
-
-    // Create skill B
-    let skill_b_dir = skills_dir.join("skill-b");
-    fs::create_dir_all(&skill_b_dir).unwrap();
-    fs::write(
-        skill_b_dir.join("SKILL.md"),
-        r#"---
+        ),
+        // Create skill B
+        (
+            "skill-b",
+            r#"---
 name: skill-b
 description: Another well-documented skill
 ---
@@ -528,16 +428,8 @@ description: Another well-documented skill
 
 This skill is also well-documented.
 "#,
-    )
-    .unwrap();
-
-    let roots = vec![SkillRoot {
-        root: skills_dir.clone(),
-        source: skrills_discovery::SkillSource::Extra(0),
-    }];
-
-    let service = SkillService::new_with_roots_for_test(roots, Duration::from_secs(60)).unwrap();
-    service.invalidate_cache().unwrap();
+        ),
+    ]);
 
     // Get recommendations with quality scoring
     let result = service
@@ -567,61 +459,40 @@ This skill is also well-documented.
 /// THEN it should include sibling skills in recommendations
 #[test]
 fn test_recommend_skills_finds_siblings_with_shared_dependencies() {
-    let temp = tempdir().unwrap();
-    let skills_dir = temp.path().join("skills");
-    fs::create_dir_all(&skills_dir).unwrap();
-
-    // Create common dependency (skill-d)
-    let skill_d_dir = skills_dir.join("skill-d");
-    fs::create_dir_all(&skill_d_dir).unwrap();
-    fs::write(
-        skill_d_dir.join("SKILL.md"),
-        r#"---
+    let (_temp, service) = service_with_skills(&[
+        // Create common dependency (skill-d)
+        (
+            "skill-d",
+            r#"---
 name: skill-d
 description: Common dependency
 ---
 # Skill D
 "#,
-    )
-    .unwrap();
-
-    // Create skill A (depends on D)
-    let skill_a_dir = skills_dir.join("skill-a");
-    fs::create_dir_all(&skill_a_dir).unwrap();
-    fs::write(
-        skill_a_dir.join("SKILL.md"),
-        r#"---
+        ),
+        // Create skill A (depends on D)
+        (
+            "skill-a",
+            r#"---
 name: skill-a
 description: Skill A
 ---
 # Skill A
 Uses [skill-d](../skill-d/SKILL.md).
 "#,
-    )
-    .unwrap();
-
-    // Create skill B (also depends on D - making it a sibling of A)
-    let skill_b_dir = skills_dir.join("skill-b");
-    fs::create_dir_all(&skill_b_dir).unwrap();
-    fs::write(
-        skill_b_dir.join("SKILL.md"),
-        r#"---
+        ),
+        // Create skill B (also depends on D - making it a sibling of A)
+        (
+            "skill-b",
+            r#"---
 name: skill-b
 description: Skill B
 ---
 # Skill B
 Also uses [skill-d](../skill-d/SKILL.md).
 "#,
-    )
-    .unwrap();
-
-    let roots = vec![SkillRoot {
-        root: skills_dir.clone(),
-        source: skrills_discovery::SkillSource::Extra(0),
-    }];
-
-    let service = SkillService::new_with_roots_for_test(roots, Duration::from_secs(60)).unwrap();
-    service.invalidate_cache().unwrap();
+        ),
+    ]);
 
     // Get recommendations for skill-a
     let result = service
@@ -659,17 +530,12 @@ async fn sync_all_tool_reports_an_unwritable_codex_config() {
 
     let service = SkillService::new_with_ttl(vec![], Duration::from_secs(1)).unwrap();
     let result = service
-        .sync_all_tool(
-            json!({
-                "from": "claude",
-                "to": "codex",
-                "dry_run": false,
-                "skip_existing_commands": true
-            })
-            .as_object()
-            .cloned()
-            .unwrap(),
-        )
+        .sync_all_tool(args(json!({
+            "from": "claude",
+            "to": "codex",
+            "dry_run": false,
+            "skip_existing_commands": true
+        })))
         .unwrap();
 
     assert_eq!(
@@ -702,16 +568,11 @@ async fn sync_all_tool_syncs_skills_into_codex_skills_root() {
 
     let service = SkillService::new_with_ttl(vec![], Duration::from_secs(1)).unwrap();
     let _ = service
-        .sync_all_tool(
-            json!({
-                "from": "claude",
-                "dry_run": false,
-                "skip_existing_commands": true
-            })
-            .as_object()
-            .cloned()
-            .unwrap(),
-        )
+        .sync_all_tool(args(json!({
+            "from": "claude",
+            "dry_run": false,
+            "skip_existing_commands": true
+        })))
         .unwrap();
 
     // Codex loads user skills from ~/.agents/skills, one level deep.
@@ -775,7 +636,6 @@ fn sync_tools_leave_out_the_plugins_the_environment_excludes() {
     let _excluded =
         crate::test_support::set_env_var("SKRILLS_EXCLUDE_PLUGINS", Some("other, dropped"));
     let service = SkillService::new_with_ttl(vec![], Duration::from_secs(1)).unwrap();
-    let args = |value: serde_json::Value| value.as_object().cloned().unwrap();
     let mirrored = |plugin: &str| home.join(".cursor/plugins/local").join(plugin).exists();
 
     type Tool<'a> = Box<dyn Fn() + 'a>;

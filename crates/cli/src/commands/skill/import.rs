@@ -1,25 +1,10 @@
 use anyhow::{bail, Context, Result};
+use skrills_marketplace::user_skills_dir;
 use std::path::{Path, PathBuf};
 
 use crate::cli::{OutputFormat, Platform};
 
 use super::ImportResult;
-
-/// The directory a CLI loads skills from, where an import lands.
-///
-/// Claude and Codex use `~/.claude/skills` and `~/.agents/skills`, where
-/// `create-skill` writes too. Copilot and
-/// Cursor resolve through their sync adapters, as `sync-status` does, so a
-/// Copilot import lands in the XDG directory when that is where Copilot
-/// lives rather than in a hard-coded `~/.copilot/skills`.
-fn import_target_dir(target: Platform, home: &Path) -> PathBuf {
-    match target {
-        Platform::Claude | Platform::Codex => {
-            crate::commands::skill_templates::default_target_dir(home, target)
-        }
-        other => crate::commands::sync::source_skill_root(other, home),
-    }
-}
 
 /// The skill file and name behind `source`: a `SKILL.md`, a directory that
 /// holds one, or any other markdown file. A `SKILL.md` takes its directory's
@@ -157,7 +142,7 @@ pub(crate) fn handle_skill_import_command(
     format: OutputFormat,
 ) -> Result<()> {
     let home = skrills_state::home_dir()?;
-    let target_dir = import_target_dir(target, &home);
+    let target_dir = user_skills_dir(&home, target);
 
     let (source_path, skill_name) = resolve_source(&source)?;
     let skill_content = std::fs::read_to_string(&source_path)
@@ -520,9 +505,9 @@ mod tests {
                 .join("skills")
         };
         assert!(expected.starts_with(&xdg), "{expected:?}");
-        assert_eq!(import_target_dir(Platform::Copilot, home.path()), expected);
+        assert_eq!(user_skills_dir(home.path(), Platform::Copilot), expected);
         assert_eq!(
-            import_target_dir(Platform::Claude, home.path()),
+            user_skills_dir(home.path(), Platform::Claude),
             home.path().join(".claude/skills")
         );
     }
@@ -594,7 +579,7 @@ mod tests {
     fn codex_imports_land_where_codex_loads_skills() {
         let home = Path::new("/h");
         assert_eq!(
-            import_target_dir(Platform::Codex, home),
+            user_skills_dir(home, Platform::Codex),
             home.join(".agents/skills")
         );
     }

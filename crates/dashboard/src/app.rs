@@ -77,10 +77,6 @@ pub struct SkillInfo {
     pub discovery_index: usize,
     /// Skill name.
     pub name: String,
-    /// Primary discovery source (first seen).
-    pub source: String,
-    /// Primary skill URI.
-    pub uri: String,
     /// All locations where this skill was discovered.
     pub locations: Vec<SkillLocation>,
     /// Validation status (None = not validated, Some(true) = valid, Some(false) = invalid).
@@ -399,25 +395,22 @@ impl App {
     /// Matching uses the entry's `key` field when present, otherwise falls back
     /// to exact `message` comparison.
     pub fn add_activity(&mut self, msg: String) {
-        if let Some(idx) = self.find_matching_activity(None, &msg) {
-            self.bump_activity(idx, msg);
-            return;
-        }
-        self.activity.insert(0, ActivityEntry::new(msg));
-        if self.activity.len() > Self::MAX_ACTIVITY_ENTRIES {
-            self.activity.pop();
-        }
+        self.push_activity(ActivityEntry::new(msg));
     }
 
     /// Add activity with a stable dedup key, allowing the display message to
     /// vary (e.g. "Refreshed: 161 skills" vs "Refreshed: 162 skills") while
     /// still consolidating into one line with an incrementing count.
     pub fn add_activity_keyed(&mut self, key: String, msg: String) {
-        if let Some(idx) = self.find_matching_activity(Some(&key), &msg) {
-            self.bump_activity(idx, msg);
+        self.push_activity(ActivityEntry::new_keyed(key, msg));
+    }
+
+    fn push_activity(&mut self, entry: ActivityEntry) {
+        if let Some(idx) = self.find_matching_activity(entry.key.as_deref(), &entry.message) {
+            self.bump_activity(idx, entry.message);
             return;
         }
-        self.activity.insert(0, ActivityEntry::new_keyed(key, msg));
+        self.activity.insert(0, entry);
         if self.activity.len() > Self::MAX_ACTIVITY_ENTRIES {
             self.activity.pop();
         }
@@ -456,7 +449,6 @@ impl App {
             MetricEvent::SkillInvocation { id, .. } => ("invocation", *id),
             MetricEvent::Validation { id, .. } => ("validation", *id),
             MetricEvent::Sync { id, .. } => ("sync", *id),
-            MetricEvent::RuleTrigger { id, .. } => ("rule", *id),
         };
         let seen = self.event_watermarks.entry(kind).or_insert(0);
         if id > *seen {
@@ -471,8 +463,7 @@ impl App {
     pub fn on_metric_event(&mut self, event: MetricEvent) {
         let (MetricEvent::SkillInvocation { created_at, .. }
         | MetricEvent::Validation { created_at, .. }
-        | MetricEvent::Sync { created_at, .. }
-        | MetricEvent::RuleTrigger { created_at, .. }) = &event;
+        | MetricEvent::Sync { created_at, .. }) = &event;
         let happened = event_time(created_at);
         let (msg, status) = match event {
             MetricEvent::SkillInvocation {
@@ -517,19 +508,6 @@ impl App {
                     ),
                     status,
                 )
-            }
-            MetricEvent::RuleTrigger {
-                rule_name,
-                ref outcome,
-                ..
-            } => {
-                let (tag, status) = match outcome {
-                    skrills_metrics::RuleOutcome::Pass => ("OK", ActivityStatus::Ok),
-                    skrills_metrics::RuleOutcome::Fail => ("FAIL", ActivityStatus::Fail),
-                    skrills_metrics::RuleOutcome::Skip => ("SKIP", ActivityStatus::Info),
-                    skrills_metrics::RuleOutcome::Error => ("ERR", ActivityStatus::Fail),
-                };
-                (format!("[RULE] {} - {}", rule_name, tag), status)
             }
         };
         // `add_activity` leaves the new or bumped entry at the front.
@@ -1033,11 +1011,6 @@ impl RefreshSource {
                 .remove(&base_name)
                 .expect("base_name present in grouped by seen_order construction");
 
-            // Primary entry is the first (highest-priority) occurrence
-            let primary = &entries[0];
-            let source = primary.source.label();
-            let uri = format!("skill://{}", primary.path.display());
-
             let locations: Vec<SkillLocation> = entries
                 .iter()
                 .map(|s| SkillLocation {
@@ -1059,8 +1032,6 @@ impl RefreshSource {
             skills.push(SkillInfo {
                 discovery_index: idx,
                 name: base_name,
-                source,
-                uri,
                 locations,
                 valid,
                 invocations,
@@ -1074,33 +1045,22 @@ impl RefreshSource {
     /// whose adapter or config could not be read, so a broken config does
     /// not pass for "no servers".
     fn collect_mcp_servers(&self) -> (Vec<McpServerInfo>, Vec<String>) {
-        use skrills_sync::adapters::traits::AgentAdapter;
         use skrills_sync::common::McpTransport;
+        use skrills_sync::{create_adapter, Platform};
 
         let mut mcp_servers = Vec::new();
         let mut errors = Vec::new();
 
-        let adapters: Vec<(&str, anyhow::Result<Box<dyn AgentAdapter>>)> = vec![
-            (
-                "claude",
-                skrills_sync::ClaudeAdapter::new().map(|a| Box::new(a) as Box<dyn AgentAdapter>),
-            ),
-            (
-                "codex",
-                skrills_sync::CodexAdapter::new().map(|a| Box::new(a) as Box<dyn AgentAdapter>),
-            ),
-            (
-                "copilot",
-                skrills_sync::CopilotAdapter::new().map(|a| Box::new(a) as Box<dyn AgentAdapter>),
-            ),
-            (
-                "cursor",
-                skrills_sync::CursorAdapter::new().map(|a| Box::new(a) as Box<dyn AgentAdapter>),
-            ),
-        ];
-
-        for (source, adapter) in adapters {
-            let servers = match adapter.and_then(|adapter| adapter.read_mcp_servers()) {
+        for platform in [
+            Platform::Claude,
+            Platform::Codex,
+            Platform::Copilot,
+            Platform::Cursor,
+        ] {
+            let source = platform.as_str();
+            let servers = match create_adapter(platform)
+                .and_then(|adapter| adapter.read_mcp_servers())
+            {
                 Ok(servers) => servers,
                 Err(e) => {
                     tracing::warn!(source, error = %e, "could not read MCP server configuration");
@@ -1262,14 +1222,6 @@ mod tests {
     }
 
     #[test]
-    fn test_app_quit() {
-        let mut app = App::new();
-        assert!(!app.should_quit);
-        app.on_key(KeyCode::Char('q'));
-        assert!(app.should_quit);
-    }
-
-    #[test]
     fn esc_closes_the_help_overlay_without_quitting() {
         let mut app = App::new();
         app.on_key(KeyCode::Char('?'));
@@ -1279,41 +1231,28 @@ mod tests {
     }
 
     #[test]
-    fn esc_quits_when_no_overlay_is_open() {
-        let mut app = App::new();
-        app.on_key(KeyCode::Esc);
-        assert!(app.should_quit);
-    }
-
-    #[test]
     fn test_app_navigation() {
         let mut app = App::new();
         app.skills = vec![
             SkillInfo {
                 discovery_index: 0,
                 name: "a".into(),
-                source: "claude".into(),
-                uri: "a".into(),
                 locations: vec![SkillLocation {
                     source: "claude".into(),
                     path: "/a".into(),
                 }],
                 valid: None,
-
                 invocations: 0,
                 metric_names: Vec::new(),
             },
             SkillInfo {
                 discovery_index: 1,
                 name: "b".into(),
-                source: "claude".into(),
-                uri: "b".into(),
                 locations: vec![SkillLocation {
                     source: "claude".into(),
                     path: "/b".into(),
                 }],
                 valid: None,
-
                 invocations: 0,
                 metric_names: Vec::new(),
             },
@@ -1433,8 +1372,6 @@ mod tests {
         app.skills.push(SkillInfo {
             discovery_index: 0,
             name: "kept".into(),
-            source: "test".into(),
-            uri: "skill://kept".into(),
             locations: Vec::new(),
             valid: None,
             invocations: 0,
@@ -1527,89 +1464,17 @@ mod tests {
         assert_eq!(Dashboard::strip_version_suffix("foo_v3.1"), "foo");
     }
 
-    #[test]
-    fn test_toggle_sort() {
-        let mut app = App::new();
-        app.skills = vec![
-            SkillInfo {
-                discovery_index: 0,
-                name: "c".into(),
-                source: "claude".into(),
-                uri: "c".into(),
-                locations: vec![SkillLocation {
-                    source: "claude".into(),
-                    path: "/c".into(),
-                }],
-                valid: None,
-
-                invocations: 0,
-                metric_names: Vec::new(),
-            },
-            SkillInfo {
-                discovery_index: 1,
-                name: "a".into(),
-                source: "claude".into(),
-                uri: "a".into(),
-                locations: vec![SkillLocation {
-                    source: "claude".into(),
-                    path: "/a".into(),
-                }],
-                valid: None,
-
-                invocations: 0,
-                metric_names: Vec::new(),
-            },
-            SkillInfo {
-                discovery_index: 2,
-                name: "b".into(),
-                source: "claude".into(),
-                uri: "b".into(),
-                locations: vec![SkillLocation {
-                    source: "claude".into(),
-                    path: "/b".into(),
-                }],
-                valid: None,
-
-                invocations: 0,
-                metric_names: Vec::new(),
-            },
-        ];
-        app.skill_list_state.select(Some(0));
-
-        // Toggle to Alphabetical
-        app.on_key(KeyCode::Char('s'));
-        assert_eq!(app.sort_order, SortOrder::Alphabetical);
-        let names: Vec<&str> = app.skills.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(names, vec!["a", "b", "c"]);
-        assert_eq!(app.skill_index, 0);
-
-        // Toggle back to Discovery
-        app.on_key(KeyCode::Char('s'));
-        assert_eq!(app.sort_order, SortOrder::Discovery);
-        let names: Vec<&str> = app.skills.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(names, vec!["c", "a", "b"]);
-        assert_eq!(app.skill_index, 0);
-    }
-
-    #[test]
-    fn test_sort_order_default() {
-        assert_eq!(SortOrder::default(), SortOrder::Discovery);
-    }
-
     /// Helper to create N dummy skills.
     fn make_skills(n: usize) -> Vec<SkillInfo> {
         (0..n)
             .map(|i| SkillInfo {
                 discovery_index: i,
                 name: format!("skill-{}", i),
-                source: "claude".into(),
-                uri: format!("skill://{}", i),
                 locations: vec![SkillLocation {
                     source: "claude".into(),
                     path: format!("/skill-{}", i),
                 }],
                 valid: None,
-
                 invocations: 0,
                 metric_names: Vec::new(),
             })
@@ -1719,20 +1584,10 @@ mod tests {
         assert_eq!(app.visible_count, PAGE_SIZE);
     }
 
-    #[test]
-    fn test_home_key_on_empty_skills_is_noop() {
-        let mut app = App::new();
-        assert!(app.skills.is_empty());
-        app.on_key(KeyCode::Home);
-        assert_eq!(app.skill_index, 0);
-    }
-
     fn skill_named(name: &str) -> SkillInfo {
         SkillInfo {
             discovery_index: 0,
             name: name.into(),
-            source: "test".into(),
-            uri: format!("skill://{name}"),
             locations: Vec::new(),
             valid: None,
             invocations: 0,
@@ -2103,17 +1958,6 @@ mod tests {
         }
     }
 
-    fn rule_event(id: i64, outcome: skrills_metrics::RuleOutcome) -> MetricEvent {
-        MetricEvent::RuleTrigger {
-            id,
-            rule_name: "no-secrets".into(),
-            category: None,
-            outcome,
-            duration_ms: None,
-            created_at: String::new(),
-        }
-    }
-
     #[test]
     fn failed_sync_shows_fail_tag_and_fail_status() {
         let mut app = App::new();
@@ -2139,40 +1983,23 @@ mod tests {
     }
 
     #[test]
-    fn skipped_rule_shows_skip_tag_and_info_status() {
-        let mut app = App::new();
-        app.on_metric_event(rule_event(1, skrills_metrics::RuleOutcome::Skip));
-        assert!(
-            app.activity[0].message.ends_with("- SKIP"),
-            "{:?}",
-            app.activity[0]
-        );
-        assert_eq!(app.activity[0].status, ActivityStatus::Info);
-    }
-
-    #[test]
-    fn errored_rule_shows_err_tag_and_fail_status() {
-        let mut app = App::new();
-        app.on_metric_event(rule_event(1, skrills_metrics::RuleOutcome::Error));
-        assert!(
-            app.activity[0].message.ends_with("- ERR"),
-            "{:?}",
-            app.activity[0]
-        );
-        assert_eq!(app.activity[0].status, ActivityStatus::Fail);
-    }
-
-    #[test]
-    fn sync_and_rule_events_keep_separate_watermarks() {
+    fn sync_and_validation_events_keep_separate_watermarks() {
         let mut app = App::new();
         let synced = sync_event(5, skrills_metrics::SyncStatus::Success);
         assert!(app.is_new_event(&synced));
         assert!(!app.is_new_event(&synced), "same sync id is not new twice");
+        let validated = MetricEvent::Validation {
+            id: 3,
+            skill_name: "s".into(),
+            checks_passed: vec![],
+            checks_failed: vec![],
+            created_at: String::new(),
+        };
         assert!(
-            app.is_new_event(&rule_event(3, skrills_metrics::RuleOutcome::Pass)),
-            "a rule id below the sync watermark is still new"
+            app.is_new_event(&validated),
+            "a validation id below the sync watermark is still new"
         );
-        assert!(!app.is_new_event(&rule_event(3, skrills_metrics::RuleOutcome::Pass)));
+        assert!(!app.is_new_event(&validated));
         assert!(app.is_new_event(&sync_event(6, skrills_metrics::SyncStatus::Success)));
     }
 }

@@ -8,20 +8,19 @@
 //! This allows agent functionality to be preserved until Codex adds official support.
 
 use super::codex_toml;
+use super::json_config;
 use super::traits::{AgentAdapter, FieldSupport};
 use super::utils::{
-    collect_module_files, hash_content, inside_skill_dir, is_hidden_path, sanitize_name,
-    sanitize_name_kebab,
+    collect_module_files, inside_skill_dir, item_files, read_command, read_restored_command,
+    sanitize_name, sanitize_name_kebab, write_markdown_dir,
 };
-use crate::common::{Command, ContentFormat, McpServer, McpTransport, Preferences};
+use crate::common::{Command, McpServer, McpTransport, Preferences};
 use crate::report::WriteReport;
 use crate::Result;
 use anyhow::Context;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
-use walkdir::WalkDir;
 
 /// Adapter for Codex CLI configuration.
 pub struct CodexAdapter {
@@ -98,7 +97,7 @@ impl CodexAdapter {
             Err(e) => return Err(e.into()),
         };
 
-        match enable_skills_flag(&content)? {
+        match enable_codex_skills_flag(&content)? {
             Some(updated) => {
                 // Private from the start: the MCP phase keeps this mode and
                 // writes `env` secrets into the file.
@@ -118,7 +117,7 @@ impl CodexAdapter {
 /// inline table). Appending a second `[features]` table is a TOML
 /// redefinition error, and Codex then refuses to start. A file that does not
 /// parse is an error rather than something to rewrite.
-fn enable_skills_flag(content: &str) -> Result<Option<String>> {
+pub fn enable_codex_skills_flag(content: &str) -> Result<Option<String>> {
     let mut doc = content.parse::<toml_edit::DocumentMut>().map_err(|e| {
         anyhow::anyhow!(
             "config.toml is not valid TOML; refusing to change it: {}",
@@ -160,33 +159,8 @@ const AGENT_MARKER_BODY: &str =
 /// `legacy_flat`, old-layout flat `*.md` files, leaving out agents that
 /// `write_agents` stored as skills.
 fn read_skills_under(skills_dir: &Path, legacy_flat: bool) -> Vec<Command> {
-    if !skills_dir.exists() {
-        return Vec::new();
-    }
     let mut skills = Vec::new();
-    for entry in WalkDir::new(skills_dir)
-        .min_depth(1)
-        .max_depth(20)
-        .follow_links(false)
-    {
-        let entry = match entry {
-            Ok(entry) => entry,
-            Err(e) => {
-                tracing::warn!(error = %e, "Skipping unreadable entry under the skills directory");
-                continue;
-            }
-        };
-        if entry.file_type().is_symlink() {
-            continue;
-        }
-        let path = entry.path();
-        if is_hidden_path(path.strip_prefix(skills_dir).unwrap_or(path)) {
-            continue;
-        }
-        if !entry.file_type().is_file() {
-            continue;
-        }
-
+    for path in item_files(skills_dir, 20) {
         // Skills are `**/SKILL.md`. Flat *.md files are an older layout, still
         // read for backwards compatibility.
         let is_skill_md = path.file_name().is_some_and(|n| n == "SKILL.md");
@@ -196,7 +170,7 @@ fn read_skills_under(skills_dir: &Path, legacy_flat: bool) -> Vec<Command> {
             continue;
         }
         // Markdown inside a skill directory is a module of that skill.
-        if is_legacy_md && inside_skill_dir(path, skills_dir) {
+        if is_legacy_md && inside_skill_dir(&path, skills_dir) {
             continue;
         }
 
@@ -217,47 +191,22 @@ fn read_skills_under(skills_dir: &Path, legacy_flat: bool) -> Vec<Command> {
         };
 
         // Agents converted by `write_agents` are read by `read_agents()`.
-        if is_skill_md && is_converted_agent(path.parent().unwrap_or(path)) {
+        let skill_dir = path.parent().unwrap_or(&path);
+        if is_skill_md && is_converted_agent(skill_dir) {
             continue;
         }
 
-        let read = fs::read(path).and_then(|c| Ok((c, fs::metadata(path)?)));
-        let (content, metadata) = match read {
-            Ok(pair) => pair,
-            Err(e) => {
-                tracing::warn!(path = %path.display(), error = %e, "Skipping unreadable skill");
-                continue;
-            }
-        };
-        let modified = metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH);
         // A copy whose description sync rewrote carries the source whole.
-        let content = match std::str::from_utf8(&content)
-            .ok()
-            .and_then(super::shared_skills::restore_source)
-        {
-            Some(source) => source.into_bytes(),
-            None => content,
+        let Some(skill) = read_restored_command(name, &path, super::shared_skills::restore_source)
+        else {
+            continue;
         };
-        let hash = hash_content(&content);
-
-        // Collect module files for SKILL.md based skills
         let modules = if is_skill_md {
-            let skill_dir = path.parent().unwrap_or(path);
             collect_module_files(skill_dir)
         } else {
             Vec::new()
         };
-
-        skills.push(Command {
-            name,
-            content,
-            source_path: path.to_path_buf(),
-            modified,
-            hash,
-            modules,
-            content_format: ContentFormat::default(),
-            plugin_origin: None,
-        });
+        skills.push(Command { modules, ..skill });
     }
     skills
 }
@@ -332,56 +281,17 @@ impl AgentAdapter for CodexAdapter {
     }
 
     fn read_commands(&self, _include_marketplace: bool) -> Result<Vec<Command>> {
-        let active_dir = self.prompts_dir();
-        if !active_dir.exists() {
-            return Ok(Vec::new());
-        }
-
         let mut commands = Vec::new();
-        for entry in WalkDir::new(&active_dir)
-            .min_depth(1)
-            .max_depth(2)
-            .follow_links(false)
-        {
-            let entry = match entry {
-                Ok(entry) => entry,
-                Err(e) => {
-                    tracing::warn!(error = %e, "Skipping unreadable entry under the prompts directory");
-                    continue;
-                }
-            };
-            let path = entry.path();
-            // `file_type` does not follow links: a linked prompt could be any
-            // file on disk, and it would be copied into every other tool.
-            if !entry.file_type().is_file()
-                || is_hidden_path(path.strip_prefix(&active_dir).unwrap_or(path))
-            {
+        for path in item_files(&self.prompts_dir(), 2) {
+            if path.extension().is_none_or(|e| e != "md") {
                 continue;
             }
-
-            if path.extension().is_some_and(|e| e == "md") {
-                let name = path
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("unknown")
-                    .to_string();
-
-                let Some((content, modified)) = super::utils::read_item_file(path) else {
-                    continue;
-                };
-                let hash = hash_content(&content);
-
-                commands.push(Command {
-                    name,
-                    content,
-                    source_path: path.to_path_buf(),
-                    modified,
-                    hash,
-                    modules: Vec::new(),
-                    content_format: ContentFormat::default(),
-                    plugin_origin: None,
-                });
-            }
+            let name = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("unknown")
+                .to_string();
+            commands.extend(read_command(name, &path));
         }
 
         Ok(commands)
@@ -392,13 +302,7 @@ impl AgentAdapter for CodexAdapter {
         if !servers.is_empty() {
             return Ok(servers);
         }
-        let path = self.legacy_json_path();
-        if !path.exists() {
-            return Ok(HashMap::new());
-        }
-
-        let content = fs::read_to_string(&path)?;
-        let settings: serde_json::Value = serde_json::from_str(&content)?;
+        let settings = json_config::read_json(&self.legacy_json_path())?;
 
         let mut servers = HashMap::new();
         // Codex uses "mcpServers" same as Claude
@@ -412,49 +316,13 @@ impl AgentAdapter for CodexAdapter {
                         .and_then(|v| v.as_str())
                         .unwrap_or("")
                         .to_string(),
-                    args: config
-                        .get("args")
-                        .and_then(|v| v.as_array())
-                        .map(|arr| {
-                            arr.iter()
-                                .filter_map(|v| v.as_str().map(String::from))
-                                .collect()
-                        })
-                        .unwrap_or_default(),
-                    env: config
-                        .get("env")
-                        .and_then(|v| v.as_object())
-                        .map(|obj| {
-                            obj.iter()
-                                .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
-                                .collect()
-                        })
-                        .unwrap_or_default(),
+                    args: json_config::strings_at(config, "args"),
+                    env: json_config::string_table_at(config, "env").unwrap_or_default(),
                     url: None,
                     headers: None,
-                    enabled: config
-                        .get("disabled")
-                        .and_then(|v| v.as_bool())
-                        .map(|d| !d)
-                        .unwrap_or(true),
-                    allowed_tools: config
-                        .get("allowedTools")
-                        .and_then(|v| v.as_array())
-                        .map(|arr| {
-                            arr.iter()
-                                .filter_map(|v| v.as_str().map(String::from))
-                                .collect()
-                        })
-                        .unwrap_or_default(),
-                    disabled_tools: config
-                        .get("disabledTools")
-                        .and_then(|v| v.as_array())
-                        .map(|arr| {
-                            arr.iter()
-                                .filter_map(|v| v.as_str().map(String::from))
-                                .collect()
-                        })
-                        .unwrap_or_default(),
+                    enabled: json_config::is_enabled(config),
+                    allowed_tools: json_config::strings_at(config, "allowedTools"),
+                    disabled_tools: json_config::strings_at(config, "disabledTools"),
                 };
                 servers.insert(name.clone(), server);
             }
@@ -465,26 +333,9 @@ impl AgentAdapter for CodexAdapter {
 
     fn read_preferences(&self) -> Result<Preferences> {
         if let Some(model) = codex_toml::read_model(&codex_toml::load(&self.config_toml_path())?) {
-            return Ok(Preferences {
-                model: Some(model),
-                custom: HashMap::new(),
-            });
+            return Ok(Preferences { model: Some(model) });
         }
-        let path = self.legacy_json_path();
-        if !path.exists() {
-            return Ok(Preferences::default());
-        }
-
-        let content = fs::read_to_string(&path)?;
-        let settings: serde_json::Value = serde_json::from_str(&content)?;
-
-        Ok(Preferences {
-            model: settings
-                .get("model")
-                .and_then(|v| v.as_str())
-                .map(String::from),
-            custom: HashMap::new(),
-        })
+        json_config::read_preferences(&self.legacy_json_path())
     }
 
     fn read_skills(&self) -> Result<Vec<Command>> {
@@ -508,23 +359,7 @@ impl AgentAdapter for CodexAdapter {
 
     fn write_commands(&self, commands: &[Command]) -> Result<WriteReport> {
         super::utils::ensure_not_engaged(self.kill_switch.as_ref())?;
-        let dir = self.prompts_dir();
-        crate::adapters::utils::create_dir_all(&dir)?;
-
-        let mut report = WriteReport::default();
-
-        let mut writer = crate::adapters::utils::BatchWriter::new(&dir);
-        for cmd in commands {
-            writer.write_single(
-                &cmd.name,
-                &sanitize_name(&cmd.name),
-                ".md",
-                &cmd.content,
-                &mut report,
-            )?;
-        }
-
-        Ok(report)
+        write_markdown_dir(&self.prompts_dir(), commands)
     }
 
     fn write_mcp_servers(&self, servers: &HashMap<String, McpServer>) -> Result<WriteReport> {
@@ -613,91 +448,40 @@ impl AgentAdapter for CodexAdapter {
         // put them.
         let mut agents = Vec::new();
         for skills_dir in [self.shared_skills.clone(), self.skills_dir()] {
-            if !skills_dir.exists() {
-                continue;
-            }
-            for entry in WalkDir::new(&skills_dir)
-                .min_depth(1)
-                .max_depth(20)
-                .follow_links(false)
-            {
-                let entry = match entry {
-                    Ok(entry) => entry,
-                    Err(e) => {
-                        tracing::warn!(error = %e, "Skipping unreadable entry under the skills directory");
-                        continue;
-                    }
-                };
-                if entry.file_type().is_symlink() {
+            for path in item_files(&skills_dir, 20) {
+                if path.file_name().is_none_or(|n| n != "SKILL.md") {
                     continue;
                 }
-                let path = entry.path();
-                if is_hidden_path(path.strip_prefix(&skills_dir).unwrap_or(path)) {
-                    continue;
-                }
-                if !entry.file_type().is_file() {
-                    continue;
-                }
-
-                let is_skill_md = path.file_name().is_some_and(|n| n == "SKILL.md");
-                if !is_skill_md {
-                    continue;
-                }
-
-                // Get the skill name from the parent directory
-                let skill_name = path
-                    .parent()
-                    .and_then(|p| p.strip_prefix(&skills_dir).ok())
+                let skill_dir = path.parent().unwrap_or(&path);
+                let skill_name = skill_dir
+                    .strip_prefix(&skills_dir)
                     .map(skrills_discovery::slash_name)
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or_else(|| "unknown".to_string());
+                    .unwrap_or_default();
 
                 // Only directories `write_agents` produced, stripping the prefix
-                let Some(agent_name) = skill_name.strip_prefix("agent-").map(str::to_owned) else {
+                let Some(agent_name) = skill_name.strip_prefix("agent-") else {
                     continue;
                 };
-                if !is_converted_agent(path.parent().unwrap_or(path)) {
+                if !is_converted_agent(skill_dir) {
                     continue;
                 }
 
-                let read = fs::read(path).and_then(|c| Ok((c, fs::metadata(path)?)));
-                let (content, metadata) = match read {
-                    Ok(pair) => pair,
-                    Err(e) => {
-                        tracing::warn!(path = %path.display(), error = %e, "Skipping unreadable agent");
-                        continue;
-                    }
-                };
-                let modified = metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH);
                 // `write_agents` set `name` to the folder; give the agent its
                 // own name back so a round trip does not rename it. A copy
                 // whose description was rewritten carries the source whole.
-                let source = std::str::from_utf8(&content)
-                    .ok()
-                    .and_then(super::shared_skills::restore_source);
-                let content = match (source, std::str::from_utf8(&content)) {
-                    (Some(source), _) => source.into_bytes(),
-                    (None, Ok(text)) if frontmatter_name(text).as_deref() == Some(&skill_name) => {
-                        super::shared_skills::with_folder_name(text, &agent_name)
-                            .0
-                            .into_bytes()
-                    }
-                    _ => content,
+                let restore = |text: &str| {
+                    super::shared_skills::restore_source(text).or_else(|| {
+                        (frontmatter_name(text).as_deref() == Some(&skill_name))
+                            .then(|| super::shared_skills::with_folder_name(text, agent_name).0)
+                    })
                 };
-                let hash = hash_content(&content);
-
-                let skill_dir = path.parent().unwrap_or(path);
-                let modules = collect_module_files(skill_dir);
-
+                let Some(agent) = read_restored_command(agent_name.to_string(), &path, restore)
+                else {
+                    continue;
+                };
                 agents.push(Command {
-                    name: agent_name,
-                    content,
-                    source_path: path.to_path_buf(),
-                    modified,
-                    hash,
-                    modules,
-                    content_format: ContentFormat::default(),
-                    plugin_origin: None,
+                    modules: collect_module_files(skill_dir),
+                    ..agent
                 });
             }
         }
@@ -847,6 +631,7 @@ impl AgentAdapter for CodexAdapter {
 mod tests {
     use super::*;
     use crate::common::ModuleFile;
+    use std::time::SystemTime;
     use tempfile::tempdir;
 
     #[test]
@@ -890,8 +675,6 @@ mod tests {
             modified: SystemTime::now(),
             hash: "abc123".to_string(),
             modules: Vec::new(),
-
-            content_format: ContentFormat::default(),
             plugin_origin: None,
         }];
 
@@ -916,7 +699,6 @@ mod tests {
             modified: SystemTime::now(),
             hash: "h".to_string(),
             modules: Vec::new(),
-            content_format: ContentFormat::default(),
             plugin_origin: None,
         };
 
@@ -946,8 +728,6 @@ mod tests {
             modified: SystemTime::now(),
             hash: "hash123".to_string(),
             modules: Vec::new(),
-
-            content_format: ContentFormat::default(),
             plugin_origin: None,
         }];
 
@@ -1213,7 +993,6 @@ startup_timeout_sec = 180
         assert!(adapter
             .write_preferences(&Preferences {
                 model: Some("gpt-5".to_string()),
-                custom: HashMap::new(),
             })
             .is_err());
         let error = adapter
@@ -1253,7 +1032,6 @@ startup_timeout_sec = 180
         let adapter = CodexAdapter::with_root(tmp.path().to_path_buf());
         let prefs = Preferences {
             model: Some("gpt-5".to_string()),
-            custom: HashMap::new(),
         };
 
         let report = adapter.write_preferences(&prefs).unwrap();
@@ -1514,8 +1292,6 @@ startup_timeout_sec = 180
             modified: SystemTime::now(),
             hash: "hash".to_string(),
             modules: Vec::new(),
-
-            content_format: ContentFormat::default(),
             plugin_origin: None,
         };
 
@@ -1539,7 +1315,6 @@ startup_timeout_sec = 180
             modified: SystemTime::now(),
             hash: "hash".to_string(),
             modules: Vec::new(),
-            content_format: ContentFormat::default(),
             plugin_origin: None,
         };
 
@@ -1589,8 +1364,6 @@ startup_timeout_sec = 180
             modified: SystemTime::now(),
             hash: "hash".to_string(),
             modules: Vec::new(),
-
-            content_format: ContentFormat::default(),
             plugin_origin: None,
         };
 
@@ -1605,7 +1378,7 @@ startup_timeout_sec = 180
     /// its name and its value.
     #[test]
     fn skills_flag_leaves_a_similarly_named_key_alone() {
-        let updated = enable_skills_flag("[features]\nskills_beta = false\n")
+        let updated = enable_codex_skills_flag("[features]\nskills_beta = false\n")
             .unwrap()
             .unwrap();
         assert_eq!(updated, "[features]\nskills_beta = false\nskills = true\n");
@@ -1615,11 +1388,11 @@ startup_timeout_sec = 180
     #[test]
     fn skills_flag_honours_a_top_level_dotted_key() {
         assert_eq!(
-            enable_skills_flag("features.skills = true\n").unwrap(),
+            enable_codex_skills_flag("features.skills = true\n").unwrap(),
             None
         );
         assert_eq!(
-            enable_skills_flag("features.skills = false\nmodel = \"o3\"\n")
+            enable_codex_skills_flag("features.skills = false\nmodel = \"o3\"\n")
                 .unwrap()
                 .unwrap(),
             "features.skills = true\nmodel = \"o3\"\n"
@@ -1631,7 +1404,7 @@ startup_timeout_sec = 180
     #[test]
     fn skills_flag_ignores_hash_inside_a_quoted_header() {
         let content = "[features]\nskills = true\n[servers.\"a#b\"]\nskills = false\n";
-        assert_eq!(enable_skills_flag(content).unwrap(), None);
+        assert_eq!(enable_codex_skills_flag(content).unwrap(), None);
     }
 
     fn parsed_features(content: &str) -> toml_edit::DocumentMut {
@@ -1644,7 +1417,7 @@ startup_timeout_sec = 180
     /// table appended, which TOML rejects, so Codex would not start.
     #[test]
     fn skills_flag_sets_the_key_inside_an_inline_features_table() {
-        let updated = enable_skills_flag("features = { web_search = true }\n")
+        let updated = enable_codex_skills_flag("features = { web_search = true }\n")
             .unwrap()
             .unwrap();
         let doc = parsed_features(&updated);
@@ -1655,7 +1428,7 @@ startup_timeout_sec = 180
     /// A dotted `features.<other>` key defines the table too.
     #[test]
     fn skills_flag_sets_the_key_beside_another_dotted_features_key() {
-        let updated = enable_skills_flag("features.web_search = true\nmodel = \"o3\"\n")
+        let updated = enable_codex_skills_flag("features.web_search = true\nmodel = \"o3\"\n")
             .unwrap()
             .unwrap();
         let doc = parsed_features(&updated);
@@ -1668,7 +1441,7 @@ startup_timeout_sec = 180
     #[test]
     fn skills_flag_ignores_a_header_inside_a_multiline_string() {
         let content = "notes = \"\"\"\n[features]\nskills = true\n\"\"\"\n";
-        let updated = enable_skills_flag(content).unwrap().unwrap();
+        let updated = enable_codex_skills_flag(content).unwrap().unwrap();
         let doc = parsed_features(&updated);
         assert_eq!(doc["features"]["skills"].as_bool(), Some(true));
         assert_eq!(doc["notes"].as_str(), Some("[features]\nskills = true\n"));
@@ -1677,7 +1450,7 @@ startup_timeout_sec = 180
     /// Rewriting a file that does not parse could only make it worse.
     #[test]
     fn skills_flag_refuses_a_config_that_does_not_parse() {
-        let error = enable_skills_flag("[features]\nTOKEN = \"hunter2\n").unwrap_err();
+        let error = enable_codex_skills_flag("[features]\nTOKEN = \"hunter2\n").unwrap_err();
 
         let shown = error.to_string();
         assert!(shown.contains("line 2: "), "{shown}");
@@ -1687,7 +1460,7 @@ startup_timeout_sec = 180
     #[test]
     fn skills_flag_is_a_no_op_when_already_true() {
         assert_eq!(
-            enable_skills_flag("[features]\nskills = true # on\n").unwrap(),
+            enable_codex_skills_flag("[features]\nskills = true # on\n").unwrap(),
             None
         );
     }
@@ -1695,7 +1468,9 @@ startup_timeout_sec = 180
     #[test]
     fn skills_flag_appends_a_features_table_when_missing() {
         assert_eq!(
-            enable_skills_flag("model = \"o3\"\n").unwrap().unwrap(),
+            enable_codex_skills_flag("model = \"o3\"\n")
+                .unwrap()
+                .unwrap(),
             "model = \"o3\"\n\n[features]\nskills = true\n"
         );
     }
@@ -1765,7 +1540,6 @@ startup_timeout_sec = 180
             modified: SystemTime::now(),
             hash: String::new(),
             modules: Vec::new(),
-            content_format: ContentFormat::default(),
             plugin_origin: None,
         };
         adapter.write_agents(&[agent]).unwrap();
@@ -1849,8 +1623,6 @@ startup_timeout_sec = 180
                     hash: "h2".to_string(),
                 },
             ],
-
-            content_format: ContentFormat::default(),
             plugin_origin: None,
         };
 
@@ -1908,7 +1680,6 @@ startup_timeout_sec = 180
                 modified: SystemTime::now(),
                 hash: "hash1".to_string(),
                 modules: Vec::new(),
-                content_format: ContentFormat::default(),
                 plugin_origin: None,
             },
             Command {
@@ -1919,7 +1690,6 @@ startup_timeout_sec = 180
                 modified: SystemTime::now(),
                 hash: "hash2".to_string(),
                 modules: Vec::new(),
-                content_format: ContentFormat::default(),
                 plugin_origin: None,
             },
         ];
@@ -1974,7 +1744,6 @@ startup_timeout_sec = 180
             modified: SystemTime::now(),
             hash: String::new(),
             modules: vec![],
-            content_format: ContentFormat::default(),
             plugin_origin: None,
         };
 
@@ -1999,7 +1768,6 @@ startup_timeout_sec = 180
             modified: SystemTime::now(),
             hash: String::new(),
             modules: vec![],
-            content_format: ContentFormat::default(),
             plugin_origin: None,
         }
     }
@@ -2155,8 +1923,6 @@ startup_timeout_sec = 180
             modified: SystemTime::now(),
             hash: "hash".to_string(),
             modules: Vec::new(),
-
-            content_format: ContentFormat::default(),
             plugin_origin: None,
         }];
 

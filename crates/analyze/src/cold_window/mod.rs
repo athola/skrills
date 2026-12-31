@@ -1,8 +1,7 @@
 //! Cold-window real-time analysis subsystem.
 //!
 //! Hosts the per-tick producer (`ColdWindowEngine`) and the strategy
-//! traits that govern its behavior (`AlertPolicy`, `HintScorer`,
-//! `ResearchBudget`, `SnapshotDiff`, `CadenceStrategy`). The producer
+//! traits that govern its behavior (`AlertPolicy`, `HintScorer`). The producer
 //! broadcasts `Arc<WindowSnapshot>` over a bounded
 //! `tokio::sync::broadcast` channel; consumers (TUI in
 //! `skrills-dashboard`, browser SSE handler in `skrills-server`)
@@ -16,13 +15,10 @@
 //!
 //! Strategy contracts are in [`traits`]; the default cadence is in
 //! [`cadence`]. Default trait implementations are `LayeredAlertPolicy`
-//! (in [`alert`]), `MultiSignalScorer` (in `skrills-intelligence`),
-//! `BucketedBudget` (in `skrills-tome`), and `FieldwiseDiff` (in
-//! [`diff`]).
+//! (in [`alert`]), `MultiSignalScorer` (in `skrills-intelligence`).
 
 pub mod alert;
 pub mod cadence;
-pub mod diff;
 pub mod engine;
 pub mod plugin_health;
 pub mod skill_collector;

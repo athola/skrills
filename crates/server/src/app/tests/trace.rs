@@ -1,6 +1,7 @@
 //! Trace tests - Skill loading status and trace instrumentation
 
 use super::super::*;
+use super::{args, service_in_temp_home};
 use serde_json::json;
 use std::time::Duration;
 use tempfile::tempdir;
@@ -11,26 +12,22 @@ use tempfile::tempdir;
 /// THEN it should return the correct TraceTarget enum
 #[test]
 fn test_parse_trace_target_claude_returns_claude_target() {
-    let args = json!({"target": "claude"}).as_object().cloned().unwrap();
-    let target = SkillService::parse_trace_target(&args).unwrap();
+    let target = SkillService::parse_trace_target(&args(json!({"target": "claude"}))).unwrap();
     assert_eq!(format!("{:?}", target), "Claude");
 }
 
 #[test]
 fn test_parse_trace_target_codex_returns_codex_target() {
-    let args = json!({"target": "codex"}).as_object().cloned().unwrap();
-    let target = SkillService::parse_trace_target(&args).unwrap();
+    let target = SkillService::parse_trace_target(&args(json!({"target": "codex"}))).unwrap();
     assert_eq!(format!("{:?}", target), "Codex");
 }
 
 #[test]
 fn test_parse_trace_target_both_and_missing_return_both() {
-    let args = json!({"target": "both"}).as_object().cloned().unwrap();
-    let target = SkillService::parse_trace_target(&args).unwrap();
+    let target = SkillService::parse_trace_target(&args(json!({"target": "both"}))).unwrap();
     assert_eq!(format!("{:?}", target), "Both");
 
-    let args = json!({}).as_object().cloned().unwrap();
-    let target = SkillService::parse_trace_target(&args).unwrap();
+    let target = SkillService::parse_trace_target(&args(json!({}))).unwrap();
     assert_eq!(format!("{:?}", target), "Both");
 }
 
@@ -40,7 +37,7 @@ fn test_parse_trace_target_both_and_missing_return_both() {
 #[test]
 fn test_parse_trace_target_rejects_unknown_values() {
     for bad in ["invalid", "cluade", "CLAUDE", "Claude", "CODEX", "BOTH"] {
-        let args = json!({"target": bad}).as_object().cloned().unwrap();
+        let args = args(json!({"target": bad}));
         let err =
             SkillService::parse_trace_target(&args).expect_err("unknown target must be rejected");
         assert!(err.to_string().contains(bad), "{err}");
@@ -59,9 +56,8 @@ fn validate_skills_rejects_unknown_target() {
     );
     let service =
         SkillService::new_with_roots_for_test(Vec::new(), Duration::from_secs(60)).unwrap();
-    let args = json!({"target": "cluade"}).as_object().cloned().unwrap();
     let err = service
-        .validate_skills_tool(args)
+        .validate_skills_tool(args(json!({"target": "cluade"})))
         .expect_err("unknown target must be rejected");
     assert!(err.to_string().contains("cluade"), "{err}");
 }
@@ -72,16 +68,11 @@ fn validate_skills_rejects_unknown_target() {
 /// THEN it should return status with structured content
 #[test]
 fn test_skill_loading_status_tool_returns_status() {
-    let _guard = crate::test_support::env_guard();
-    let temp = tempdir().unwrap();
+    let (_home, service) = service_in_temp_home();
 
-    // Use RAII guard for HOME env var - automatic cleanup on drop
-    let _home_guard = crate::test_support::set_env_var("HOME", Some(temp.path().to_str().unwrap()));
-
-    let service = SkillService::new_with_ttl(Vec::new(), Duration::from_secs(1)).unwrap();
-
-    let args = json!({"target": "both"}).as_object().cloned().unwrap();
-    let result = service.skill_loading_status_tool(args).unwrap();
+    let result = service
+        .skill_loading_status_tool(args(json!({"target": "both"})))
+        .unwrap();
 
     // Should not error and should have structured content
     assert!(!result.is_error.unwrap_or(true));
@@ -98,27 +89,16 @@ fn test_skill_loading_status_tool_returns_status() {
 /// THEN it should accept and process the options
 #[test]
 fn test_skill_loading_status_tool_accepts_optional_flags() {
-    let _guard = crate::test_support::env_guard();
-    let temp = tempdir().unwrap();
-
-    // Use RAII guard for HOME env var - automatic cleanup on drop
-    let _home_guard = crate::test_support::set_env_var("HOME", Some(temp.path().to_str().unwrap()));
-
-    let service = SkillService::new_with_ttl(Vec::new(), Duration::from_secs(1)).unwrap();
+    let (_home, service) = service_in_temp_home();
 
     // Test with various optional flags
-    let args = json!({
+    let result = service.skill_loading_status_tool(args(json!({
         "target": "claude",
         "include_cache": true,
         "include_marketplace": false,
         "include_mirror": true,
         "include_agent": false
-    })
-    .as_object()
-    .cloned()
-    .unwrap();
-
-    let result = service.skill_loading_status_tool(args);
+    })));
 
     // Should not error when processing flags
     assert!(
@@ -133,20 +113,11 @@ fn test_skill_loading_status_tool_accepts_optional_flags() {
 /// THEN it should return probe configuration
 #[test]
 fn test_skill_loading_selftest_tool_returns_probe_config() {
-    let _guard = crate::test_support::env_guard();
-    let temp = tempdir().unwrap();
+    let (_home, service) = service_in_temp_home();
 
-    // Use RAII guard for HOME env var - automatic cleanup on drop
-    let _home_guard = crate::test_support::set_env_var("HOME", Some(temp.path().to_str().unwrap()));
-
-    let service = SkillService::new_with_ttl(Vec::new(), Duration::from_secs(1)).unwrap();
-
-    let args = json!({"target": "both", "dry_run": false})
-        .as_object()
-        .cloned()
+    let result = service
+        .skill_loading_selftest_tool(args(json!({"target": "both", "dry_run": false})))
         .unwrap();
-
-    let result = service.skill_loading_selftest_tool(args).unwrap();
 
     assert!(!result.is_error.unwrap_or(true));
     let structured = result.structured_content.unwrap();
@@ -167,20 +138,11 @@ fn test_skill_loading_selftest_tool_returns_probe_config() {
 /// THEN it should still return valid probe config
 #[test]
 fn test_skill_loading_selftest_tool_dry_run_returns_config() {
-    let _guard = crate::test_support::env_guard();
-    let temp = tempdir().unwrap();
+    let (_home, service) = service_in_temp_home();
 
-    // Use RAII guard for HOME env var - automatic cleanup on drop
-    let _home_guard = crate::test_support::set_env_var("HOME", Some(temp.path().to_str().unwrap()));
-
-    let service = SkillService::new_with_ttl(Vec::new(), Duration::from_secs(1)).unwrap();
-
-    let args = json!({"target": "claude", "dry_run": true})
-        .as_object()
-        .cloned()
+    let result = service
+        .skill_loading_selftest_tool(args(json!({"target": "claude", "dry_run": true})))
         .unwrap();
-
-    let result = service.skill_loading_selftest_tool(args).unwrap();
 
     assert!(!result.is_error.unwrap_or(true));
     let structured = result.structured_content.unwrap();
@@ -203,20 +165,11 @@ fn test_skill_loading_selftest_tool_dry_run_returns_config() {
 /// THEN it should return removal info without actual removal
 #[test]
 fn test_disable_skill_trace_tool_dry_run_returns_info() {
-    let _guard = crate::test_support::env_guard();
-    let temp = tempdir().unwrap();
+    let (_home, service) = service_in_temp_home();
 
-    // Use RAII guard for HOME env var - automatic cleanup on drop
-    let _home_guard = crate::test_support::set_env_var("HOME", Some(temp.path().to_str().unwrap()));
-
-    let service = SkillService::new_with_ttl(Vec::new(), Duration::from_secs(1)).unwrap();
-
-    let args = json!({"target": "both", "dry_run": true})
-        .as_object()
-        .cloned()
+    let result = service
+        .disable_skill_trace_tool(args(json!({"target": "both", "dry_run": true})))
         .unwrap();
-
-    let result = service.disable_skill_trace_tool(args).unwrap();
 
     assert!(!result.is_error.unwrap_or(true));
 
@@ -233,21 +186,11 @@ fn test_disable_skill_trace_tool_dry_run_returns_info() {
 /// THEN it should accept claude, codex, and both
 #[test]
 fn test_disable_skill_trace_tool_accepts_all_targets() {
-    let _guard = crate::test_support::env_guard();
-    let temp = tempdir().unwrap();
-
-    // Use RAII guard for HOME env var - automatic cleanup on drop
-    let _home_guard = crate::test_support::set_env_var("HOME", Some(temp.path().to_str().unwrap()));
-
-    let service = SkillService::new_with_ttl(Vec::new(), Duration::from_secs(1)).unwrap();
+    let (_home, service) = service_in_temp_home();
 
     for target in ["claude", "codex", "both"] {
-        let args = json!({"target": target, "dry_run": true})
-            .as_object()
-            .cloned()
-            .unwrap();
-
-        let result = service.disable_skill_trace_tool(args);
+        let result =
+            service.disable_skill_trace_tool(args(json!({"target": target, "dry_run": true})));
 
         assert!(
             result.is_ok(),
@@ -284,19 +227,16 @@ fn test_enable_skill_trace_tool_creates_trace_files() {
         SkillService::new_with_ttl(vec![fixture.claude_skills.clone()], Duration::from_secs(1))
             .unwrap();
 
-    let args = json!({
-        "target": "claude",
-        "instrument": true,
-        "backup": true,
-        "dry_run": false,
-        "include_mirror": false,
-        "include_agent": false
-    })
-    .as_object()
-    .cloned()
-    .unwrap();
-
-    let result = service.enable_skill_trace_tool(args).unwrap();
+    let result = service
+        .enable_skill_trace_tool(args(json!({
+            "target": "claude",
+            "instrument": true,
+            "backup": true,
+            "dry_run": false,
+            "include_mirror": false,
+            "include_agent": false
+        })))
+        .unwrap();
 
     // Verify the result
     assert!(!result.is_error.unwrap_or(true));
@@ -366,15 +306,12 @@ fn test_enable_skill_trace_tool_dry_run_no_file_creation() {
         SkillService::new_with_ttl(vec![fixture.claude_skills.clone()], Duration::from_secs(1))
             .unwrap();
 
-    let args = json!({
-        "target": "claude",
-        "dry_run": true
-    })
-    .as_object()
-    .cloned()
-    .unwrap();
-
-    let result = service.enable_skill_trace_tool(args).unwrap();
+    let result = service
+        .enable_skill_trace_tool(args(json!({
+            "target": "claude",
+            "dry_run": true
+        })))
+        .unwrap();
 
     assert!(!result.is_error.unwrap_or(true));
 
@@ -401,8 +338,7 @@ fn test_skill_loading_status_tool_handles_missing_home() {
 
     let service = SkillService::new_with_ttl(Vec::new(), Duration::from_secs(1)).unwrap();
 
-    let args = json!({"target": "both"}).as_object().cloned().unwrap();
-    let result = service.skill_loading_status_tool(args);
+    let result = service.skill_loading_status_tool(args(json!({"target": "both"})));
 
     // The result should either be an error or return gracefully with status
     // Either is acceptable - we're testing it doesn't panic
@@ -468,7 +404,7 @@ fn disable_skill_trace_tool_passes_on_its_warnings() {
         SkillService::new_with_roots_for_test(Vec::new(), Duration::from_secs(1)).unwrap();
 
     let result = service
-        .disable_skill_trace_tool(json!({"dry_run": true}).as_object().cloned().unwrap())
+        .disable_skill_trace_tool(args(json!({"dry_run": true})))
         .unwrap();
 
     let text = &result.content[0].as_text().unwrap().text;

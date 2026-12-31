@@ -173,16 +173,6 @@ pub fn validate_all(dir: &Path, target: ValidationTarget) -> Result<Vec<Validati
     Ok(results)
 }
 
-/// Checks if a skill is Codex-compatible.
-pub fn is_codex_compatible(content: &str) -> bool {
-    codex::is_codex_compatible(content)
-}
-
-/// Checks if a skill is Copilot-compatible.
-pub fn is_copilot_compatible(content: &str) -> bool {
-    copilot::is_copilot_compatible(content)
-}
-
 /// Summary of validation results.
 #[derive(Debug, Default)]
 pub struct ValidationSummary {
@@ -368,8 +358,7 @@ mod tests {
     }
 
     /// Only the CLI's `watch` feature runs `watch::run_watch_loop`, so its
-    /// notify and libc dependencies (and its process-wide SIGINT handler) stay
-    /// opt-in for every other consumer of this crate.
+    /// notify dependency stays opt-in for every other consumer of this crate.
     #[test]
     fn watch_feature_is_not_enabled_by_default() {
         let manifest = include_str!("../Cargo.toml");

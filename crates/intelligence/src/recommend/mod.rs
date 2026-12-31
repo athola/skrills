@@ -4,11 +4,11 @@ mod explainer;
 mod scorer;
 pub mod similarity;
 
-pub use explainer::{generate_explanation, summarize_recommendations};
-pub use scorer::{RecommendationScorer, Scorer};
+pub use explainer::generate_explanation;
+pub use scorer::RecommendationScorer;
 pub use similarity::{
-    compute_similarity, find_similar_skills, has_similar_skill, match_skill, MatchedField,
-    SkillInfo, SkillMatch, DEFAULT_THRESHOLD,
+    compute_similarity, find_similar_skills, match_skill, MatchedField, SkillInfo, SkillMatch,
+    DEFAULT_THRESHOLD,
 };
 
 use serde::{Deserialize, Serialize};
@@ -59,11 +59,6 @@ pub enum RecommendationSignal {
     Dependent,
     /// Skill shares dependencies (sibling).
     Sibling,
-    /// Skill frequently used together.
-    CoUsed {
-        /// Number of co-occurrences.
-        count: u64,
-    },
     /// Skill matches project language/framework.
     ProjectMatch {
         /// Matched technologies.
@@ -84,30 +79,6 @@ pub enum RecommendationSignal {
         /// Quality score (0.0 - 1.0).
         score: f64,
     },
-    /// Skill matches via trigram similarity.
-    SimilarityMatch {
-        /// Query that was matched.
-        query: String,
-        /// Similarity score (0.0 - 1.0).
-        similarity: f64,
-    },
-}
-
-impl RecommendationSignal {
-    /// Get a short label for this signal.
-    pub fn label(&self) -> &'static str {
-        match self {
-            Self::Dependency => "dependency",
-            Self::Dependent => "dependent",
-            Self::Sibling => "sibling",
-            Self::CoUsed { .. } => "co-used",
-            Self::ProjectMatch { .. } => "project-match",
-            Self::RecentlyUsed { .. } => "recently-used",
-            Self::PromptMatch { .. } => "prompt-match",
-            Self::HighQuality { .. } => "high-quality",
-            Self::SimilarityMatch { .. } => "similarity-match",
-        }
-    }
 }
 
 /// Suggestions for new skills to create.

@@ -71,10 +71,6 @@ lock-step; [ADR 0004](https://github.com/athola/skrills/blob/master/docs/adr/000
 5. `.claude-plugin/marketplace.json` plugin entries agree with the
    workspace and each entry's `source` path exists on disk.
 
-For a live inventory before running the parity tests, use
-`make demo-release-consistency`, which prints the actual on-disk
-versions and command counts before invoking the test suite.
-
 The same tests are picked up by `make test` and `make test-integration`
 via the `--test '*'` filter, so CI also enforces the invariants.
 

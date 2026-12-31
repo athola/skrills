@@ -7,7 +7,6 @@
 //! `crate::cli::OutputFormat` paths unchanged.
 
 use clap::{Subcommand, ValueEnum};
-use indexmap::IndexMap;
 use std::path::PathBuf;
 
 /// Platforms for sync commands; the CLI parses it through the `clap`
@@ -27,10 +26,9 @@ pub enum DependencyDirection {
 }
 
 /// Backend for multi-CLI agent routing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, ValueEnum, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, ValueEnum)]
 pub enum AgentBackend {
     /// Auto-detect the best available backend.
-    #[default]
     Auto,
     /// Use Claude Code CLI.
     Claude,
@@ -38,33 +36,13 @@ pub enum AgentBackend {
     Codex,
 }
 
-/// CLI binary names to probe for availability.
-const CLAUDE_BINS: &[&str] = &["claude"];
-const CODEX_BINS: &[&str] = &["codex"];
-
 impl AgentBackend {
-    /// Return a human-readable name for the backend.
+    /// The backend's name, which for Claude and Codex is also its binary's.
     pub fn as_str(self) -> &'static str {
         match self {
             AgentBackend::Auto => "auto",
             AgentBackend::Claude => "claude",
             AgentBackend::Codex => "codex",
-        }
-    }
-
-    /// Return an ordered map of backends to try, with this preference first.
-    ///
-    /// Iteration order encodes fallback priority.
-    pub fn backends(self) -> IndexMap<AgentBackend, &'static [&'static str]> {
-        match self {
-            AgentBackend::Claude | AgentBackend::Auto => IndexMap::from([
-                (AgentBackend::Claude, CLAUDE_BINS),
-                (AgentBackend::Codex, CODEX_BINS),
-            ]),
-            AgentBackend::Codex => IndexMap::from([
-                (AgentBackend::Codex, CODEX_BINS),
-                (AgentBackend::Claude, CLAUDE_BINS),
-            ]),
         }
     }
 }

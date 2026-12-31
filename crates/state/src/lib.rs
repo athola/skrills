@@ -37,10 +37,7 @@ pub mod network;
 
 pub use cache::human_age;
 pub use env::{
-    cache_ttl, env_auto_persist, env_diag, env_include_claude, env_include_marketplace,
-    extra_dirs_from_env, home_dir, load_manifest_settings, manifest_file, runtime_overrides_path,
-    ManifestSettings,
+    cache_ttl, env_auto_persist, env_include_claude, env_include_marketplace, extra_dirs_from_env,
+    home_dir, load_manifest_settings, manifest_file, ManifestSettings,
 };
-pub use network::{
-    check_connectivity, is_offline, is_online, offline_source, NetworkStatus, OfflineSource,
-};
+pub use network::{check_connectivity, is_offline, offline_source, NetworkStatus, OfflineSource};

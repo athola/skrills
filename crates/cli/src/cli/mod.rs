@@ -1,12 +1,16 @@
 use clap::{ArgAction, Parser, Subcommand};
 use std::path::PathBuf;
 
+mod args;
 mod enums;
+mod registry;
 
+pub use args::{CreateSkillArgs, OutdatedArgs, RecommendSkillsSmartArgs, SetupArgs, SyncAllArgs};
 pub use enums::{
     AgentBackend, CertAction, CreateSkillMethod, DependencyDirection, OutputFormat, Platform,
     SyncEndpoint, ValidationTarget,
 };
+pub use registry::{InstallArgs, MarketplaceAction, PinArgs, PublishArgs, SearchMarketplaceArgs};
 
 /// Command-line interface for the `skrills` application.
 #[derive(Debug, Parser)]
@@ -37,6 +41,9 @@ fn parse_unit_interval(raw: &str) -> Result<f64, String> {
 }
 
 /// Available `skrills` commands.
+// Give a command with more than a few arguments a struct of its own. clap
+// builds the arguments written here in one function, and in a debug build
+// its stack frame is near the 2 MiB that a test thread has.
 #[derive(Debug, Subcommand)]
 pub enum Commands {
     /// Runs as an MCP server over stdio (default) or HTTP.
@@ -247,49 +254,7 @@ pub enum Commands {
         dry_run: bool,
     },
     /// Syncs all configurations (commands, MCP servers, preferences, skills).
-    SyncAll {
-        /// Source CLI: claude, codex, copilot, cursor, or an adapter name from
-        /// `~/.skrills/adapters`.
-        #[arg(long, default_value_t = SyncEndpoint::Builtin(Platform::Claude))]
-        from: SyncEndpoint,
-        /// Target CLI: claude, codex, copilot, cursor, or an adapter name from
-        /// `~/.skrills/adapters`. If omitted, syncs to every other built-in
-        /// CLI; configured adapters are synced only when named here.
-        #[arg(long)]
-        to: Option<SyncEndpoint>,
-        /// Preview changes without writing.
-        #[arg(long)]
-        dry_run: bool,
-        /// Do not overwrite existing commands on target side.
-        #[arg(long, default_value_t = false)]
-        skip_existing_commands: bool,
-        /// Include marketplace content (uninstalled plugins).
-        #[arg(long, env = "SKRILLS_INCLUDE_MARKETPLACE", default_value_t = false)]
-        include_marketplace: bool,
-        /// Exclude plugins by name (comma-separated). Skills and assets from
-        /// these plugins will not be synced to the target.
-        #[arg(long, value_delimiter = ',', env = "SKRILLS_EXCLUDE_PLUGINS")]
-        exclude_plugins: Vec<String>,
-        /// Validate the source skills for the strictest target before
-        /// syncing. Any error aborts every target, with nothing written.
-        #[arg(long)]
-        validate: bool,
-        /// Fix the source skills first (add missing frontmatter), then
-        /// validate as --validate does. With --dry-run, nothing is rewritten.
-        #[arg(long)]
-        autofix: bool,
-        /// Keep files from older plugin versions and superseded skill copies
-        /// in the target. By default sync overwrites with the latest cached
-        /// version and removes what that version no longer ships.
-        #[arg(long)]
-        keep_versions: bool,
-        /// Show a diff for each new or changed item and ask whether to write
-        /// it; only accepted items are written, and a rejected change leaves
-        /// the target's copy alone. Needs a terminal. With --dry-run nothing
-        /// is written, so nothing is asked.
-        #[arg(long)]
-        interactive: bool,
-    },
+    SyncAll(SyncAllArgs),
     /// Shows sync status and configuration differences.
     SyncStatus {
         /// Source CLI: claude, codex, copilot, cursor, or an adapter name from
@@ -411,36 +376,7 @@ pub enum Commands {
         format: OutputFormat,
     },
     /// Smart skill recommendations using dependencies, usage patterns, and project context.
-    RecommendSkillsSmart {
-        /// Optional skill URI for relationship-based recommendations.
-        #[arg(long)]
-        uri: Option<String>,
-        /// Optional prompt text for semantic matching.
-        #[arg(long)]
-        prompt: Option<String>,
-        /// Project directory for context analysis.
-        #[arg(long)]
-        project_dir: Option<PathBuf>,
-        /// Maximum recommendations to return.
-        #[arg(long, default_value = "10")]
-        limit: usize,
-        /// Include usage pattern analysis.
-        #[arg(long, default_value_t = true, value_parser = clap::builder::BoolishValueParser::new(), action = ArgAction::Set)]
-        include_usage: bool,
-        /// Include project context analysis.
-        #[arg(long, default_value_t = true, value_parser = clap::builder::BoolishValueParser::new(), action = ArgAction::Set)]
-        include_context: bool,
-        /// Auto-persist analytics to cache after building.
-        /// Can also be enabled via SKRILLS_AUTO_PERSIST=1 environment variable.
-        #[arg(long)]
-        auto_persist: bool,
-        /// Output format: text or json.
-        #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
-        format: OutputFormat,
-        /// Skills directory to include (default: all discovered skills).
-        #[arg(long = "skill-dir", value_name = "DIR")]
-        skill_dirs: Vec<PathBuf>,
-    },
+    RecommendSkillsSmart(RecommendSkillsSmartArgs),
     /// Analyze project context for recommendations.
     AnalyzeProjectContext {
         /// Project directory to analyze (defaults to cwd).
@@ -473,37 +409,7 @@ pub enum Commands {
         skill_dirs: Vec<PathBuf>,
     },
     /// Create a new skill via GitHub search, LLM generation, or both.
-    CreateSkill {
-        /// Name or topic for the skill.
-        #[arg(required_unless_present = "template")]
-        name: Option<String>,
-        /// Detailed description of what the skill should do (optional with --template).
-        #[arg(long, required_unless_present = "template")]
-        description: Option<String>,
-        /// Creation method: github, llm, or both (empirical is not implemented yet).
-        #[arg(long, default_value = "both", value_enum, conflicts_with = "template")]
-        method: CreateSkillMethod,
-        /// Scaffold from a built-in template without network or LLM access; `list` prints them.
-        #[arg(long, value_name = "NAME")]
-        template: Option<String>,
-        /// CLI the skill is written and validated for (with --template).
-        #[arg(long, value_enum, default_value_t = Platform::Claude, requires = "template")]
-        target: Platform,
-        /// Directory to create the skill in. Defaults to the --target CLI's
-        /// skill root with --template, otherwise to the installed client's
-        /// (Claude preferred).
-        #[arg(long)]
-        target_dir: Option<PathBuf>,
-        /// Project directory for context analysis.
-        #[arg(long, conflicts_with = "template")]
-        project_dir: Option<PathBuf>,
-        /// Preview without creating files.
-        #[arg(long)]
-        dry_run: bool,
-        /// Output format: text or json.
-        #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
-        format: OutputFormat,
-    },
+    CreateSkill(CreateSkillArgs),
     /// Search GitHub for existing SKILL.md files.
     SearchSkillsGithub {
         /// Search query for skills.
@@ -585,35 +491,7 @@ pub enum Commands {
         context: usize,
     },
     /// Sets up skrills for Claude Code, Codex, Copilot, or Cursor (binary, MCP registration, directories).
-    Setup {
-        /// Client to set up for (claude, codex, copilot, cursor, both for claude and codex, or all). If not specified, prompts interactively.
-        #[arg(long)]
-        client: Option<String>,
-        /// Binary installation directory. If not specified, uses default or prompts.
-        #[arg(long)]
-        bin_dir: Option<PathBuf>,
-        /// Reinstall/reconfigure existing setup.
-        #[arg(long)]
-        reinstall: bool,
-        /// Uninstall skrills configuration (removes the MCP registration).
-        #[arg(long)]
-        uninstall: bool,
-        /// Add installation for an additional client (preserves existing setup).
-        #[arg(long)]
-        add: bool,
-        /// Skip confirmation prompts (non-interactive mode).
-        #[arg(long, short = 'y')]
-        yes: bool,
-        /// Also sync skills to universal ~/.agents/skills directory for cross-agent reuse.
-        #[arg(long)]
-        universal: bool,
-        /// Source directory for mirroring skills (default: ~/.claude).
-        #[arg(long)]
-        mirror_source: Option<PathBuf>,
-        /// With --universal, also copy marketplace skills (uninstalled plugins).
-        #[arg(long, env = "SKRILLS_INCLUDE_MARKETPLACE", default_value_t = false)]
-        include_marketplace: bool,
-    },
+    Setup(SetupArgs),
     /// Mark a skill as deprecated with optional migration guidance.
     SkillDeprecate {
         /// Skill name to mark as deprecated.
@@ -643,25 +521,6 @@ pub enum Commands {
         /// Skills directory to search (default: all discovered skills).
         #[arg(long = "skill-dir", value_name = "DIR")]
         skill_dirs: Vec<PathBuf>,
-        /// Output format: text or json.
-        #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
-        format: OutputFormat,
-    },
-    /// Not implemented yet: pulling skills from a remote source. Lists the
-    /// commands to use instead.
-    SyncPull {
-        /// Remote source URL. Always refused, as remote sources are not implemented.
-        #[arg(long)]
-        source: Option<String>,
-        /// Specific skill name to pull (if omitted, pulls all from source).
-        #[arg(long)]
-        skill: Option<String>,
-        /// Target CLI to pull skills into.
-        #[arg(long, value_enum, default_value_t = Platform::Claude)]
-        target: Platform,
-        /// Preview changes without applying.
-        #[arg(long)]
-        dry_run: bool,
         /// Output format: text or json.
         #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
         format: OutputFormat,
@@ -731,6 +590,32 @@ pub enum Commands {
         #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
         format: OutputFormat,
     },
+    /// Manage the marketplaces skills are installed from.
+    ///
+    /// A marketplace is a `skills.toml` in a GitHub repository or on this
+    /// machine. It organizes skills and pins each to a commit and a content
+    /// hash. It works for every tool skrills can write to.
+    Marketplace {
+        #[command(subcommand)]
+        action: MarketplaceAction,
+    },
+    /// Search the skill marketplaces you added.
+    ///
+    /// A listing is not a safety check.
+    SearchMarketplace(SearchMarketplaceArgs),
+    /// Install or update a skill from a marketplace, for any tool.
+    ///
+    /// Shows every file first and asks. The files must match the
+    /// marketplace's hash and pass validation. A folder that was edited, or
+    /// did not come from the marketplace, is never replaced.
+    Install(InstallArgs),
+    /// List marketplace skills that have an update or were withdrawn.
+    Outdated(OutdatedArgs),
+    /// Add a skill to a marketplace's index.
+    ///
+    /// The skill must be pushed to a public GitHub repository. Writes the
+    /// index file given by `--marketplace`; sharing it is a pull request.
+    Publish(PublishArgs),
     /// Generate detailed usage reports for skills.
     ///
     /// Counts skill calls in the analytics cache. Slash commands and skills
@@ -1175,7 +1060,7 @@ mod tests {
         .expect("recommend-skills-smart args should parse");
 
         match cli.command {
-            Some(Commands::RecommendSkillsSmart {
+            Some(Commands::RecommendSkillsSmart(RecommendSkillsSmartArgs {
                 uri,
                 prompt,
                 project_dir,
@@ -1185,7 +1070,7 @@ mod tests {
                 auto_persist,
                 format,
                 skill_dirs,
-            }) => {
+            })) => {
                 assert_eq!(uri.as_deref(), Some("skill://skrills/codex/test-skill"));
                 assert_eq!(prompt.as_deref(), Some("testing workflow"));
                 assert_eq!(project_dir, Some(PathBuf::from("/tmp/project")));
@@ -1212,7 +1097,9 @@ mod tests {
         .expect("recommend-skills-smart with --auto-persist should parse");
 
         match cli.command {
-            Some(Commands::RecommendSkillsSmart { auto_persist, .. }) => {
+            Some(Commands::RecommendSkillsSmart(RecommendSkillsSmartArgs {
+                auto_persist, ..
+            })) => {
                 assert!(auto_persist, "--auto-persist flag should be true");
             }
             _ => unreachable!("expected RecommendSkillsSmart command"),
@@ -1309,7 +1196,7 @@ mod tests {
         .expect("create-skill args should parse");
 
         match cli.command {
-            Some(Commands::CreateSkill {
+            Some(Commands::CreateSkill(CreateSkillArgs {
                 name,
                 description,
                 method,
@@ -1319,7 +1206,7 @@ mod tests {
                 project_dir,
                 dry_run,
                 format,
-            }) => {
+            })) => {
                 assert_eq!(name.as_deref(), Some("audit-skill"));
                 assert_eq!(description.as_deref(), Some("Audit build outputs"));
                 assert!(matches!(method, CreateSkillMethod::Github));
@@ -1346,12 +1233,12 @@ mod tests {
         .expect("template parses without --description");
 
         match cli.command {
-            Some(Commands::CreateSkill {
+            Some(Commands::CreateSkill(CreateSkillArgs {
                 template,
                 target,
                 description,
                 ..
-            }) => {
+            })) => {
                 assert_eq!(template.as_deref(), Some("testing"));
                 assert_eq!(target, Platform::Cursor);
                 assert_eq!(description, None);
@@ -1509,7 +1396,7 @@ mod tests {
         .expect("sync-all args should parse");
 
         match cli.command {
-            Some(Commands::SyncAll {
+            Some(Commands::SyncAll(SyncAllArgs {
                 from,
                 to,
                 dry_run,
@@ -1520,7 +1407,7 @@ mod tests {
                 autofix,
                 keep_versions,
                 interactive,
-            }) => {
+            })) => {
                 assert!(!interactive);
                 assert_eq!(from, SyncEndpoint::Builtin(Platform::Codex));
                 assert_eq!(to, Some(SyncEndpoint::Builtin(Platform::Copilot)));
@@ -1541,7 +1428,7 @@ mod tests {
         let cli = Cli::try_parse_from(["skrills", "sync-all", "--to", "cursor", "--keep-versions"])
             .expect("--keep-versions should parse");
         match cli.command {
-            Some(Commands::SyncAll { keep_versions, .. }) => assert!(keep_versions),
+            Some(Commands::SyncAll(SyncAllArgs { keep_versions, .. })) => assert!(keep_versions),
             _ => unreachable!("expected SyncAll command"),
         }
     }
@@ -1716,7 +1603,7 @@ mod tests {
         .expect("setup args should parse");
 
         match cli.command {
-            Some(Commands::Setup {
+            Some(Commands::Setup(SetupArgs {
                 client,
                 bin_dir,
                 reinstall,
@@ -1726,7 +1613,7 @@ mod tests {
                 universal,
                 mirror_source,
                 include_marketplace: _,
-            }) => {
+            })) => {
                 assert_eq!(client.as_deref(), Some("claude"));
                 assert_eq!(bin_dir, Some(PathBuf::from("/usr/local/bin")));
                 assert!(reinstall);
@@ -1750,10 +1637,10 @@ mod tests {
             .expect("setup args should parse")
             .command
         {
-            Some(Commands::Setup {
+            Some(Commands::Setup(SetupArgs {
                 include_marketplace,
                 ..
-            }) => include_marketplace,
+            })) => include_marketplace,
             _ => unreachable!("expected Setup command"),
         };
 
@@ -2176,9 +2063,9 @@ mod tests {
         .expect("sync-all --from claude --to cursor --dry-run should parse");
 
         match cli.command {
-            Some(Commands::SyncAll {
+            Some(Commands::SyncAll(SyncAllArgs {
                 from, to, dry_run, ..
-            }) => {
+            })) => {
                 assert_eq!(from, SyncEndpoint::Builtin(Platform::Claude));
                 assert_eq!(to, Some(SyncEndpoint::Builtin(Platform::Cursor)));
                 assert!(dry_run);
@@ -2202,7 +2089,7 @@ mod tests {
             let cli = Cli::try_parse_from(["skrills", "sync-all", "--from", name, "--to", other])
                 .unwrap_or_else(|e| panic!("--from {name}: {e}"));
             match cli.command {
-                Some(Commands::SyncAll { from, .. }) => {
+                Some(Commands::SyncAll(SyncAllArgs { from, .. })) => {
                     assert_eq!(from, SyncEndpoint::Builtin(platform))
                 }
                 _ => unreachable!("expected SyncAll command"),
@@ -2214,7 +2101,7 @@ mod tests {
             .unwrap()
             .command
         {
-            Some(Commands::SyncAll { from, .. }) => {
+            Some(Commands::SyncAll(SyncAllArgs { from, .. })) => {
                 assert_eq!(from, SyncEndpoint::Custom("vscode".to_string()))
             }
             _ => unreachable!("expected SyncAll command"),
@@ -2246,82 +2133,11 @@ mod tests {
             .unwrap()
             .command
         {
-            Some(Commands::SyncAll { from, .. }) => {
+            Some(Commands::SyncAll(SyncAllArgs { from, .. })) => {
                 assert_eq!(from, SyncEndpoint::Builtin(Platform::Claude))
             }
             _ => unreachable!("expected SyncAll command"),
         }
-    }
-
-    // --- Platform enum method tests ---
-
-    #[test]
-    fn sync_source_as_str_returns_expected_names() {
-        assert_eq!(Platform::Claude.as_str(), "claude");
-        assert_eq!(Platform::Codex.as_str(), "codex");
-        assert_eq!(Platform::Copilot.as_str(), "copilot");
-        assert_eq!(Platform::Cursor.as_str(), "cursor");
-    }
-
-    #[test]
-    fn sync_source_is_predicates() {
-        assert!(Platform::Claude.is_claude());
-        assert!(!Platform::Claude.is_codex());
-
-        assert!(Platform::Codex.is_codex());
-        assert!(!Platform::Codex.is_claude());
-
-        assert!(Platform::Copilot.is_copilot());
-        assert!(!Platform::Copilot.is_cursor());
-
-        assert!(Platform::Cursor.is_cursor());
-        assert!(!Platform::Cursor.is_copilot());
-    }
-
-    #[test]
-    fn sync_source_default_target() {
-        assert!(matches!(Platform::Claude.default_target(), Platform::Codex));
-        assert!(matches!(Platform::Codex.default_target(), Platform::Claude));
-        assert!(matches!(
-            Platform::Copilot.default_target(),
-            Platform::Claude
-        ));
-        assert!(matches!(
-            Platform::Cursor.default_target(),
-            Platform::Claude
-        ));
-    }
-
-    #[test]
-    fn sync_source_other_targets_excludes_self() {
-        for source in [
-            Platform::Claude,
-            Platform::Codex,
-            Platform::Copilot,
-            Platform::Cursor,
-        ] {
-            let targets = source.other_targets();
-            assert_eq!(targets.len(), 3, "{:?} should have 3 other targets", source);
-            assert!(
-                !targets.iter().any(|t| t.as_str() == source.as_str()),
-                "{:?} should not include itself in other_targets",
-                source,
-            );
-        }
-    }
-
-    // --- AgentBackend enum method tests ---
-
-    #[test]
-    fn agent_backend_as_str() {
-        assert_eq!(AgentBackend::Auto.as_str(), "auto");
-        assert_eq!(AgentBackend::Claude.as_str(), "claude");
-        assert_eq!(AgentBackend::Codex.as_str(), "codex");
-    }
-
-    #[test]
-    fn agent_backend_default_is_auto() {
-        assert_eq!(AgentBackend::default(), AgentBackend::Auto);
     }
 
     /// `--from`/`--to` of the sync commands take a configured adapter's name.
@@ -2342,7 +2158,7 @@ mod tests {
                 Some(Commands::SyncCommands { from, to, .. })
                 | Some(Commands::SyncMcpServers { from, to, .. })
                 | Some(Commands::SyncPreferences { from, to, .. })
-                | Some(Commands::SyncAll { from, to, .. })
+                | Some(Commands::SyncAll(SyncAllArgs { from, to, .. }))
                 | Some(Commands::SyncStatus { from, to, .. }) => (from, to),
                 _ => unreachable!("{command} parsed to another command"),
             };

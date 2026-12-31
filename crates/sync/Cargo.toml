@@ -3,7 +3,7 @@ name = "skrills_sync"
 version = "0.10.0"
 edition.workspace = true
 rust-version.workspace = true
-description = "Preference synchronization and validation sync utilities for skrills"
+description = "Cross-agent configuration sync for skrills"
 license = "MIT"
 repository = "https://github.com/athola/skrills"
 documentation = "https://athola.github.io/skrills/"
@@ -38,6 +38,5 @@ clap = ["dep:clap"]
 [dev-dependencies]
 tempfile.workspace = true
 mockall = "0.15"
-tokio = { version = "1", features = ["full"] }
 proptest = "1.4"
 skrills-test-utils = { path = "../test-utils" }

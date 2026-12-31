@@ -16,29 +16,29 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use skrills_snapshot::{Alert, Severity, WindowSnapshot};
+use skrills_snapshot::{Alert, AlertCounts, Fingerprint, Severity, WindowSnapshot};
 
 /// View-side state used by the cold-window TUI panes.
 #[derive(Debug, Default, Clone)]
 pub struct ColdWindowState {
     /// The most recent snapshot received on the bus.
-    pub current: Option<Arc<WindowSnapshot>>,
+    current: Option<Arc<WindowSnapshot>>,
     /// Fingerprints of WARNING-tier alerts the user has dismissed.
     /// Stays sticky across ticks (re-firing a warning needs an
     /// alert-history clear from the policy side).
-    pub acked_warnings: HashSet<String>,
+    acked_warnings: HashSet<Fingerprint>,
     /// Fingerprints of non-warning alerts hidden by master-ack. A
     /// fingerprint is dropped when a snapshot no longer carries it as
     /// a non-warning alert, so the alert shows again if it recurs.
-    pub acked_non_warnings: HashSet<String>,
+    acked_non_warnings: HashSet<Fingerprint>,
     /// Whether to ring the terminal bell when a new WARNING fires.
     /// Maps to the `--no-bell` CLI flag.
-    pub bell_enabled: bool,
+    bell_enabled: bool,
     /// WARNING fingerprints in the current snapshot that have already
     /// been rung, so a standing warning rings once rather than on every
     /// tick. A fingerprint that drops out of a snapshot is forgotten, so
     /// the warning rings again if it re-fires later.
-    rung_warnings: HashSet<String>,
+    rung_warnings: HashSet<Fingerprint>,
 }
 
 impl ColdWindowState {
@@ -53,10 +53,29 @@ impl ColdWindowState {
         }
     }
 
+    /// Builder: whether a new WARNING rings the bell (`--no-bell`).
+    #[must_use]
+    pub fn with_bell(mut self, enabled: bool) -> Self {
+        self.bell_enabled = enabled;
+        self
+    }
+
+    /// The most recent snapshot received on the bus.
+    #[must_use]
+    pub fn current(&self) -> Option<&WindowSnapshot> {
+        self.current.as_deref()
+    }
+
+    /// Fingerprints of the WARNING-tier alerts the user has dismissed.
+    #[must_use]
+    pub fn acked_warnings(&self) -> &HashSet<Fingerprint> {
+        &self.acked_warnings
+    }
+
     /// Apply a new snapshot, updating the current view. Returns `true`
     /// when the caller **should ring the terminal bell**, that is,
     /// when this snapshot introduces a previously-unseen WARNING-tier
-    /// alert *and* [`Self::bell_enabled`] is set. The `bell_enabled`
+    /// alert *and* the bell is enabled. The `bell_enabled`
     /// gate is applied here, so a `true` return means ring
     /// unconditionally; the caller does not re-check the flag.
     pub fn ingest(&mut self, snapshot: Arc<WindowSnapshot>) -> bool {
@@ -68,7 +87,7 @@ impl ColdWindowState {
         {
             return false;
         }
-        let warnings: HashSet<String> = snapshot
+        let warnings: HashSet<Fingerprint> = snapshot
             .alerts
             .iter()
             .filter(|alert| matches!(alert.severity, Severity::Warning))
@@ -117,14 +136,7 @@ impl ColdWindowState {
     /// Acknowledge a single WARNING-tier alert by fingerprint.
     /// Returns true if the alert was newly acknowledged.
     pub fn ack_warning(&mut self, fingerprint: &str) -> bool {
-        self.acked_warnings.insert(fingerprint.to_string())
-    }
-
-    /// Re-arm a warning fingerprint so a future re-trigger surfaces
-    /// again (used when alert history clears via policy).
-    pub fn unack_warning(&mut self, fingerprint: &str) -> bool {
-        self.rung_warnings.remove(fingerprint);
-        self.acked_warnings.remove(fingerprint)
+        self.acked_warnings.insert(fingerprint.into())
     }
 
     /// Visible alerts after applying ack filters and sorting them
@@ -142,90 +154,52 @@ impl ColdWindowState {
                 _ => !self.acked_non_warnings.contains(&a.fingerprint),
             })
             .collect();
-        visible.sort_by(|a, b| {
-            a.severity
-                .rank()
-                .cmp(&b.severity.rank())
-                .then(b.fired_at_ms.cmp(&a.fired_at_ms))
-        });
+        visible.sort_by(|a, b| a.display_order(b));
         visible
     }
 
     /// Count visible alerts grouped by tier (for the status bar).
     pub fn alert_counts_by_tier(&self) -> AlertCounts {
-        let mut counts = AlertCounts::default();
-        for alert in self.visible_alerts() {
-            match alert.severity {
-                Severity::Warning => counts.warning += 1,
-                Severity::Caution => counts.caution += 1,
-                Severity::Advisory => counts.advisory += 1,
-                Severity::Status => counts.status += 1,
-            }
-        }
-        counts
+        self.visible_alerts().into_iter().collect()
     }
 
     /// Total token usage from the most recent snapshot.
     pub fn token_total(&self) -> u64 {
         self.current
             .as_deref()
-            .map(|s| s.token_ledger.total)
+            .map(|s| s.token_ledger.total.get())
             .unwrap_or(0)
-    }
-}
-
-/// Per-tier alert counts for the status bar.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub struct AlertCounts {
-    /// Warning-tier count.
-    pub warning: usize,
-    /// Caution-tier count.
-    pub caution: usize,
-    /// Advisory-tier count.
-    pub advisory: usize,
-    /// Status-tier count.
-    pub status: usize,
-}
-
-impl AlertCounts {
-    /// Total count across all tiers.
-    pub fn total(&self) -> usize {
-        self.warning + self.caution + self.advisory + self.status
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use skrills_snapshot::{AlertBand, LoadSample, TokenLedger};
+    use skrills_snapshot::AlertBand;
+    use skrills_test_utils::cold_window_fixtures::WindowSnapshotBuilder;
 
     fn alert(fingerprint: &str, severity: Severity, fired_at_ms: u64) -> Alert {
-        Alert {
-            fingerprint: fingerprint.to_string(),
+        Alert::new(
+            fingerprint,
             severity,
-            title: format!("title-{fingerprint}"),
-            message: format!("message-{fingerprint}"),
-            band: Some(AlertBand::new(0.0, 0.0, 1.0, 0.95).expect("test fixture")),
-            fired_at_ms,
-            dwell_ticks: 1,
-        }
+            format!("title-{fingerprint}"),
+            format!("message-{fingerprint}"),
+        )
+        .expect("fingerprint is not empty")
+        .with_band(AlertBand::new(0.0, 0.0, 1.0, 0.95).expect("test fixture"))
+        .with_fired_at_ms(fired_at_ms)
+        .with_dwell_ticks(1)
     }
 
     fn snapshot(version: u64, alerts: Vec<Alert>) -> Arc<WindowSnapshot> {
-        Arc::new(WindowSnapshot {
-            version,
-            timestamp_ms: 1_700_000_000_000 + version * 2_000,
-            token_ledger: TokenLedger {
-                total: 25_000,
-                ..Default::default()
-            },
-            alerts,
-            hints: vec![],
-            research_findings: vec![],
-            plugin_health: vec![],
-            load_sample: LoadSample::default(),
-            next_tick_ms: 2_000,
-        })
+        Arc::new(
+            WindowSnapshotBuilder::empty()
+                .with_version(version)
+                .with_timestamp_ms(1_700_000_000_000 + version * 2_000)
+                .with_total(25_000)
+                .with_alerts(alerts)
+                .build(),
+        )
     }
 
     #[test]
@@ -299,15 +273,6 @@ mod tests {
     }
 
     #[test]
-    fn unack_after_ringing_lets_the_warning_ring_again() {
-        let mut s = ColdWindowState::new();
-        assert!(s.ingest(snapshot(1, vec![alert("w1", Severity::Warning, 100)])));
-        s.ack_warning("w1");
-        s.unack_warning("w1");
-        assert!(s.ingest(snapshot(2, vec![alert("w1", Severity::Warning, 100)])));
-    }
-
-    #[test]
     fn master_ack_clears_non_warnings_only() {
         let mut s = ColdWindowState::new();
         let snap = snapshot(
@@ -349,16 +314,6 @@ mod tests {
         let mut s = ColdWindowState::new();
         assert!(s.ack_warning("w1"));
         assert!(!s.ack_warning("w1"));
-    }
-
-    #[test]
-    fn unack_warning_re_arms_fingerprint() {
-        let mut s = ColdWindowState::new();
-        s.ack_warning("w1");
-        assert!(s.unack_warning("w1"));
-        let snap = snapshot(1, vec![alert("w1", Severity::Warning, 100)]);
-        let bell = s.ingest(snap);
-        assert!(bell);
     }
 
     #[test]

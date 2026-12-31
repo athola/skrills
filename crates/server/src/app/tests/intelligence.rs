@@ -423,19 +423,19 @@ fn test_create_skill_tool_invalid_method() {
     );
 }
 
-/// GIVEN a home with no Claude session history
+/// GIVEN any home
 /// WHEN create_skill_tool is called with the empirical method
 /// THEN the tool result is flagged as a tool-level error
 #[test]
-fn create_skill_reports_a_tool_error_when_empirical_generation_finds_no_sessions() {
+fn create_skill_reports_empirical_generation_as_a_tool_error() {
     let _guard = crate::test_support::env_guard();
     let temp = tempdir().unwrap();
     let _home_guard = crate::test_support::set_env_var("HOME", Some(temp.path().to_str().unwrap()));
 
     let service = SkillService::new_with_ttl(Vec::new(), Duration::from_secs(1)).unwrap();
     let args = json!({
-        "name": "no-sessions",
-        "description": "a skill built from behaviour that was never recorded",
+        "name": "from-behaviour",
+        "description": "a skill built from recorded behaviour",
         "method": "empirical",
         "dry_run": true
     })
@@ -458,25 +458,25 @@ fn create_skill_reports_a_tool_error_when_empirical_generation_finds_no_sessions
     assert_eq!(structured["success"], json!(false));
     let errors = structured["errors"].to_string();
     assert!(
-        errors.contains("Session history directory not found"),
+        errors.contains("not implemented; use --method llm or --method both"),
         "{errors}"
     );
 }
 
-/// Session parsing in `create-skill` is blocking file I/O. Run inline on the
+/// The project walk in `create-skill` is blocking file I/O. Run inline on the
 /// only worker it starves every other task; through `run_blocking` the worker
-/// is handed over first. The session file here is a FIFO whose writer is a
-/// task queued on the same worker, so the read only finishes if that task
-/// gets to run while the parse is blocked.
+/// is handed over first. The manifest here is a FIFO whose writer is a task
+/// queued on the same worker, so the read only finishes if that task gets to
+/// run while the walk is blocked.
 #[cfg(unix)]
 #[test]
-fn create_skill_lets_other_tasks_run_while_it_reads_sessions() {
+fn create_skill_lets_other_tasks_run_while_it_reads_the_project() {
     let _guard = crate::test_support::env_guard();
     let temp = tempdir().unwrap();
     let _home_guard = crate::test_support::set_env_var("HOME", Some(temp.path().to_str().unwrap()));
-    let project = temp.path().join(".claude/projects/p");
+    let project = temp.path().join("project");
     fs::create_dir_all(&project).unwrap();
-    let fifo = project.join("s.jsonl");
+    let fifo = project.join("package.json");
     let status = std::process::Command::new("mkfifo")
         .arg(&fifo)
         .status()
@@ -485,8 +485,9 @@ fn create_skill_lets_other_tasks_run_while_it_reads_sessions() {
 
     let service = SkillService::new_with_ttl(Vec::new(), Duration::from_secs(1)).unwrap();
     let args = json!({
-        "name": "fifo-sessions",
-        "description": "reads a session file another task writes",
+        "name": "fifo-project",
+        "description": "reads a manifest another task writes",
+        "project_dir": project.display().to_string(),
         "method": "empirical",
         "dry_run": true
     })
@@ -505,7 +506,7 @@ fn create_skill_lets_other_tasks_run_while_it_reads_sessions() {
         let outcome = runtime.block_on(async move {
             tokio::spawn(async move {
                 tokio::spawn(async move {
-                    std::fs::write(&writer_path, "").unwrap();
+                    std::fs::write(&writer_path, "{}").unwrap();
                 });
                 service.create_skill_tool(args).await
             })
@@ -520,7 +521,7 @@ fn create_skill_lets_other_tasks_run_while_it_reads_sessions() {
         Err(_) => {
             // Release the blocked reader so the runtime thread can finish.
             let _ = std::fs::write(&fifo, "");
-            panic!("create-skill blocked the only worker while reading sessions");
+            panic!("create-skill blocked the only worker while reading the project");
         }
     }
 }
@@ -1309,7 +1310,6 @@ fn usage_events_are_parsed_once_per_ttl_and_capped() {
         timestamp: n,
         skill_path: format!("skill-{n}"),
         session_id: "s".into(),
-        prompt_context: None,
     };
     let temp = tempdir().unwrap();
     let home = temp.path().join("cache-home");

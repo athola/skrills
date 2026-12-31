@@ -177,7 +177,7 @@ skrills sync-status --from claude
 Every `sync`, `sync-all`, `sync-commands`, `sync-mcp-servers`,
 `sync-preferences`, `sync-agents`, `mirror`, TUI sync, MCP sync and
 `prune --apply` snapshots what it is about to overwrite or delete, so a bad
-run can be undone (`sync-pull` writes nothing yet, so it takes no snapshot):
+run can be undone:
 
 ```bash
 skrills sync-rollback            # Restore the most recent snapshot
@@ -356,9 +356,10 @@ does not exist is refused too. `~` expands to your home directory. When
 `project_roots` is unset, any directory is accepted, and `serve --http` on a
 non-loopback address logs a warning at startup. The check applies only to a
 `project_dir` the client passes; when it passes none, the tools use the
-server's working directory.
+server's working directory. The `skill_dir` of `publish-skill` is limited in
+the same way.
 
-The MCP server exposes 36 core tools (48 with the default subagent and gateway features) for validation, analysis, sync, intelligence, and research directly to your AI assistant. The HTTP mode serves a browser dashboard with skill usage, recent activity, MCP servers and installed skills.
+The MCP server exposes 42 core tools (54 with the default subagent and gateway features) for validation, analysis, sync, intelligence, marketplaces, and research directly to your AI assistant. The HTTP mode serves a browser dashboard with skill usage, recent activity, MCP servers and installed skills.
 
 While it runs, `serve --http` reads new Claude Code (`~/.claude/projects`) and
 Codex (`~/.codex/sessions`) transcripts every minute and records each skill
@@ -562,7 +563,7 @@ skrills create-skill my-new-skill --template debugging --target codex
 
 The built-in templates are `debugging`, `code-review`, `testing`, `documentation`, and `refactoring`. They are compiled into the binary, so `--template` makes no network or LLM call. Each run renders `name` and `description` frontmatter plus the template body, then checks the result against the target's validator before writing (Cursor has no validator of its own and is checked against all three). Without `--target-dir` the skill goes to `~/.claude/skills`, `~/.agents/skills` (Codex), `~/.copilot/skills` (or `$COPILOT_HOME/skills`), or `~/.cursor/skills`. Like the other methods, it refuses to replace an existing `SKILL.md`. An unknown template name fails and lists the valid names.
 
-`--method empirical` is not implemented: it reads Claude Code session history, reports how many events it found, and creates no skill. Use `llm` or `both` instead.
+`--method empirical` is not implemented: it fails and creates no skill. Use `llm` or `both` instead.
 
 ### search-skills-github
 
@@ -678,11 +679,152 @@ A Codex import goes to `~/.agents/skills`, where Codex loads skills.
 `--force` overwrites an existing skill; `--dry-run` writes nothing. Importing a
 skill from the directory it is already installed in is an error.
 
-### sync-pull
+### Skill marketplaces
 
-Not implemented. There is no remote skill registry to pull from. `skrills sync-pull` without
-`--source` prints the alternatives (`skill-import`, `sync`, `sync-all`); with
-`--source` it exits with an error.
+A marketplace is a `skills.toml` that organizes skills and pins each release to
+a commit and a SHA-256 of its files. It is kept in a GitHub repository, or in a
+folder of yours. The skills stay in their own repositories. Marketplaces work
+like Claude Code's: add one by its source, then install `skill@marketplace`.
+They differ in that one marketplace serves every tool skrills can write to, and
+that they hold skills, not plugins. None is built in.
+
+A listing is not a safety check. An agent follows the skills you install and
+may run their scripts, so read them first.
+
+#### The index: skills.toml
+
+```toml
+name = "team-skills"                  # what people type after the @
+description = "Skills we review and use"
+
+[owner]                               # optional; also takes email and url
+name = "Platform team"
+
+[defaults]
+repo = "our-org/skills"               # for skills that name no repo
+
+[categories.review]
+description = "Reading and checking code"
+
+[skills.code-review]
+description = "Finds bugs in a diff"
+category = "review"                   # one of the categories above
+tags = ["rust", "python"]
+path = "skills/code-review"           # its folder; "." for the whole repository
+
+[skills.changelog]
+description = "Writes release notes"
+repo = "someone/changelog-skill"
+path = "."
+```
+
+Only `name` is required, and each skill needs `description`, `path` and a
+`repo` of its own or by default. Names, categories and tags are lowercase
+letters, digits and single hyphens. A key or category that is not known is an
+error, with its line.
+
+As written above, the skills can be found and not installed: nothing says yet
+which files were meant. `marketplace pin` adds that, and leaves your comments,
+order and descriptions alone:
+
+```toml
+[[skills.code-review.releases]]       # oldest first
+version = "1.2.0"
+commit = "<full commit SHA>"
+sha256 = "<hash of the files>"
+```
+
+A release never changes. To withdraw one, add `yanked = "<reason>"` to it.
+
+#### marketplace
+
+```bash
+skrills marketplace add our-org/skills-index   # a GitHub repository
+skrills marketplace add ~/my-skills            # a folder with a skills.toml
+skrills marketplace list
+skrills marketplace remove team-skills
+skrills marketplace pin code-review --marketplace team-skills
+```
+
+`add` uses the name in the index, and refuses a name that belongs to another
+source. The list is in `~/.skrills/marketplaces.toml`, which you can edit:
+
+```toml
+[marketplaces.team-skills]
+source = "our-org/skills-index"       # or an absolute or ~ path
+```
+
+`remove` leaves installed skills in place. There is no `update`: the index is
+read again each time, so a withdrawn release shows at once.
+
+`pin` downloads the skill, checks it and adds a release: the newest commit of
+the default branch, or `--commit <SHA>`. `--marketplace` is a marketplace you
+added or a path. One on GitHub is only checked against; to change it, pin in a
+checkout and open a pull request.
+
+#### search-marketplace
+
+```bash
+skrills search-marketplace "code review"
+skrills search-marketplace --category review --marketplace team-skills
+skrills search-marketplace            # every skill
+```
+
+Shows skills whose name, description, category or tags have every word.
+`--limit <N>` (default: `50`) and `--format text|json`.
+
+#### install
+
+```bash
+skrills install code-review
+skrills install code-review@team-skills --target codex,cursor
+skrills install code-review --target windsurf       # a custom adapter
+skrills install code-review --dir ./agent/skills    # any other folder
+skrills install code-review --release-version 1.0.0 --dry-run
+```
+
+Lists the files, marks those an agent could run, links to the pinned source and
+asks before it writes. The name must be exact, and `@marketplace` is needed
+when more than one has it. The files must match the marketplace's hash and pass
+validation.
+
+`--target` is `claude` (the default), `codex`, `copilot`, `cursor`, or any tool
+described by a [custom adapter](custom-adapters.md) with a `skills_dir`; name
+several with commas. `--dir` takes a folder of skills instead. `--yes` skips
+the question and is required without a terminal and with `--format json`;
+`--dry-run` writes nothing.
+
+Run it again to update, with the same target: it shows which files change. A
+folder you edited, one that no marketplace install created, and an update that
+comes from another repository or marketplace are refused; move the folder away
+first. Files may not be links or larger than 1 MiB; a skill has at most 200
+files and 5 MiB. Hidden files, such as `.gitignore`, are left out.
+
+#### outdated
+
+`skrills outdated` compares what you installed with its marketplace: an update
+is available, the release was withdrawn, the skill left the marketplace or
+changed its source, or the folder was edited. It changes nothing. `--format
+json` for scripts. Installs are recorded in `~/.skrills/registry-installs.json`.
+
+#### publish
+
+```bash
+git clone https://github.com/our-org/skills-index
+skrills publish ./my-skill --marketplace ./skills-index
+```
+
+Adds a release of your own skill to the index in that checkout, for you to
+commit and open as a pull request. The skill must be in a public GitHub
+repository, committed and pushed: the files are downloaded and compared with
+yours. Its folder name must be the `name` in `SKILL.md`. The version is
+`--release-version`, else `version` from the frontmatter, else the short
+commit. `--repo` replaces the `origin` remote, and `--dry-run` changes nothing.
+
+#### From an MCP client
+
+`skrills serve` offers the same work as [MCP tools](#marketplace-tools), so an
+agent in any MCP client can search, preview and install.
 
 ### skill-deprecate
 
@@ -900,8 +1042,9 @@ Launch the interactive terminal interface:
 skrills tui
 ```
 
-Asks a few yes/no questions, then mirrors Claude's skills, agents, commands,
-MCP servers and preferences into Codex. `--skill-dir` is accepted but ignored.
+Asks a few yes/no questions, then runs [`mirror`](#mirror) with your answers:
+Claude's skills, agents, commands, MCP servers and preferences go to Codex, and
+`~/.codex/AGENTS.md` is refreshed. `--skill-dir` is accepted but ignored.
 
 ### dashboard
 
@@ -982,6 +1125,45 @@ When running as an MCP server, skrills exposes these tools to your AI assistant:
 | `search-skills-github` | Search GitHub for existing `SKILL.md` files |
 | `resolve-dependencies` | Resolve direct/transitive dependencies or dependents |
 | `recommend-skills` | Suggest related skills based on dependency relationships |
+
+### Marketplace Tools
+
+These work with the [marketplaces](#skill-marketplaces) you added with
+`skrills marketplace add`. No tool adds or removes one.
+
+| Tool | Purpose |
+|------|---------|
+| `list-marketplaces` | The marketplaces you added, with their categories |
+| `search-marketplace` | Search them by words, category or marketplace |
+| `preview-skill` | A skill's files, scripts, source link and SHA-256; writes nothing |
+| `install-skill` | Install or update for one or more tools; needs the SHA-256 from `preview-skill` |
+| `outdated-skills` | Compare installed skills with their marketplaces |
+| `publish-skill` | Add a release to a marketplace that is a folder on this machine |
+
+The hash makes sure that what is installed is what was shown. It does not make
+the agent ask you. To have Claude Code ask before each install or release, in
+auto mode too, add this to `~/.claude/settings.json`:
+
+```json
+{
+  "permissions": {
+    "ask": [
+      "mcp__skrills__install-skill",
+      "mcp__skrills__publish-skill",
+      "mcp__plugin_skrills_skrills__install-skill",
+      "mcp__plugin_skrills_skrills__publish-skill"
+    ]
+  }
+}
+```
+
+The first two names apply when `skrills setup` registered the server, the last
+two when the plugin did. Recent versions of Codex take `approval_mode` per tool
+in `config.toml`; Codex 0.77.0 ignores it without a warning.
+
+`publish-skill` adds only releases of skills the index lists, or of its default
+repository, at a commit on that repository's default branch. For anything else,
+run `skrills publish`.
 
 ### Skill Tracing Tools
 

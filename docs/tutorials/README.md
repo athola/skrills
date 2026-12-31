@@ -12,8 +12,8 @@ docs/tutorials/
 
 assets/
 ├── tapes/              # VHS tape files for terminal recordings
-│   ├── quickstart.tape
-│   └── *.manifest.yaml # Multi-component tutorial manifests
+│   ├── mcp.tape
+│   └── quickstart.tape
 └── gifs/               # Generated GIF outputs
     └── quickstart.gif
 ```

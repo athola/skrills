@@ -41,7 +41,7 @@ flowchart TD
 
 ### Components
 
-1. **MCP Server**: Handles skill discovery and rendering operations via stdio protocol.
+1. **MCP Server**: Handles skill discovery and rendering operations over stdio or HTTP.
 2. **Skill Discovery**: Scans the filesystem and loads skill definitions from configured directories.
 3. **Cache System**: In-memory cache for skill metadata to improve retrieval performance.
 4. **Configuration**: Manages settings through TOML/JSON files and environment variables.
@@ -57,12 +57,12 @@ flowchart TD
 | **Skill Content** | `SKILL.md` files containing prompts, workflows, and operational logic. | Medium | High | High |
 | **User Prompts** | User inputs processed for skill matching and context injection. | High | High | Medium |
 | **Configuration** | Server settings, parameters, file paths, and credentials. | High | High | Medium |
-| **Cache Data** | Cached skill metadata and embeddings. | Medium | Medium | Low |
+| **Cache Data** | Cached skill metadata. | Medium | Medium | Low |
 
 ### Data Classification
 - **Critical**: TLS private keys, API keys, signing keys. Compromise impact: Severe.
 - **High**: User prompts, configuration files, skill content. Compromise impact: Significant.
-- **Medium**: Cached embeddings, skill metadata. Compromise impact: Moderate.
+- **Medium**: Skill metadata. Compromise impact: Moderate.
 - **Low**: Operational logs, performance metrics, temporary files. Compromise impact: Minimal.
 
 ---
@@ -85,7 +85,7 @@ flowchart TD
 - **Threat**: Malicious skill files inject harmful prompts or code.
 - **Scenarios**: An attacker places a malicious `SKILL.md` (with prompt injection payloads) in a skill directory (e.g., [`~/.codex/skills/`](~/.codex/skills/)). The client executes the injected instructions upon loading.
 - **Impact**: High. Unauthorized command execution, data exfiltration, or system compromise.
-- **Mitigations**: Treat skill content as untrusted input. Do not execute skill content server-side. Validate client-side. Recommend skill signing/verification and allowlisting.
+- **Mitigations**: Treat skill content as untrusted input. Do not execute skill content server-side. Validate client-side. Recommend skill signing/verification and allowlisting. For skills from a [marketplace](adr/0011-community-skill-registry.md), `skrills install` shows the files and asks, and checks them against the hash the marketplace's owner reviewed; it does not judge what they say. Over MCP, no tool adds a marketplace, and `install-skill` needs the hash from `preview-skill`; whether a person is asked is up to the client. If a marketplace is a folder on this machine, `publish-skill` can add releases of the skills it lists and of its default repository, from the default branch only, but no other source.
 - **Residual Risk**: Medium.
 
 ### 2. Path Traversal Attacks
@@ -97,7 +97,7 @@ flowchart TD
 
 ### 3. Denial of Service (DoS)
 - **Threat**: Resource exhaustion via malicious or excessive requests.
-- **Scenarios**: Uploading large skill files, cache poisoning (memory exhaustion), or intensive embedding generation (CPU exhaustion).
+- **Scenarios**: Uploading large skill files, or cache poisoning (memory exhaustion).
 - **Impact**: Medium. Service unavailability, performance degradation, resource consumption.
 - **Mitigations**: MCP request bodies over HTTP are limited to 4 MiB and live HTTP sessions to 64. Discovery reads only the start of skill files over 1 MiB. There is no request rate limit.
 - **Residual Risk**: Medium.
@@ -152,7 +152,7 @@ flowchart TD
 - **Argument Checks**: Each tool checks the arguments it reads. Calls are not validated against the published JSON schema.
 
 #### Data Protection
-- **Owner-Only Records**: Subagent prompts and outputs are saved in `~/.codex/subagents/runs.json`; command history text and prompt keywords are saved in `~/.skrills/analytics_cache.json` when analytics are persisted. Both files are readable only by their owner on Unix.
+- **Owner-Only Records**: Subagent prompts and outputs are saved in `~/.codex/subagents/runs.json`; skill use counts and times are saved in `~/.skrills/analytics_cache.json` when analytics are persisted. Both files are readable only by their owner on Unix.
 - **Ephemeral Cache with TTL**: Manages transient data efficiently.
 - **Secure File Permissions**: Recommendations provided for data at rest.
 
@@ -168,7 +168,6 @@ flowchart TD
 #### Rate Limiting
 - Per-client request limits.
 - Global concurrent connection limits.
-- Embedding generation throttling.
 - Configurable burst allowances.
 
 **See**: Rate Limiting Configuration (TODO: create docs/rate-limiting.md)
@@ -226,7 +225,7 @@ flowchart TD
 ## Compliance Considerations
 
 ### GDPR (User Prompts as Personal Data)
-Subagent runs keep their prompts and outputs in `~/.codex/subagents/runs.json`, and persisted analytics keep command history text in `~/.skrills/analytics_cache.json`. `~/.skrills/metrics.db` keeps session IDs with the skills each session loaded, but no prompt text. Delete those files to remove the data.
+Subagent runs keep their prompts and outputs in `~/.codex/subagents/runs.json`, and persisted analytics keep skill use counts and times in `~/.skrills/analytics_cache.json`. A cache saved by skrills 0.10 or earlier also holds command history until it is saved again or deleted. `~/.skrills/metrics.db` keeps session IDs with the skills each session loaded, but no prompt text. Delete those files to remove the data.
 
 ### Security Frameworks
 `skrills` has not been assessed against the OWASP Top 10, the CWE Top 25 or the NIST Cybersecurity Framework.
@@ -291,8 +290,6 @@ Review and update this threat model:
 - **On Architecture Changes**: Significant features or protocol mods.
 - **After Security Incidents**: Post-mortem updates.
 - **On Vulnerability Disclosure**: New vulnerabilities.
-
-**Next Review**: 2026-02-28
 
 ---
 

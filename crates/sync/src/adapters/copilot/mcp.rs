@@ -5,23 +5,14 @@ use crate::adapters::json_config::{self, Dialect};
 use crate::common::{McpServer, McpTransport};
 use crate::report::WriteReport;
 use crate::Result;
-use anyhow::Context;
 use std::collections::HashMap;
-use std::fs;
 use std::path::Path;
 use tracing::warn;
 
 /// Reads MCP servers from the mcp-config.json file.
 pub fn read_mcp_servers(root: &Path) -> Result<HashMap<String, McpServer>> {
     let path = mcp_config_path(root);
-    if !path.exists() {
-        return Ok(HashMap::new());
-    }
-
-    let content = fs::read_to_string(&path)
-        .with_context(|| format!("Failed to read MCP config: {}", path.display()))?;
-    let config: serde_json::Value = serde_json::from_str(&content)
-        .with_context(|| format!("Failed to parse MCP config as JSON: {}", path.display()))?;
+    let config = json_config::read_json(&path)?;
 
     let mut servers = HashMap::new();
     if let Some(mcp) = config.get("mcpServers").and_then(|v| v.as_object()) {
@@ -112,14 +103,6 @@ pub fn read_mcp_servers(root: &Path) -> Result<HashMap<String, McpServer>> {
                 None => HashMap::new(),
             };
 
-            let headers = server_config
-                .get("headers")
-                .and_then(|v| v.as_object())
-                .map(|obj| {
-                    obj.iter()
-                        .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
-                        .collect()
-                });
             let server = McpServer {
                 name: name.clone(),
                 transport: if command.is_empty() {
@@ -131,30 +114,10 @@ pub fn read_mcp_servers(root: &Path) -> Result<HashMap<String, McpServer>> {
                 args,
                 env,
                 url: url.map(str::to_string),
-                headers,
-                enabled: server_config
-                    .get("disabled")
-                    .and_then(|v| v.as_bool())
-                    .map(|d| !d)
-                    .unwrap_or(true),
-                allowed_tools: server_config
-                    .get("allowedTools")
-                    .and_then(|v| v.as_array())
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(|v| v.as_str().map(String::from))
-                            .collect()
-                    })
-                    .unwrap_or_default(),
-                disabled_tools: server_config
-                    .get("disabledTools")
-                    .and_then(|v| v.as_array())
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(|v| v.as_str().map(String::from))
-                            .collect()
-                    })
-                    .unwrap_or_default(),
+                headers: json_config::string_table_at(server_config, "headers"),
+                enabled: json_config::is_enabled(server_config),
+                allowed_tools: json_config::strings_at(server_config, "allowedTools"),
+                disabled_tools: json_config::strings_at(server_config, "disabledTools"),
             };
             servers.insert(name.clone(), server);
         }

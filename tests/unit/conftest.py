@@ -1,4 +1,4 @@
-"""Pytest configuration for tests/scripts/.
+"""Pytest configuration for tests/unit/.
 
 Adds the repo's scripts/ directory to sys.path so test modules can
 import the ported validators directly. Registers the 'unit' marker so

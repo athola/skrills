@@ -48,7 +48,7 @@ pub fn compute_skill_metrics(
             }
         };
 
-        let skill_uri = format!("skill://skrills/{}/{}", meta.source.label(), meta.name);
+        let skill_uri = meta.uri();
         counted.insert(skill_uri.clone());
         *by_source
             .entry(meta.source.label().to_string())

@@ -112,6 +112,8 @@ fn a_sync_that_changes_nothing_leaves_no_snapshot() {
     let snaps = tempdir().unwrap();
     let src_dir = tempdir().unwrap();
     let tgt_dir = tempdir().unwrap();
+    fs::create_dir_all(src_dir.path().join("commands")).unwrap();
+    fs::write(src_dir.path().join("commands/hello.md"), "# Hello").unwrap();
     let sync_once = || {
         SyncOrchestrator::new(
             ClaudeAdapter::with_root(src_dir.path().to_path_buf()),
@@ -128,8 +130,8 @@ fn a_sync_that_changes_nothing_leaves_no_snapshot() {
         .then_some(())
         .expect("sync succeeds");
     };
-    // The first sync creates the target's folders, which rollback must
-    // be able to remove; the second finds them and changes nothing.
+    // The first sync creates the target's folder and file, which rollback
+    // must be able to remove; the second finds them and changes nothing.
     sync_once();
     let first = crate::snapshot::list(snaps.path()).unwrap();
     assert_eq!(first.len(), 1);
@@ -205,9 +207,9 @@ fn an_interactive_sync_snapshots_what_the_user_accepted() {
     fs::write(home.path().join(".codex/prompts/hello.md"), "# Old Hello").unwrap();
 
     let accept_all = |_: &crate::decision::ItemChange| Ok(crate::decision::Decision::Accept);
-    let report = sync_between_with_decider(
-        crate::Platform::Claude,
-        crate::Platform::Codex,
+    let report = sync_between_endpoints_with_decider(
+        &crate::Platform::Claude.into(),
+        &crate::Platform::Codex.into(),
         &SyncParams {
             interactive: true,
             sync_commands: true,

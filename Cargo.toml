@@ -15,6 +15,7 @@ members = [
     "crates/tome",
     "crates/snapshot",
     "crates/setup",
+    "crates/marketplace",
 ]
 resolver = "2"
 

@@ -218,9 +218,6 @@ fn warn_unknown_keys(config: &Config) {
             key = %key,
             "Unknown key in config file (~/.skrills/config.toml) was ignored"
         );
-        eprintln!(
-            "WARNING: Unknown key `{key}` in ~/.skrills/config.toml was ignored. Check the spelling."
-        );
     }
 }
 

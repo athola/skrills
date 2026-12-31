@@ -51,33 +51,31 @@ pub mod cold_window_hints;
 pub mod context;
 pub mod create;
 mod error;
+mod github;
 pub mod recommend;
+pub mod registry;
 #[cfg(test)]
 pub(crate) mod test_support;
-pub mod types;
 pub mod usage;
 
 pub use error::IntelligenceError;
-pub use types::Confidence;
 
 pub use context::{
     analyze_project, analyze_project_with_options, AnalyzeProjectOptions, DependencyInfo,
     LanguageInfo, ProjectProfile, ProjectType,
 };
 pub use create::{
-    fetch_skill_content, generate_skill_sync, generate_skill_with_llm, get_available_cli,
-    is_cli_available, search_github_skills, search_skills_advanced, CliEnvironment,
-    CreateSkillRequest, CreateSkillResult, CreationMethod, GitHubSkillResult,
+    generate_skill_with_llm, search_github_skills, CliEnvironment, CreationMethod,
+    GitHubSkillResult,
 };
 pub use recommend::{
-    compute_similarity, find_similar_skills, has_similar_skill, match_skill,
-    summarize_recommendations, MatchedField, RecommendationSignal, ScoreBreakdown, SkillGap,
-    SkillGapAnalysis, SkillInfo, SkillMatch, SmartRecommendation, DEFAULT_THRESHOLD,
+    compute_similarity, find_similar_skills, match_skill, MatchedField, RecommendationSignal,
+    ScoreBreakdown, SkillGap, SkillGapAnalysis, SkillInfo, SkillMatch, SmartRecommendation,
+    DEFAULT_THRESHOLD,
 };
 pub use usage::{
-    build_analytics, default_analytics_cache_path, get_cooccurring_skills,
-    installed_skill_identity, load_analytics, load_or_build_analytics,
-    parse_claude_command_history, parse_claude_sessions, recency_score, save_analytics,
-    skill_identity, skill_load_names, CliDirs, CommandEntry, Harness, LoadScanner, PromptAffinity,
-    SkillLoad, SkillUsageEvent, TimeRange, UsageAnalytics,
+    build_analytics, default_analytics_cache_path, installed_skill_identity, load_analytics,
+    load_or_build_analytics, parse_claude_sessions, save_analytics, skill_identity,
+    skill_load_names, CliDirs, Harness, LoadScanner, SkillLoad, SkillUsageEvent, TimeRange,
+    UsageAnalytics,
 };

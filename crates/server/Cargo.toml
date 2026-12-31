@@ -45,6 +45,7 @@ skrills-subagents = { path = "../subagents", version = "0.10.0", optional = true
 skrills-discovery = { path = "../discovery", version = "0.10.0" }
 skrills-state = { path = "../state", version = "0.10.0" }
 skrills_sync = { path = "../sync", version = "0.10.0" }
+skrills-marketplace = { path = "../marketplace", version = "0.10.0" }
 skrills-setup = { path = "../setup", version = "0.10.0" }
 skrills-validate = { path = "../validate", version = "0.10.0" }
 skrills-analyze = { path = "../analyze", version = "0.10.0" }
@@ -64,14 +65,12 @@ dashboard = []
 watch = ["notify"]
 subagents = ["skrills-subagents"]
 http-transport = ["axum", "axum-server", "tower", "tower-http", "subtle", "rcgen", "leptos", "async-stream", "futures"]
-test-support = []
 
 [dev-dependencies]
 rmcp = { workspace = true, features = ["client", "transport-async-rw", "transport-child-process"] }
 wiremock = "0.6"
 # The dependency-analysis and auth tests install a subscriber.
 tracing-subscriber.workspace = true
-reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 skrills-test-utils = { path = "../test-utils" }
 chromiumoxide = { version = "0.9", default-features = false }
 futures = "0.3"

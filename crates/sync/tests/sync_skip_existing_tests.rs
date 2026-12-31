@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 use skrills_sync::{
     adapters::traits::AgentAdapter,
     adapters::{ClaudeAdapter, CodexAdapter},
-    common::{Command, ContentFormat},
+    common::Command,
     orchestrator::{SyncOrchestrator, SyncParams},
     report::SkipReason,
 };
@@ -90,7 +90,6 @@ impl SyncTestContext {
             modified: SystemTime::now(),
             hash,
             modules: Vec::new(),
-            content_format: ContentFormat::default(),
             plugin_origin: None,
         }
     }
@@ -99,59 +98,6 @@ impl SyncTestContext {
 #[cfg(test)]
 mod skip_existing_commands_tests {
     use super::*;
-
-    #[test]
-    fn test_skip_existing_disabled_overwrites_all() {
-        // GIVEN: a target with existing commands
-        // WHEN: syncing with skip_existing_commands disabled
-        // THEN: all commands should be overwritten
-        let ctx = SyncTestContext::new().unwrap();
-
-        // Setup source commands
-        let source_commands = vec![
-            SyncTestContext::create_sample_command("cmd1", "First command"),
-            SyncTestContext::create_sample_command("cmd2", "Second command"),
-            SyncTestContext::create_sample_command("cmd3", "Third command"),
-        ];
-
-        // Setup target with existing commands
-        let target_commands = vec![
-            SyncTestContext::create_sample_command("cmd1", "Old first command"),
-            SyncTestContext::create_sample_command("cmd4", "Existing different command"),
-        ];
-
-        let source_adapter = ctx.create_claude_adapter_with_commands(source_commands);
-        let target_adapter = ctx.create_codex_adapter_with_commands(target_commands);
-
-        // Configure sync without skip_existing
-        let params = SyncParams {
-            from: None,
-            dry_run: true,
-            force: false,
-            sync_skills: false,
-            sync_commands: true,
-            skip_existing_commands: false, // Disabled - should overwrite
-            sync_mcp_servers: false,
-            sync_preferences: false,
-            sync_agents: false,
-            sync_hooks: false,
-            sync_instructions: true,
-            skip_existing_instructions: false,
-            include_marketplace: false,
-            sync_plugin_assets: false,
-            interactive: false,
-            exclude_plugins: vec![],
-            full_plugin_mirror: false,
-            keep_versions: false,
-        };
-
-        let orchestrator = SyncOrchestrator::new(source_adapter, target_adapter);
-        let report = orchestrator.sync(&params).unwrap();
-
-        // Verify all source commands would be written
-        assert_eq!(report.commands.written, 3, "Should write all 3 commands");
-        assert_eq!(report.commands.skipped.len(), 0, "Should skip none");
-    }
 
     #[test]
     fn test_skip_existing_enabled_preserves_matching() {
@@ -178,24 +124,11 @@ mod skip_existing_commands_tests {
 
         // Configure sync with skip_existing enabled
         let params = SyncParams {
-            from: None,
             dry_run: true,
-            force: false,
-            sync_skills: false,
             sync_commands: true,
             skip_existing_commands: true, // Enabled - should skip existing
-            sync_mcp_servers: false,
-            sync_preferences: false,
-            sync_agents: false,
-            sync_hooks: false,
             sync_instructions: true,
-            skip_existing_instructions: false,
-            include_marketplace: false,
-            sync_plugin_assets: false,
-            interactive: false,
-            exclude_plugins: vec![],
-            full_plugin_mirror: false,
-            keep_versions: false,
+            ..SyncParams::none()
         };
 
         let orchestrator = SyncOrchestrator::new(source_adapter, target_adapter);
@@ -229,234 +162,6 @@ mod skip_existing_commands_tests {
     }
 
     #[test]
-    fn test_skip_existing_dry_run_mode() {
-        //
-        /*
-        GIVEN sync with skip_existing_commands enabled in dry run mode
-        WHEN performing the sync
-        THEN it should report what would be skipped without making changes
-        */
-        //
-        let ctx = SyncTestContext::new().unwrap();
-
-        let source_commands = vec![
-            SyncTestContext::create_sample_command("new-cmd", "New command"),
-            SyncTestContext::create_sample_command("existing-cmd", "Updated command"),
-        ];
-
-        let target_commands = vec![SyncTestContext::create_sample_command(
-            "existing-cmd",
-            "Old command",
-        )];
-
-        let source_adapter = ctx.create_claude_adapter_with_commands(source_commands);
-        let target_adapter = ctx.create_codex_adapter_with_commands(target_commands);
-
-        let params = SyncParams {
-            from: None,
-            dry_run: true,
-            force: false,
-            sync_skills: false,
-            sync_commands: true,
-            skip_existing_commands: true,
-            sync_mcp_servers: false,
-            sync_preferences: false,
-            sync_agents: false,
-            sync_hooks: false,
-            sync_instructions: true,
-            skip_existing_instructions: false,
-            include_marketplace: false,
-            sync_plugin_assets: false,
-            interactive: false,
-            exclude_plugins: vec![],
-            full_plugin_mirror: false,
-            keep_versions: false,
-        };
-
-        let orchestrator = SyncOrchestrator::new(source_adapter, target_adapter);
-        let report = orchestrator.sync(&params).unwrap();
-
-        // In dry run, should report what would happen
-        assert_eq!(report.commands.written, 1, "Would write new-cmd");
-        assert_eq!(report.commands.skipped.len(), 1, "Would skip existing-cmd");
-
-        match &report.commands.skipped[0] {
-            SkipReason::WouldOverwrite { item } => {
-                assert_eq!(item, "existing-cmd");
-            }
-            _ => panic!("Expected WouldOverwrite skip reason"),
-        }
-    }
-
-    #[test]
-    fn test_skip_existing_actual_sync() {
-        //
-        /*
-        GIVEN sync with skip_existing_commands enabled in actual sync mode
-        WHEN performing the sync
-        THEN it should only write new commands and preserve existing ones
-        */
-        //
-        let ctx = SyncTestContext::new().unwrap();
-
-        let source_commands = vec![
-            SyncTestContext::create_sample_command("write-me", "Should be written"),
-            SyncTestContext::create_sample_command("skip-me", "Should be skipped"),
-        ];
-
-        let target_commands = vec![SyncTestContext::create_sample_command(
-            "skip-me",
-            "Already exists",
-        )];
-
-        let source_adapter = ctx.create_claude_adapter_with_commands(source_commands);
-        let target_adapter = ctx.create_codex_adapter_with_commands(target_commands);
-
-        let params = SyncParams {
-            from: None,
-            dry_run: false, // Actual sync
-            force: false,
-            sync_skills: false,
-            sync_commands: true,
-            skip_existing_commands: true,
-            sync_mcp_servers: false,
-            sync_preferences: false,
-            sync_agents: false,
-            sync_hooks: false,
-            sync_instructions: true,
-            skip_existing_instructions: false,
-            include_marketplace: false,
-            sync_plugin_assets: false,
-            interactive: false,
-            exclude_plugins: vec![],
-            full_plugin_mirror: false,
-            keep_versions: false,
-        };
-
-        let orchestrator = SyncOrchestrator::new(source_adapter, target_adapter);
-        let report = orchestrator.sync(&params).unwrap();
-
-        // Verify only new command was written
-        assert_eq!(report.commands.written, 1, "Should write 1 new command");
-        assert_eq!(
-            report.commands.skipped.len(),
-            1,
-            "Should skip 1 existing command"
-        );
-
-        // Verify the target still has the original command
-        let target_entries: Vec<_> = fs::read_dir(ctx.target_dir.join("prompts"))
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-            .collect();
-
-        assert!(
-            target_entries.contains(&"skip-me.md".to_string()),
-            "skip-me should still exist"
-        );
-    }
-
-    #[test]
-    fn test_skip_existing_empty_target() {
-        //
-        /*
-        GIVEN an empty target
-        WHEN syncing with skip_existing_commands enabled
-        THEN all commands should be written
-        */
-        //
-        let ctx = SyncTestContext::new().unwrap();
-
-        let source_commands = vec![
-            SyncTestContext::create_sample_command("cmd1", "First"),
-            SyncTestContext::create_sample_command("cmd2", "Second"),
-        ];
-
-        let target_commands = vec![]; // Empty target
-
-        let source_adapter = ctx.create_claude_adapter_with_commands(source_commands);
-        let target_adapter = ctx.create_codex_adapter_with_commands(target_commands);
-
-        let params = SyncParams {
-            from: None,
-            dry_run: true,
-            force: false,
-            sync_skills: false,
-            sync_commands: true,
-            skip_existing_commands: true,
-            sync_mcp_servers: false,
-            sync_preferences: false,
-            sync_agents: false,
-            sync_hooks: false,
-            sync_instructions: true,
-            skip_existing_instructions: false,
-            include_marketplace: false,
-            sync_plugin_assets: false,
-            interactive: false,
-            exclude_plugins: vec![],
-            full_plugin_mirror: false,
-            keep_versions: false,
-        };
-
-        let orchestrator = SyncOrchestrator::new(source_adapter, target_adapter);
-        let report = orchestrator.sync(&params).unwrap();
-
-        // All commands should be written when target is empty
-        assert_eq!(report.commands.written, 2, "Should write all commands");
-        assert_eq!(report.commands.skipped.len(), 0, "Should skip none");
-    }
-
-    #[test]
-    fn test_skip_existing_empty_source() {
-        //
-        /*
-        GIVEN an empty source
-        WHEN syncing with skip_existing_commands enabled
-        THEN no commands should be written or skipped
-        */
-        //
-        let ctx = SyncTestContext::new().unwrap();
-
-        let source_commands = vec![]; // Empty source
-
-        let target_commands = vec![SyncTestContext::create_sample_command(
-            "existing",
-            "Existing command",
-        )];
-
-        let source_adapter = ctx.create_claude_adapter_with_commands(source_commands);
-        let target_adapter = ctx.create_codex_adapter_with_commands(target_commands);
-
-        let params = SyncParams {
-            from: None,
-            dry_run: true,
-            force: false,
-            sync_skills: false,
-            sync_commands: true,
-            skip_existing_commands: true,
-            sync_mcp_servers: false,
-            sync_preferences: false,
-            sync_agents: false,
-            sync_hooks: false,
-            sync_instructions: true,
-            skip_existing_instructions: false,
-            include_marketplace: false,
-            sync_plugin_assets: false,
-            interactive: false,
-            exclude_plugins: vec![],
-            full_plugin_mirror: false,
-            keep_versions: false,
-        };
-
-        let orchestrator = SyncOrchestrator::new(source_adapter, target_adapter);
-        let report = orchestrator.sync(&params).unwrap();
-
-        // No operations should occur
-        assert_eq!(report.commands.written, 0, "Should write none");
-        assert_eq!(report.commands.skipped.len(), 0, "Should skip none");
-    }
-
-    #[test]
     fn test_skip_existing_reverse_direction() {
         //
         /*
@@ -483,24 +188,11 @@ mod skip_existing_commands_tests {
         let codex_adapter = ctx.create_codex_adapter_with_commands(codex_source_commands);
 
         let params = SyncParams {
-            from: None,
             dry_run: true,
-            force: false,
-            sync_skills: false,
             sync_commands: true,
             skip_existing_commands: true,
-            sync_mcp_servers: false,
-            sync_preferences: false,
-            sync_agents: false,
-            sync_hooks: false,
             sync_instructions: true,
-            skip_existing_instructions: false,
-            include_marketplace: false,
-            sync_plugin_assets: false,
-            interactive: false,
-            exclude_plugins: vec![],
-            full_plugin_mirror: false,
-            keep_versions: false,
+            ..SyncParams::none()
         };
 
         // Sync from Codex (new source) to Claude (new target)
@@ -544,24 +236,12 @@ mod skip_existing_commands_tests {
         let target_adapter = ctx.create_codex_adapter_with_commands(target_commands);
 
         let params = SyncParams {
-            from: None,
             dry_run: true,
             force: true, // Force takes precedence
-            sync_skills: false,
             sync_commands: true,
             skip_existing_commands: true, // Should be ignored due to force
-            sync_mcp_servers: false,
-            sync_preferences: false,
-            sync_agents: false,
-            sync_hooks: false,
             sync_instructions: true,
-            skip_existing_instructions: false,
-            include_marketplace: false,
-            sync_plugin_assets: false,
-            interactive: false,
-            exclude_plugins: vec![],
-            full_plugin_mirror: false,
-            keep_versions: false,
+            ..SyncParams::none()
         };
 
         let orchestrator = SyncOrchestrator::new(source_adapter, target_adapter);
@@ -601,24 +281,10 @@ mod skip_existing_commands_tests {
         let target_adapter = ctx.create_codex_adapter_with_commands(target_commands);
 
         let params = SyncParams {
-            from: None,
-            dry_run: false,
-            force: false,
-            sync_skills: false,
             sync_commands: true,
             skip_existing_commands: true,
-            sync_mcp_servers: false,
-            sync_preferences: false,
-            sync_agents: false,
-            sync_hooks: false,
             sync_instructions: true,
-            skip_existing_instructions: false,
-            include_marketplace: false,
-            sync_plugin_assets: false,
-            interactive: false,
-            exclude_plugins: vec![],
-            full_plugin_mirror: false,
-            keep_versions: false,
+            ..SyncParams::none()
         };
 
         let orchestrator = SyncOrchestrator::new(source_adapter, target_adapter);

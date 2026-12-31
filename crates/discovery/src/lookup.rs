@@ -1,4 +1,6 @@
-use crate::scanner::{default_priority, discover_agents, discover_skills, RootSettings};
+use crate::scanner::{
+    default_priority, discover_agents, discover_skills, extra_skill_roots, RootSettings,
+};
 use crate::types::{AgentMeta, SkillMeta, SkillRoot, SkillSource};
 use anyhow::{anyhow, Result};
 use pathdiff::diff_paths;
@@ -6,10 +8,6 @@ use skrills_state::{env_include_claude, env_include_marketplace, extra_dirs_from
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// Command template used to launch an agent specification: the command
-/// `skrills agent` runs, with `{}` for the agent file path. Built by
-/// `skrills_subagents::launch`; a test keeps the two equal.
-pub const DEFAULT_AGENT_RUN_TEMPLATE: &str = r#"codex exec --sandbox workspace-write "Load the agent spec file at the path \"{}\" and execute its instructions""#;
 /// Determines the skill root directories based on configuration and environment.
 pub fn skill_roots_from_env(extra_dirs: &[PathBuf]) -> Result<Vec<SkillRoot>> {
     Ok(crate::scanner::skill_roots(
@@ -61,12 +59,7 @@ pub fn agent_roots(extra_dirs: &[PathBuf]) -> Result<Vec<SkillRoot>> {
         };
         roots.push(SkillRoot { root, source });
     }
-    for (idx, dir) in extra_dirs.iter().enumerate() {
-        roots.push(SkillRoot {
-            root: dir.clone(),
-            source: SkillSource::Extra(idx as u32),
-        });
-    }
+    roots.extend(extra_skill_roots(extra_dirs));
     Ok(roots)
 }
 
@@ -93,74 +86,10 @@ pub fn collect_agents(extra_dirs: &[PathBuf]) -> Result<Vec<AgentMeta>> {
     discover_agents(&agent_roots(extra_dirs)?)
 }
 
-/// Reads the content of a skill file.
+/// Reads the content of a skill file, lossily decoding one that is not UTF-8
+/// so it can still be served and mirrored.
 pub fn read_skill(path: &Path) -> Result<String> {
-    match fs::read_to_string(path) {
-        Ok(text) => Ok(text),
-        Err(_) => {
-            // Fallback to lossily decoding non-UTF-8 skill files so we can
-            // still serve and mirror multilingual/binary skills without
-            // crashing.
-            let bytes = fs::read(path)?;
-            Ok(String::from_utf8_lossy(&bytes).to_string())
-        }
-    }
-}
-
-fn contains_ignore_ascii_case(haystack: &str, needle: &str) -> bool {
-    if needle.is_empty() {
-        return true;
-    }
-    let haystack = haystack.as_bytes();
-    let needle = needle.as_bytes();
-    if needle.len() > haystack.len() {
-        return false;
-    }
-    for i in 0..=(haystack.len() - needle.len()) {
-        let mut ok = true;
-        for j in 0..needle.len() {
-            if !haystack[i + j].eq_ignore_ascii_case(&needle[j]) {
-                ok = false;
-                break;
-            }
-        }
-        if ok {
-            return true;
-        }
-    }
-    false
-}
-
-/// Resolves a skill specification to its canonical name.
-///
-/// A unique case-insensitive exact match wins outright; otherwise the spec is
-/// matched as a substring and must select exactly one skill.
-pub fn resolve_skill<'a>(spec: &str, skills: &'a [SkillMeta]) -> Result<&'a str> {
-    let mut exact: Vec<&str> = skills
-        .iter()
-        .map(|s| s.name.as_str())
-        .filter(|name| name.eq_ignore_ascii_case(spec))
-        .collect();
-    exact.sort_unstable();
-    exact.dedup();
-    if let [only] = exact.as_slice() {
-        return Ok(only);
-    }
-    let mut matches: Vec<&str> = skills
-        .iter()
-        .map(|s| s.name.as_str())
-        .filter(|name| name.eq_ignore_ascii_case(spec) || contains_ignore_ascii_case(name, spec))
-        .collect();
-    matches.sort_unstable();
-    matches.dedup();
-    match matches.len() {
-        0 => Err(anyhow::anyhow!("skill not found for spec: {spec}")),
-        1 => Ok(matches[0]),
-        _ => Err(anyhow::anyhow!(
-            "spec '{spec}' is ambiguous (matches: {})",
-            matches.join(", ")
-        )),
-    }
+    Ok(String::from_utf8_lossy(&fs::read(path)?).into_owned())
 }
 
 /// Resolves an agent specification to its canonical metadata.
@@ -177,9 +106,10 @@ pub fn resolve_agent<'a>(spec: &str, agents: &'a [AgentMeta]) -> Result<&'a Agen
     if let [only] = exact.as_slice() {
         return Ok(only);
     }
+    let needle = spec.to_ascii_lowercase();
     let mut matches: Vec<&AgentMeta> = agents
         .iter()
-        .filter(|a| a.name.eq_ignore_ascii_case(spec) || contains_ignore_ascii_case(&a.name, spec))
+        .filter(|a| a.name.to_ascii_lowercase().contains(&needle))
         .collect();
     matches.sort_by(|a, b| a.name.cmp(&b.name));
     matches.dedup_by(|a, b| a.name == b.name);
@@ -236,18 +166,6 @@ mod tests {
         assert!(err.to_string().contains("ambiguous"));
     }
 
-    fn skill(name: &str) -> SkillMeta {
-        SkillMeta {
-            name: name.to_string(),
-            path: PathBuf::from("/tmp/SKILL.md"),
-            source: SkillSource::Codex,
-            root: PathBuf::from("/tmp"),
-            hash: "x".to_string(),
-            description: None,
-            frontmatter_name: None,
-        }
-    }
-
     fn agent(name: &str) -> AgentMeta {
         AgentMeta {
             name: name.to_string(),
@@ -277,20 +195,6 @@ mod tests {
         assert_eq!(roots[1].root, rules);
         assert_eq!(roots[1].source, SkillSource::Cursor);
         assert_eq!(skill_diff_roots(roots, project.path()).len(), 2);
-    }
-
-    /// `foo` used to be reported ambiguous whenever `foobar` existed, so it
-    /// could never be selected at all.
-    #[test]
-    fn resolve_skill_prefers_an_exact_match_over_substring_matches() {
-        let skills = vec![skill("foo"), skill("foobar")];
-
-        assert_eq!(resolve_skill("foo", &skills).unwrap(), "foo");
-        assert_eq!(resolve_skill("FOO", &skills).unwrap(), "foo");
-        assert!(resolve_skill("fo", &skills)
-            .unwrap_err()
-            .to_string()
-            .contains("ambiguous"));
     }
 
     #[test]
@@ -393,33 +297,6 @@ mod tests {
         assert_eq!(rank_map.get("marketplace").unwrap(), 6);
         assert_eq!(rank_map.get("cache").unwrap(), 7);
         assert_eq!(rank_map.get("agent").unwrap(), 8);
-    }
-
-    #[test]
-    fn resolve_skill_is_case_insensitive_and_supports_substring_match() {
-        let skills = vec![
-            SkillMeta {
-                name: "FooBar".to_string(),
-                path: PathBuf::from("/tmp/SKILL.md"),
-                source: SkillSource::Codex,
-                root: PathBuf::from("/tmp"),
-                hash: "x".to_string(),
-                description: None,
-                frontmatter_name: None,
-            },
-            SkillMeta {
-                name: "Baz".to_string(),
-                path: PathBuf::from("/tmp/SKILL.md"),
-                source: SkillSource::Codex,
-                root: PathBuf::from("/tmp"),
-                hash: "y".to_string(),
-                description: None,
-                frontmatter_name: None,
-            },
-        ];
-
-        assert_eq!(resolve_skill("foobar", &skills).unwrap(), "FooBar");
-        assert_eq!(resolve_skill("BAR", &skills).unwrap(), "FooBar");
     }
 
     #[test]

@@ -22,10 +22,9 @@
 
 use skrills_analyze::cold_window::alert::LayeredAlertPolicy;
 use skrills_analyze::cold_window::cadence::LoadAwareCadence;
-use skrills_analyze::cold_window::diff::FieldwiseDiff;
 use skrills_analyze::cold_window::engine::{default_hint_scorer, ColdWindowEngine, TickInput};
-use skrills_snapshot::{LoadSample, TokenEntry, TokenLedger, WindowSnapshot};
-use skrills_test_utils::cold_window_fixtures::chaos_sequence;
+use skrills_snapshot::{BudgetCeiling, Fingerprint, TokenEntry, TokenLedger, WindowSnapshot};
+use skrills_test_utils::cold_window_fixtures::{chaos_sequence, WindowSnapshotBuilder};
 
 /// 10-minute window at base 2 s tick = 300 ticks.
 const TEN_MIN_TICKS: usize = 300;
@@ -37,10 +36,10 @@ fn oscillating_chaos(n_ticks: usize, low: u64) -> Vec<WindowSnapshot> {
     (0..n_ticks)
         .map(|t| {
             let total = if t % 2 == 0 { 22_000 } else { low };
-            WindowSnapshot {
-                version: t as u64,
-                timestamp_ms: 1_700_000_000_000 + (t as u64) * 2_000,
-                token_ledger: TokenLedger {
+            WindowSnapshotBuilder::empty()
+                .with_version(t as u64)
+                .with_timestamp_ms(1_700_000_000_000 + (t as u64) * 2_000)
+                .with_token_ledger(TokenLedger {
                     per_skill: vec![],
                     per_plugin: vec![],
                     per_mcp: vec![TokenEntry {
@@ -49,15 +48,9 @@ fn oscillating_chaos(n_ticks: usize, low: u64) -> Vec<WindowSnapshot> {
                     }],
                     conversation_cache_reads: 0,
                     conversation_cache_writes: 0,
-                    total,
-                },
-                alerts: vec![],
-                hints: vec![],
-                research_findings: vec![],
-                plugin_health: vec![],
-                load_sample: LoadSample::default(),
-                next_tick_ms: 2_000,
-            }
+                    total: total.into(),
+                })
+                .build()
         })
         .collect()
 }
@@ -67,22 +60,25 @@ fn monotonic_ramp_emits_at_most_one_alert_per_tier() {
     // Monotonic ramp through tiers: each tier's fingerprint must
     // fire at most once. Hysteresis prevents downgrade-flapping.
     let engine = ColdWindowEngine::with_strategies(
-        Box::new(LoadAwareCadence::new()),
-        Box::new(LayeredAlertPolicy::new(80_000).with_min_dwell(2)),
+        LoadAwareCadence::new(),
+        Box::new(
+            LayeredAlertPolicy::new(BudgetCeiling::new(80_000))
+                .try_with_min_dwell(2)
+                .unwrap(),
+        ),
         default_hint_scorer(),
-        Box::new(FieldwiseDiff::new()),
     );
 
-    let mut fire_counts: std::collections::HashMap<String, usize> = Default::default();
-    let mut transitions: std::collections::HashMap<String, usize> = Default::default();
-    let mut last_active: std::collections::HashSet<String> = Default::default();
+    let mut fire_counts: std::collections::HashMap<Fingerprint, usize> = Default::default();
+    let mut transitions: std::collections::HashMap<Fingerprint, usize> = Default::default();
+    let mut last_active: std::collections::HashSet<Fingerprint> = Default::default();
     for snap in chaos_sequence(TEN_MIN_TICKS) {
         let input = TickInput::empty()
             .with_timestamp_ms(snap.timestamp_ms)
             .with_token_ledger(snap.token_ledger.clone())
             .with_load_sample(snap.load_sample);
         let out = engine.tick(input);
-        let now_active: std::collections::HashSet<String> =
+        let now_active: std::collections::HashSet<Fingerprint> =
             out.alerts.iter().map(|a| a.fingerprint.clone()).collect();
         for fp in &now_active {
             if !last_active.contains(fp) {
@@ -135,22 +131,25 @@ fn monotonic_ramp_emits_at_most_one_alert_per_tier() {
 }
 
 /// Per-fingerprint inactive-to-active transitions over the stream.
-fn transitions_for(stream: Vec<WindowSnapshot>) -> std::collections::HashMap<String, usize> {
+fn transitions_for(stream: Vec<WindowSnapshot>) -> std::collections::HashMap<Fingerprint, usize> {
     let engine = ColdWindowEngine::with_strategies(
-        Box::new(LoadAwareCadence::new()),
-        Box::new(LayeredAlertPolicy::new(80_000).with_min_dwell(2)),
+        LoadAwareCadence::new(),
+        Box::new(
+            LayeredAlertPolicy::new(BudgetCeiling::new(80_000))
+                .try_with_min_dwell(2)
+                .unwrap(),
+        ),
         default_hint_scorer(),
-        Box::new(FieldwiseDiff::new()),
     );
-    let mut transitions: std::collections::HashMap<String, usize> = Default::default();
-    let mut last_active: std::collections::HashSet<String> = Default::default();
+    let mut transitions: std::collections::HashMap<Fingerprint, usize> = Default::default();
+    let mut last_active: std::collections::HashSet<Fingerprint> = Default::default();
     for snap in stream {
         let input = TickInput::empty()
             .with_timestamp_ms(snap.timestamp_ms)
             .with_token_ledger(snap.token_ledger.clone())
             .with_load_sample(snap.load_sample);
         let out = engine.tick(input);
-        let now_active: std::collections::HashSet<String> =
+        let now_active: std::collections::HashSet<Fingerprint> =
             out.alerts.iter().map(|a| a.fingerprint.clone()).collect();
         for fp in &now_active {
             if !last_active.contains(fp) {
@@ -189,10 +188,13 @@ fn chaos_stream_eventually_fires_at_least_one_alert() {
     // alert pipeline never fires on a chaos stream that walks
     // through every tier.
     let engine = ColdWindowEngine::with_strategies(
-        Box::new(LoadAwareCadence::new()),
-        Box::new(LayeredAlertPolicy::new(80_000).with_min_dwell(2)),
+        LoadAwareCadence::new(),
+        Box::new(
+            LayeredAlertPolicy::new(BudgetCeiling::new(80_000))
+                .try_with_min_dwell(2)
+                .unwrap(),
+        ),
         default_hint_scorer(),
-        Box::new(FieldwiseDiff::new()),
     );
 
     let mut any_alert = false;
@@ -220,12 +222,15 @@ fn alert_severities_progress_monotonically_in_chaos_stream() {
     // This guards against a regression that would emit a Warning
     // before its prerequisite Caution has cleared min-dwell.
     let engine = ColdWindowEngine::with_strategies(
-        Box::new(LoadAwareCadence::new()),
+        LoadAwareCadence::new(),
         // min_dwell 1 to keep the test fast; SC7 still holds because
         // hysteresis bands remain in effect.
-        Box::new(LayeredAlertPolicy::new(80_000).with_min_dwell(1)),
+        Box::new(
+            LayeredAlertPolicy::new(BudgetCeiling::new(80_000))
+                .try_with_min_dwell(1)
+                .unwrap(),
+        ),
         default_hint_scorer(),
-        Box::new(FieldwiseDiff::new()),
     );
 
     let mut first_seen: std::collections::HashMap<String, usize> = Default::default();

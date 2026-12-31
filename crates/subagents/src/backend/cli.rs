@@ -14,7 +14,6 @@ use anyhow::Result;
 use async_trait::async_trait;
 use serde_json::json;
 use thiserror::Error;
-use time::OffsetDateTime;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::{oneshot, Mutex, Semaphore, TryAcquireError};
@@ -34,18 +33,6 @@ pub enum CliError {
         binary: String,
         #[source]
         source: io::Error,
-    },
-
-    /// The process exited with a non-zero exit code.
-    ///
-    /// Currently process failures are recorded via [`RunStore::update_status`]
-    /// rather than returned as errors, but this variant is exposed for:
-    /// - API consumers who want to construct or match on this error type
-    /// - Test code that verifies error display formatting
-    #[error("CLI process exited with code {exit_code:?}: {stderr}")]
-    ProcessFailed {
-        exit_code: Option<i32>,
-        stderr: String,
     },
 
     /// Failed to wait for the process to complete.
@@ -594,21 +581,16 @@ impl CodexCliAdapter {
                 store
                     .append_event(
                         run_id,
-                        RunEvent {
-                            ts: OffsetDateTime::now_utc(),
-                            kind: "error".into(),
-                            data: Some(json!({ "timeout_ms": millis })),
-                        },
+                        RunEvent::now("error", Some(json!({ "timeout_ms": millis }))),
                     )
                     .await?;
                 store
                     .update_status(
                         run_id,
-                        RunStatus {
-                            state: RunState::Failed,
-                            message: Some(format!("CLI timed out after {millis} ms")),
-                            updated_at: OffsetDateTime::now_utc(),
-                        },
+                        RunStatus::now(
+                            RunState::Failed,
+                            format!("CLI timed out after {millis} ms"),
+                        ),
                     )
                     .await?;
                 return Ok(());
@@ -624,28 +606,26 @@ impl CodexCliAdapter {
             store
                 .append_event(
                     run_id,
-                    RunEvent {
-                        ts: OffsetDateTime::now_utc(),
-                        kind: "completion".into(),
-                        data: Some(json!({ "text": output.trim(), "truncated": output_truncated })),
-                    },
+                    RunEvent::now(
+                        "completion",
+                        Some(json!({ "text": output.trim(), "truncated": output_truncated })),
+                    ),
                 )
                 .await?;
 
             store
                 .update_status(
                     run_id,
-                    RunStatus {
-                        state: RunState::Succeeded,
-                        message: Some(if output_truncated {
+                    RunStatus::now(
+                        RunState::Succeeded,
+                        if output_truncated {
                             format!(
                                 "completed (truncated: output over {MAX_CAPTURED_STDOUT} bytes)"
                             )
                         } else {
                             "completed".into()
-                        }),
-                        updated_at: OffsetDateTime::now_utc(),
-                    },
+                        },
+                    ),
                 )
                 .await?;
         } else {
@@ -668,26 +648,18 @@ impl CodexCliAdapter {
             store
                 .append_event(
                     run_id,
-                    RunEvent {
-                        ts: OffsetDateTime::now_utc(),
-                        kind: "error".into(),
-                        data: Some(json!({
+                    RunEvent::now(
+                        "error",
+                        Some(json!({
                             "exit_code": exit_code,
                             "stderr": error_output.trim(),
                         })),
-                    },
+                    ),
                 )
                 .await?;
 
             store
-                .update_status(
-                    run_id,
-                    RunStatus {
-                        state: RunState::Failed,
-                        message: Some(msg),
-                        updated_at: OffsetDateTime::now_utc(),
-                    },
-                )
+                .update_status(run_id, RunStatus::now(RunState::Failed, msg))
                 .await?;
         }
 
@@ -707,15 +679,14 @@ impl CodexCliAdapter {
         store
             .append_event(
                 run_id,
-                RunEvent {
-                    ts: OffsetDateTime::now_utc(),
-                    kind: "start".into(),
-                    data: Some(json!({
+                RunEvent::now(
+                    "start",
+                    Some(json!({
                         "binary": self.config.binary,
                         "working_dir": self.config.working_dir,
                         "pid": child.id(),
                     })),
-                },
+                ),
             )
             .await
             .unwrap_or_else(
@@ -758,14 +729,7 @@ impl CodexCliAdapter {
                         json!({ "line": line })
                     };
                     if let Err(e) = store
-                        .append_event(
-                            run_id,
-                            RunEvent {
-                                ts: OffsetDateTime::now_utc(),
-                                kind: "stream".into(),
-                                data: Some(data),
-                            },
-                        )
+                        .append_event(run_id, RunEvent::now("stream", Some(data)))
                         .await
                     {
                         return Some(Outcome::StreamFailed(e));
@@ -888,9 +852,6 @@ impl BackendAdapter for CodexCliAdapter {
     fn capabilities(&self) -> AdapterCapabilities {
         AdapterCapabilities {
             supports_schema: false, // CLI doesn't support structured output schema
-            supports_async: true,   // Subprocess runs asynchronously
-            supports_tracing: false,
-            supports_secure_transcript: false,
         }
     }
 
@@ -1089,9 +1050,6 @@ mod tests {
         let caps = adapter.capabilities();
 
         assert!(!caps.supports_schema);
-        assert!(caps.supports_async);
-        assert!(!caps.supports_tracing);
-        assert!(!caps.supports_secure_transcript);
     }
 
     #[tokio::test]
@@ -1187,15 +1145,7 @@ mod tests {
         let config = CliConfig::new("nonexistent-binary-12345");
         let adapter = CodexCliAdapter::with_config(config);
 
-        let request = RunRequest {
-            backend: BackendKind::Codex,
-            prompt: "test prompt".to_string(),
-            template_id: None,
-            output_schema: None,
-            async_mode: false,
-            tracing: false,
-            model: None,
-        };
+        let request = RunRequest::new(BackendKind::Codex, "test prompt");
 
         let run_id = adapter.run(request, store.clone()).await.unwrap();
 
@@ -1219,15 +1169,7 @@ mod tests {
         let config = CliConfig::new("true").without_non_interactive();
         let adapter = CodexCliAdapter::with_config(config);
 
-        let request = RunRequest {
-            backend: BackendKind::Codex,
-            prompt: "".to_string(),
-            template_id: None,
-            output_schema: None,
-            async_mode: false,
-            tracing: false,
-            model: None,
-        };
+        let request = RunRequest::new(BackendKind::Codex, "");
 
         let run_id = adapter.run(request, store.clone()).await.unwrap();
 
@@ -1246,15 +1188,7 @@ mod tests {
         let config = CliConfig::new("false").without_non_interactive();
         let adapter = CodexCliAdapter::with_config(config);
 
-        let request = RunRequest {
-            backend: BackendKind::Codex,
-            prompt: "".to_string(),
-            template_id: None,
-            output_schema: None,
-            async_mode: false,
-            tracing: false,
-            model: None,
-        };
+        let request = RunRequest::new(BackendKind::Codex, "");
 
         let run_id = adapter.run(request, store.clone()).await.unwrap();
 
@@ -1266,42 +1200,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_status_returns_run_status() {
-        let store: Arc<dyn RunStore> = Arc::new(MemRunStore::new());
-        let adapter = codex_adapter();
-
-        // Create a run directly in the store
-        let request = RunRequest {
-            backend: BackendKind::Codex,
-            prompt: "test".to_string(),
-            template_id: None,
-            output_schema: None,
-            async_mode: false,
-            tracing: false,
-            model: None,
-        };
-        let run_id = store.create_run(request).await.unwrap();
-
-        let status = adapter.status(run_id, store.clone()).await.unwrap();
-        assert!(status.is_some());
-        assert_eq!(status.unwrap().state, RunState::Pending);
-    }
-
-    #[tokio::test]
     async fn test_stop_cancels_run() {
         let store: Arc<dyn RunStore> = Arc::new(MemRunStore::new());
         let adapter = codex_adapter();
 
         // A run with no live process: only the store changes.
-        let request = RunRequest {
-            backend: BackendKind::Codex,
-            prompt: "test".to_string(),
-            template_id: None,
-            output_schema: None,
-            async_mode: false,
-            tracing: false,
-            model: None,
-        };
+        let request = RunRequest::new(BackendKind::Codex, "test");
         let run_id = store.create_run(request).await.unwrap();
 
         let stopped = adapter.stop(run_id, store.clone()).await.unwrap();
@@ -1309,29 +1213,6 @@ mod tests {
 
         let status = store.status(run_id).await.unwrap().unwrap();
         assert_eq!(status.state, RunState::Canceled);
-    }
-
-    #[tokio::test]
-    async fn test_history_returns_runs() {
-        let store: Arc<dyn RunStore> = Arc::new(MemRunStore::new());
-        let adapter = codex_adapter();
-
-        // Create some runs
-        for i in 0..3 {
-            let request = RunRequest {
-                backend: BackendKind::Codex,
-                prompt: format!("test {}", i),
-                template_id: None,
-                output_schema: None,
-                async_mode: false,
-                tracing: false,
-                model: None,
-            };
-            store.create_run(request).await.unwrap();
-        }
-
-        let history = adapter.history(10, store.clone()).await.unwrap();
-        assert_eq!(history.len(), 3);
     }
 
     #[tokio::test]
@@ -1344,15 +1225,7 @@ mod tests {
             .without_non_interactive();
         let adapter = CodexCliAdapter::with_config(config);
 
-        let request = RunRequest {
-            backend: BackendKind::Codex,
-            prompt: "".to_string(),
-            template_id: None,
-            output_schema: None,
-            async_mode: false,
-            tracing: false,
-            model: None,
-        };
+        let request = RunRequest::new(BackendKind::Codex, "");
 
         let run_id = adapter.run(request, store.clone()).await.unwrap();
 
@@ -1425,15 +1298,7 @@ mod tests {
         let config = CliConfig::new("echo").without_non_interactive();
         let adapter = CodexCliAdapter::with_config(config);
 
-        let request = RunRequest {
-            backend: BackendKind::Codex,
-            prompt: "".to_string(),
-            template_id: None,
-            output_schema: None,
-            async_mode: false,
-            tracing: false,
-            model: None,
-        };
+        let request = RunRequest::new(BackendKind::Codex, "");
 
         let run_id = adapter.run(request, store.clone()).await.unwrap();
 
@@ -1508,15 +1373,7 @@ mod tests {
         }
 
         fn request_for(script: &Script) -> RunRequest {
-            RunRequest {
-                backend: BackendKind::Codex,
-                prompt: script.path.clone(),
-                template_id: None,
-                output_schema: None,
-                async_mode: true,
-                tracing: false,
-                model: None,
-            }
+            RunRequest::new(BackendKind::Codex, script.path.clone())
         }
 
         fn process_alive(pid: u32) -> bool {
@@ -1782,15 +1639,7 @@ mod tests {
             crate::test_support::write_executable(&fake, "#!/bin/sh\necho \"args:$*\"\ncat\n");
             let adapter = CodexCliAdapter::with_config(CliConfig::new(fake.to_str().unwrap()));
             let store: Arc<dyn RunStore> = Arc::new(MemRunStore::new());
-            let mut request = RunRequest {
-                backend: BackendKind::Claude,
-                prompt: "secret prompt text".into(),
-                template_id: None,
-                output_schema: None,
-                async_mode: true,
-                tracing: false,
-                model: None,
-            };
+            let mut request = RunRequest::new(BackendKind::Claude, "secret prompt text");
             request.prompt.push_str(" end");
             let run_id = adapter.run(request, store.clone()).await.unwrap();
             let status = wait_for_completion(&store, run_id, Duration::from_secs(10))
@@ -2067,87 +1916,6 @@ mod tests {
             push_capped(&mut buf, "é", 3, &mut truncated);
             assert_eq!(buf, "ab");
             assert!(truncated);
-        }
-    }
-
-    // CliError tests
-    mod cli_error_tests {
-        use super::*;
-
-        #[test]
-        fn test_spawn_failed_error_display() {
-            let err = CliError::SpawnFailed {
-                binary: "nonexistent".to_string(),
-                source: io::Error::new(io::ErrorKind::NotFound, "No such file or directory"),
-            };
-            let msg = err.to_string();
-            assert!(msg.contains("nonexistent"));
-            assert!(msg.contains("failed to spawn"));
-        }
-
-        #[test]
-        fn test_process_failed_error_display() {
-            let err = CliError::ProcessFailed {
-                exit_code: Some(1),
-                stderr: "command failed".to_string(),
-            };
-            let msg = err.to_string();
-            assert!(msg.contains("1"));
-            assert!(msg.contains("command failed"));
-        }
-
-        #[test]
-        fn test_process_failed_error_no_exit_code() {
-            let err = CliError::ProcessFailed {
-                exit_code: None,
-                stderr: "killed by signal".to_string(),
-            };
-            let msg = err.to_string();
-            assert!(msg.contains("None"));
-            assert!(msg.contains("killed by signal"));
-        }
-
-        #[test]
-        fn test_wait_failed_error_display() {
-            let err = CliError::WaitFailed(io::Error::new(
-                io::ErrorKind::Interrupted,
-                "wait interrupted",
-            ));
-            let msg = err.to_string();
-            assert!(msg.contains("failed to wait"));
-        }
-
-        #[test]
-        fn test_cli_error_is_std_error() {
-            // Verify CliError implements std::error::Error
-            fn assert_error<E: std::error::Error>() {}
-            assert_error::<CliError>();
-        }
-
-        #[test]
-        fn test_cli_error_source_chain() {
-            use std::error::Error;
-
-            let io_err = io::Error::new(io::ErrorKind::NotFound, "file not found");
-            let err = CliError::SpawnFailed {
-                binary: "test".to_string(),
-                source: io_err,
-            };
-
-            // The error should have a source
-            assert!(err.source().is_some());
-        }
-
-        #[test]
-        fn test_cli_error_converts_to_anyhow() {
-            let err = CliError::SpawnFailed {
-                binary: "test".to_string(),
-                source: io::Error::new(io::ErrorKind::NotFound, "not found"),
-            };
-
-            // Should be convertible to anyhow::Error
-            let anyhow_err: anyhow::Error = err.into();
-            assert!(anyhow_err.to_string().contains("test"));
         }
     }
 }

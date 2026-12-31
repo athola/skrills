@@ -3,8 +3,11 @@
 //! Templates are offline scaffolding, so none of these tests may need a
 //! network or an LLM. A template run that tried either would hang or fail here.
 
+mod common;
+
+use common::skrills_cmd;
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::Output;
 
 const TEMPLATES: [&str; 5] = [
     "debugging",
@@ -16,12 +19,8 @@ const TEMPLATES: [&str; 5] = [
 const TARGETS: [&str; 4] = ["claude", "codex", "copilot", "cursor"];
 
 fn run_skrills(home: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_skrills"))
+    skrills_cmd(home)
         .args(args)
-        .env("HOME", home)
-        .env_remove("XDG_CONFIG_HOME")
-        .env_remove("SKRILLS_SKILL_DIR")
-        .env_remove("RUST_LOG")
         .output()
         .expect("spawn skrills")
 }

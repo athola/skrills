@@ -36,7 +36,7 @@
 
 use std::path::{Path, PathBuf};
 
-use skrills_snapshot::{Alert, AlertBand, HealthCheck, HealthStatus, PluginHealth, Severity};
+use skrills_snapshot::{Alert, HealthCheck, HealthStatus, PluginHealth, Severity};
 
 /// Internal diagnostic for a plugin whose `health.toml` failed to parse.
 ///
@@ -68,14 +68,16 @@ impl CollectorOutput {
     pub fn malformed_alerts(&self, fired_at_ms: u64) -> Vec<Alert> {
         self.malformed
             .iter()
-            .map(|m| Alert {
-                fingerprint: format!("plugin-health-malformed::{}", m.plugin_name),
-                severity: Severity::Caution,
-                title: format!("Plugin '{}' health.toml malformed", m.plugin_name),
-                message: m.error_message.clone(),
-                band: None::<AlertBand>,
-                fired_at_ms,
-                dwell_ticks: 1,
+            .map(|m| {
+                Alert::new(
+                    format!("plugin-health-malformed::{}", m.plugin_name),
+                    Severity::Caution,
+                    format!("Plugin '{}' health.toml malformed", m.plugin_name),
+                    m.error_message.clone(),
+                )
+                .expect("fingerprint is not empty")
+                .with_fired_at_ms(fired_at_ms)
+                .with_dwell_ticks(1)
             })
             .collect()
     }
@@ -492,8 +494,7 @@ overall = "ok"
 
     #[test]
     fn collected_plugins_are_returned_in_sorted_order() {
-        // Determinism: tick-to-tick ordering must be stable so the
-        // diff (FieldwiseDiff) doesn't see spurious reorderings.
+        // Determinism: tick-to-tick ordering must be stable.
         let dir = tempdir().unwrap();
         for name in ["zeta", "alpha", "mu"] {
             let p = dir.path().join(name);

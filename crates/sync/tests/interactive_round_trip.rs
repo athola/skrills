@@ -74,12 +74,10 @@ fn seed(kind: ItemKind, name: &str) -> Command {
             } else {
                 "PostToolUse"
             };
-            let mut hook = item(
+            item(
                 event,
                 r#"[{"matcher":"Bash","hooks":[{"type":"command","command":"echo hi"}]}]"#,
-            );
-            hook.content_format = skrills_sync::ContentFormat::Json;
-            hook
+            )
         }
         _ => item(name, "# Hello\n"),
     }

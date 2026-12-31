@@ -142,8 +142,6 @@ pub(crate) fn handle_skill_profile_command(
             name: target_name.clone(),
             invocations: count,
             last_used: latest.and_then(rfc3339),
-            avg_tokens: None,
-            success_rate: None,
         };
 
         if format.is_json() {
@@ -199,8 +197,6 @@ fn profile(counts: &[(String, u64)], period: u32, analytics: &UsageAnalytics) ->
                 name: name.clone(),
                 invocations: *invocations,
                 last_used: last_used(analytics, name),
-                avg_tokens: None,
-                success_rate: None,
             })
             .collect(),
     }

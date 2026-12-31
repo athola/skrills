@@ -120,22 +120,9 @@ pub fn list_mcp_tools(
         .collect();
 
     let total_tokens: usize = filtered.iter().map(|e| e.estimated_tokens).sum();
-    let tool_list: Vec<_> = filtered
-        .iter()
-        .map(|e| {
-            json!({
-                "name": e.name,
-                "description": e.description,
-                "source": e.source,
-                "category": e.category,
-                "estimated_tokens": e.estimated_tokens
-            })
-        })
-        .collect();
-
     let result = json!({
-        "tools": tool_list,
-        "count": tool_list.len(),
+        "tools": filtered,
+        "count": filtered.len(),
         "total_estimated_tokens": total_tokens,
         "hint": "Use 'describe-mcp-tool' to load full schema for a specific tool"
     });
@@ -240,6 +227,7 @@ mod tests {
         let json: Value =
             serde_json::from_str(result.content[0].as_text().unwrap().text.as_str()).unwrap();
         assert_eq!(json["count"], 2);
+        assert_eq!(json["total_estimated_tokens"], 450);
 
         // Source filter
         let mut args = JsonMap::new();
@@ -248,6 +236,7 @@ mod tests {
         let json: Value =
             serde_json::from_str(result.content[0].as_text().unwrap().text.as_str()).unwrap();
         assert_eq!(json["count"], 1);
+        assert_eq!(json["tools"][0]["name"], "browser_snapshot");
 
         // Search filter
         let mut args = JsonMap::new();
@@ -280,12 +269,17 @@ mod tests {
         args.insert("tool_name".into(), json!("test_tool"));
         let result = describe_mcp_tool(Some(&args), finder).unwrap();
         assert_eq!(result.is_error, Some(false));
+        let described = result.structured_content.unwrap();
+        assert_eq!(described["name"], "test_tool");
+        assert_eq!(described["loaded"], true);
 
         // Not found
         let mut args = JsonMap::new();
         args.insert("tool_name".into(), json!("unknown_tool"));
         let result = describe_mcp_tool(Some(&args), finder).unwrap();
         assert_eq!(result.is_error, Some(true));
+        let refused = result.structured_content.unwrap();
+        assert!(refused["error"].as_str().unwrap().contains("not found"));
     }
 
     #[test]
@@ -334,7 +328,7 @@ mod tests {
     fn test_get_context_stats() {
         let stats = ContextStatsSnapshot {
             tokens_saved: 5000,
-            schemas_loaded: 3,
+            schemas_loaded: 2,
             total_invocations: 10,
             category_tokens: std::collections::HashMap::new(),
         };
@@ -344,6 +338,23 @@ mod tests {
         let json: Value =
             serde_json::from_str(result.content[0].as_text().unwrap().text.as_str()).unwrap();
         assert_eq!(json["tokens_saved"], 5000);
+        assert_eq!(json["schemas_loaded"], 2);
+        assert_eq!(json["total_invocations"], 10);
+        assert_eq!(json["efficiency"], "5.0x");
+    }
+
+    #[test]
+    fn context_stats_efficiency_without_a_loaded_schema_is_infinite() {
+        let stats = ContextStatsSnapshot {
+            tokens_saved: 500,
+            schemas_loaded: 0,
+            total_invocations: 10,
+            category_tokens: std::collections::HashMap::new(),
+        };
+
+        let result = get_context_stats(stats).unwrap();
+        let structured = result.structured_content.unwrap();
+        assert!(structured["efficiency"].as_str().unwrap().contains("∞"));
     }
 
     #[test]

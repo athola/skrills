@@ -442,7 +442,6 @@ mod tests {
             modified: SystemTime::UNIX_EPOCH,
             hash: String::new(),
             modules: Vec::new(),
-            content_format: Default::default(),
             plugin_origin: None,
         }
     }

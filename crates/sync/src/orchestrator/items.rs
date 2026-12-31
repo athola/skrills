@@ -231,8 +231,7 @@ pub(super) fn run_phase(
     if matches!(
         e.downcast_ref::<crate::error::SyncError>(),
         Some(
-            crate::error::SyncError::TokenBudgetExceeded { .. }
-                | crate::error::SyncError::KillSwitchEngaged
+            crate::error::SyncError::KillSwitchEngaged
                 | crate::error::SyncError::InteractiveAborted
         )
     ) {

@@ -1,4 +1,4 @@
-use crate::cli::{CreateSkillMethod, OutputFormat};
+use crate::cli::{CreateSkillMethod, OutputFormat, RecommendSkillsSmartArgs};
 use anyhow::Result;
 use rmcp::model::CallToolResult;
 use serde_json::{json, Map as JsonMap, Value};
@@ -7,10 +7,17 @@ use skrills_server::app::SkillService;
 use skrills_state::{cache_ttl, load_manifest_settings};
 use std::path::PathBuf;
 
-fn build_service(skill_dirs: Vec<PathBuf>) -> Result<SkillService> {
+pub(crate) fn build_service(skill_dirs: Vec<PathBuf>) -> Result<SkillService> {
     let extra_dirs = merge_extra_dirs(&skill_dirs);
     let ttl = cache_ttl(&load_manifest_settings);
     SkillService::new_with_ttl(extra_dirs, ttl)
+}
+
+/// Adds `path`, when there is one, as the tool argument `name`.
+fn path_arg(args: &mut JsonMap<String, Value>, name: &str, path: Option<PathBuf>) {
+    if let Some(path) = path {
+        args.insert(name.into(), Value::String(path.display().to_string()));
+    }
 }
 
 fn tool_text(result: &CallToolResult) -> String {
@@ -50,23 +57,11 @@ fn print_tool_result(result: CallToolResult, format: OutputFormat) -> Result<()>
     Ok(())
 }
 
-/// The `recommend-skills-smart` flags, one field per flag.
-#[derive(Debug)]
-pub(crate) struct SmartRecommendOptions {
-    pub uri: Option<String>,
-    pub prompt: Option<String>,
-    pub project_dir: Option<PathBuf>,
-    pub limit: usize,
-    pub include_usage: bool,
-    pub include_context: bool,
-    pub auto_persist: bool,
-    pub format: OutputFormat,
-    pub skill_dirs: Vec<PathBuf>,
-}
-
 /// Handle the `recommend-skills-smart` command.
-pub(crate) fn handle_recommend_skills_smart_command(options: SmartRecommendOptions) -> Result<()> {
-    let SmartRecommendOptions {
+pub(crate) fn handle_recommend_skills_smart_command(
+    options: RecommendSkillsSmartArgs,
+) -> Result<()> {
+    let RecommendSkillsSmartArgs {
         uri,
         prompt,
         project_dir,
@@ -103,12 +98,7 @@ pub(crate) fn handle_recommend_skills_smart_command(options: SmartRecommendOptio
     if let Some(value) = prompt {
         args.insert("prompt".into(), Value::String(value));
     }
-    if let Some(dir) = project_dir {
-        args.insert(
-            "project_dir".into(),
-            Value::String(dir.display().to_string()),
-        );
-    }
+    path_arg(&mut args, "project_dir", project_dir);
 
     args.insert("limit".into(), json!(limit));
     args.insert("include_usage".into(), json!(include_usage));
@@ -128,12 +118,7 @@ pub(crate) fn handle_analyze_project_context_command(
     let service = build_service(Vec::new())?;
     let mut args: JsonMap<String, Value> = JsonMap::new();
 
-    if let Some(dir) = project_dir {
-        args.insert(
-            "project_dir".into(),
-            Value::String(dir.display().to_string()),
-        );
-    }
+    path_arg(&mut args, "project_dir", project_dir);
     args.insert("include_git".into(), json!(include_git));
     args.insert("commit_limit".into(), json!(commit_limit));
 
@@ -151,12 +136,7 @@ pub(crate) fn handle_suggest_new_skills_command(
     let service = build_service(skill_dirs)?;
     let mut args: JsonMap<String, Value> = JsonMap::new();
 
-    if let Some(dir) = project_dir {
-        args.insert(
-            "project_dir".into(),
-            Value::String(dir.display().to_string()),
-        );
-    }
+    path_arg(&mut args, "project_dir", project_dir);
     if !focus_areas.is_empty() {
         args.insert(
             "focus_areas".into(),
@@ -186,18 +166,8 @@ pub(crate) fn handle_create_skill_command(
     args.insert("method".into(), Value::String(method.to_string()));
     args.insert("dry_run".into(), json!(dry_run));
 
-    if let Some(dir) = target_dir {
-        args.insert(
-            "target_dir".into(),
-            Value::String(dir.display().to_string()),
-        );
-    }
-    if let Some(dir) = project_dir {
-        args.insert(
-            "project_dir".into(),
-            Value::String(dir.display().to_string()),
-        );
-    }
+    path_arg(&mut args, "target_dir", target_dir);
+    path_arg(&mut args, "project_dir", project_dir);
 
     let result = service.create_skill_tool_sync(args)?;
     print_tool_result(result, format)
@@ -315,7 +285,7 @@ pub(crate) fn handle_import_analytics_command(input: PathBuf, overwrite: bool) -
 
 /// Builds analytics and saves them to `path`, logging rather than returning
 /// a failure. Returns whether they were saved.
-fn persist_analytics<A>(
+pub(crate) fn persist_analytics<A>(
     build: impl FnOnce() -> anyhow::Result<A>,
     path: Option<std::path::PathBuf>,
     save: impl FnOnce(&A, &std::path::Path) -> anyhow::Result<()>,
@@ -413,7 +383,7 @@ A test skill.
         );
         create_skill(&skill_dir, "skill-c", &skill_with_deps("skill-c", &[]));
 
-        let result = handle_recommend_skills_smart_command(SmartRecommendOptions {
+        let result = handle_recommend_skills_smart_command(RecommendSkillsSmartArgs {
             uri: Some("skill://skrills/codex/skill-a".into()),
             prompt: None,
             project_dir: None,
@@ -521,7 +491,7 @@ A test skill.
         assert!(!cache_path.exists(), "Cache should not exist before test");
 
         // Run with auto_persist=true
-        let result = handle_recommend_skills_smart_command(SmartRecommendOptions {
+        let result = handle_recommend_skills_smart_command(RecommendSkillsSmartArgs {
             uri: None,
             prompt: Some("test query".into()),
             project_dir: None,
@@ -567,7 +537,7 @@ A test skill.
         assert!(!cache_path.exists(), "Cache should not exist before test");
 
         // Run with auto_persist=false (env var should override)
-        let result = handle_recommend_skills_smart_command(SmartRecommendOptions {
+        let result = handle_recommend_skills_smart_command(RecommendSkillsSmartArgs {
             uri: None,
             prompt: Some("test query".into()),
             project_dir: None,

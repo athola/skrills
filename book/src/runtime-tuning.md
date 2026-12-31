@@ -75,7 +75,7 @@ offline — using cached data (cached 2 hours ago): Found 3 papers
 
 With nothing stored for that query they fail with `offline mode (<reason>): no cached data for ...`, where the reason names `SKRILLS_OFFLINE`/`--offline` or the connectivity probe. `fetch-pdf` serves a PDF already on disk and otherwise refuses to download. When a live request fails while online, the same tools serve the stored answer with a `live request failed (...)` notice, or return the error when nothing is stored.
 
-Offline mode also covers requests that have nothing to replay. `create-skill --method llm` (and the LLM half of `both`) is refused with an offline error. The subagent HTTP backends refuse a run only when `SKRILLS_OFFLINE` or `--offline` is set, not on the probe's word, since their base URL may be a local server. The subagent CLI backends start `claude` or `codex`, which make their own requests.
+Offline mode also covers requests that have nothing to replay. The [marketplace commands](cli.md#skill-marketplaces) do not read an index on GitHub or download a skill; a local index can still be searched. `create-skill --method llm` (and the LLM half of `both`) is refused with an offline error. The subagent HTTP backends refuse a run only when `SKRILLS_OFFLINE` or `--offline` is set, not on the probe's word, since their base URL may be a local server. The subagent CLI backends start `claude` or `codex`, which make their own requests.
 
 - Truthy values (`1`, `true`, `yes`, `on`) force offline mode without probing. `skrills --offline <command>` does the same.
 - Falsy values (`0`, `false`, `no`, `off`) assert the network is reachable and skip the probe, for hosts that block the probe targets (`1.1.1.1:443`, `8.8.8.8:443`). Any other value is ignored with a warning.
@@ -151,6 +151,12 @@ execution_mode = "cli"
 cli_binary = "auto"
 default_backend = "codex"
 ```
+
+| Field | Purpose |
+|-------|---------|
+| `execution_mode` | `cli` (run commands) or `api` (use API) |
+| `cli_binary` | Which CLI to use: `claude`, `codex`, or `auto` |
+| `default_backend` | Default API backend when using API mode |
 
 The `auto` setting for `cli_binary` picks the right CLI based on:
 1. `SKRILLS_CLIENT` environment variable

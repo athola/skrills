@@ -9,8 +9,7 @@
 use std::time::Duration;
 
 use skrills_analyze::cold_window::cadence::{
-    CadenceStrategy, LoadAwareCadence, HEAVY_LOAD_THRESHOLD, MODERATE_LOAD_THRESHOLD,
-    RECENT_EDIT_THRESHOLD_MS,
+    LoadAwareCadence, HEAVY_LOAD_THRESHOLD, MODERATE_LOAD_THRESHOLD, RECENT_EDIT_THRESHOLD_MS,
 };
 use skrills_snapshot::LoadSample;
 
@@ -134,7 +133,7 @@ fn moderate_threshold_is_strictly_exclusive_at_boundary() {
     // threshold falls through to base, verifies no spurious
     // doubling on a borderline-quiet system.
     let sample = LoadSample {
-        loadavg_1min: MODERATE_LOAD_THRESHOLD * CORES as f64,
+        loadavg_1min: MODERATE_LOAD_THRESHOLD.get() * CORES as f64,
         last_edit_age_ms: None,
     };
     let tick = cadence().next_tick(sample);
@@ -144,7 +143,7 @@ fn moderate_threshold_is_strictly_exclusive_at_boundary() {
 #[test]
 fn moderate_threshold_fires_just_above_boundary() {
     let sample = LoadSample {
-        loadavg_1min: MODERATE_LOAD_THRESHOLD * CORES as f64 + 0.01,
+        loadavg_1min: MODERATE_LOAD_THRESHOLD.get() * CORES as f64 + 0.01,
         last_edit_age_ms: None,
     };
     assert_eq!(cadence().next_tick(sample), Duration::from_secs(4));
@@ -153,7 +152,7 @@ fn moderate_threshold_fires_just_above_boundary() {
 #[test]
 fn heavy_threshold_is_strictly_exclusive_at_boundary() {
     let sample = LoadSample {
-        loadavg_1min: HEAVY_LOAD_THRESHOLD * CORES as f64,
+        loadavg_1min: HEAVY_LOAD_THRESHOLD.get() * CORES as f64,
         last_edit_age_ms: None,
     };
     let tick = cadence().next_tick(sample);
@@ -165,7 +164,7 @@ fn heavy_threshold_is_strictly_exclusive_at_boundary() {
 #[test]
 fn heavy_threshold_fires_just_above_boundary() {
     let sample = LoadSample {
-        loadavg_1min: HEAVY_LOAD_THRESHOLD * CORES as f64 + 0.01,
+        loadavg_1min: HEAVY_LOAD_THRESHOLD.get() * CORES as f64 + 0.01,
         last_edit_age_ms: None,
     };
     assert_eq!(cadence().next_tick(sample), Duration::from_secs(8));

@@ -35,13 +35,26 @@ pub struct RunRequest {
     pub prompt: String,
     pub template_id: Option<String>,
     pub output_schema: Option<Value>,
-    pub async_mode: bool,
     pub tracing: bool,
     /// Model an API run asks for instead of the adapter's default, such as
     /// a named agent's `model`. Absent from records written before it
     /// existed, hence the default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+}
+
+impl RunRequest {
+    /// A request for `prompt` with every option left at its default.
+    pub fn new(backend: BackendKind, prompt: impl Into<String>) -> Self {
+        Self {
+            backend,
+            prompt: prompt.into(),
+            template_id: None,
+            output_schema: None,
+            tracing: false,
+            model: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -70,11 +83,33 @@ pub struct RunStatus {
     pub updated_at: OffsetDateTime,
 }
 
+impl RunStatus {
+    /// A status reached at this moment.
+    pub fn now(state: RunState, message: impl Into<String>) -> Self {
+        Self {
+            state,
+            message: Some(message.into()),
+            updated_at: OffsetDateTime::now_utc(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct RunEvent {
     pub ts: OffsetDateTime,
     pub kind: String,
     pub data: Option<Value>,
+}
+
+impl RunEvent {
+    /// An event that happened at this moment.
+    pub fn now(kind: impl Into<String>, data: Option<Value>) -> Self {
+        Self {
+            ts: OffsetDateTime::now_utc(),
+            kind: kind.into(),
+            data,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -210,10 +245,6 @@ impl fmt::Display for RunId {
 pub enum SubagentError {
     #[error("run not found: {0}")]
     NotFound(RunId),
-    #[error("run already completed: {0}")]
-    Completed(RunId),
-    #[error("storage error: {0}")]
-    Storage(String),
 }
 
 #[async_trait]
@@ -854,27 +885,11 @@ mod tests {
     async fn given_new_store_when_create_run_then_history_returns_most_recent_first() {
         let store = MemRunStore::new();
         let first = store
-            .create_run(RunRequest {
-                backend: BackendKind::Codex,
-                prompt: "first".into(),
-                template_id: None,
-                output_schema: None,
-                async_mode: false,
-                tracing: false,
-                model: None,
-            })
+            .create_run(RunRequest::new(BackendKind::Codex, "first"))
             .await
             .unwrap();
         let second = store
-            .create_run(RunRequest {
-                backend: BackendKind::Claude,
-                prompt: "second".into(),
-                template_id: None,
-                output_schema: None,
-                async_mode: false,
-                tracing: false,
-                model: None,
-            })
+            .create_run(RunRequest::new(BackendKind::Claude, "second"))
             .await
             .unwrap();
 
@@ -895,15 +910,7 @@ mod tests {
     async fn given_running_run_when_stop_invoked_then_status_becomes_canceled() {
         let store = MemRunStore::new();
         let run_id = store
-            .create_run(RunRequest {
-                backend: BackendKind::Codex,
-                prompt: "stop me".into(),
-                template_id: None,
-                output_schema: None,
-                async_mode: false,
-                tracing: false,
-                model: None,
-            })
+            .create_run(RunRequest::new(BackendKind::Codex, "stop me"))
             .await
             .unwrap();
 
@@ -928,14 +935,7 @@ mod store_tests {
         let run_id = store.create_run(sample_request()).await.unwrap();
         assert!(store.stop(run_id).await.unwrap());
         store
-            .append_event(
-                run_id,
-                RunEvent {
-                    ts: OffsetDateTime::now_utc(),
-                    kind: "completion".into(),
-                    data: None,
-                },
-            )
+            .append_event(run_id, RunEvent::now("completion", None))
             .await
             .unwrap();
         assert!(store.run(run_id).await.unwrap().unwrap().events.is_empty());
@@ -957,13 +957,8 @@ mod store_tests {
 
     pub(super) fn sample_request() -> RunRequest {
         RunRequest {
-            backend: BackendKind::Codex,
-            prompt: "hello".to_string(),
             template_id: Some("default".to_string()),
-            output_schema: None,
-            async_mode: false,
-            tracing: false,
-            model: None,
+            ..RunRequest::new(BackendKind::Codex, "hello")
         }
     }
 
@@ -979,11 +974,7 @@ mod store_tests {
     async fn given_mem_store_when_updating_status_and_appending_event_then_persists_in_memory() {
         let store = MemRunStore::new();
         let run_id = store.create_run(sample_request()).await.unwrap();
-        let new_status = RunStatus {
-            state: RunState::Running,
-            message: Some("working".into()),
-            updated_at: OffsetDateTime::now_utc(),
-        };
+        let new_status = RunStatus::now(RunState::Running, "working");
         store
             .update_status(run_id, new_status.clone())
             .await
@@ -991,11 +982,7 @@ mod store_tests {
         let status = store.status(run_id).await.unwrap().unwrap();
         assert_eq!(status.state, RunState::Running);
 
-        let event = RunEvent {
-            ts: OffsetDateTime::now_utc(),
-            kind: "progress".into(),
-            data: Some(Value::String("step1".into())),
-        };
+        let event = RunEvent::now("progress", Some(Value::String("step1".into())));
         store.append_event(run_id, event.clone()).await.unwrap();
         let history = store.history(10).await.unwrap();
         assert_eq!(history.len(), 1);
@@ -1019,11 +1006,7 @@ mod store_tests {
         let path = dir.path().join("runs.json");
         let store = StateRunStore::new(path.clone()).unwrap();
         let run_id = store.create_run(sample_request()).await.unwrap();
-        let status = RunStatus {
-            state: RunState::Running,
-            message: Some("working".into()),
-            updated_at: OffsetDateTime::now_utc(),
-        };
+        let status = RunStatus::now(RunState::Running, "working");
         store.update_status(run_id, status.clone()).await.unwrap();
 
         // Stop should persist a canceled status.
@@ -1079,11 +1062,7 @@ mod store_tests {
     async fn test_update_status_nonexistent_run_returns_error() {
         let store = MemRunStore::new();
         let fake_id = RunId(uuid::Uuid::new_v4());
-        let status = RunStatus {
-            state: RunState::Running,
-            message: Some("test".into()),
-            updated_at: OffsetDateTime::now_utc(),
-        };
+        let status = RunStatus::now(RunState::Running, "test");
         let result = store.update_status(fake_id, status).await;
         assert!(result.is_err());
         let err = result.unwrap_err();
@@ -1098,11 +1077,7 @@ mod store_tests {
     async fn test_append_event_nonexistent_run_returns_error() {
         let store = MemRunStore::new();
         let fake_id = RunId(uuid::Uuid::new_v4());
-        let event = RunEvent {
-            ts: OffsetDateTime::now_utc(),
-            kind: "test".into(),
-            data: None,
-        };
+        let event = RunEvent::now("test", None);
         let result = store.append_event(fake_id, event).await;
         assert!(result.is_err());
         let err = result.unwrap_err();
@@ -1120,14 +1095,7 @@ mod store_tests {
 
         // Mark as succeeded
         store
-            .update_status(
-                run_id,
-                RunStatus {
-                    state: RunState::Succeeded,
-                    message: Some("done".into()),
-                    updated_at: OffsetDateTime::now_utc(),
-                },
-            )
+            .update_status(run_id, RunStatus::now(RunState::Succeeded, "done"))
             .await
             .unwrap();
 
@@ -1147,14 +1115,7 @@ mod store_tests {
 
         // Mark as failed
         store
-            .update_status(
-                run_id,
-                RunStatus {
-                    state: RunState::Failed,
-                    message: Some("error".into()),
-                    updated_at: OffsetDateTime::now_utc(),
-                },
-            )
+            .update_status(run_id, RunStatus::now(RunState::Failed, "error"))
             .await
             .unwrap();
 
@@ -1227,14 +1188,7 @@ mod store_tests {
             let run_id = store.create_run(sample_request()).await.unwrap();
             assert!(store.stop(run_id).await.unwrap());
             store
-                .update_status(
-                    run_id,
-                    RunStatus {
-                        state: RunState::Succeeded,
-                        message: Some("completed".into()),
-                        updated_at: OffsetDateTime::now_utc(),
-                    },
-                )
+                .update_status(run_id, RunStatus::now(RunState::Succeeded, "completed"))
                 .await
                 .unwrap();
             let status = store.status(run_id).await.unwrap().unwrap();
@@ -1287,14 +1241,7 @@ mod store_tests {
         let from_first = first.create_run(sample_request()).await.unwrap();
         let from_second = second.create_run(sample_request()).await.unwrap();
         first
-            .append_event(
-                from_first,
-                RunEvent {
-                    ts: OffsetDateTime::now_utc(),
-                    kind: "progress".into(),
-                    data: None,
-                },
-            )
+            .append_event(from_first, RunEvent::now("progress", None))
             .await
             .unwrap();
 
@@ -1335,14 +1282,7 @@ mod store_tests {
         assert!(other.stop(run).await.unwrap());
 
         owner
-            .append_event(
-                run,
-                RunEvent {
-                    ts: OffsetDateTime::now_utc(),
-                    kind: "progress".into(),
-                    data: None,
-                },
-            )
+            .append_event(run, RunEvent::now("progress", None))
             .await
             .unwrap();
 
@@ -1474,11 +1414,7 @@ mod store_tests {
         let path = dir.path().join("runs.json");
         let store = StateRunStore::new(path.clone()).unwrap();
         let run_id = store.create_run(sample_request()).await.unwrap();
-        let stream = |n: usize| RunEvent {
-            ts: OffsetDateTime::now_utc(),
-            kind: "stream".into(),
-            data: Some(Value::from(n)),
-        };
+        let stream = |n: usize| RunEvent::now("stream", Some(Value::from(n)));
         store.append_event(run_id, stream(1)).await.unwrap();
         store.append_event(run_id, stream(2)).await.unwrap();
         assert!(
@@ -1545,11 +1481,7 @@ mod store_tests {
         let store = StateRunStore::new(path).unwrap();
 
         let fake_id = RunId(uuid::Uuid::new_v4());
-        let status = RunStatus {
-            state: RunState::Running,
-            message: Some("test".into()),
-            updated_at: OffsetDateTime::now_utc(),
-        };
+        let status = RunStatus::now(RunState::Running, "test");
         let result = store.update_status(fake_id, status).await;
         assert!(result.is_err());
     }
@@ -1561,11 +1493,7 @@ mod store_tests {
         let store = StateRunStore::new(path).unwrap();
 
         let fake_id = RunId(uuid::Uuid::new_v4());
-        let event = RunEvent {
-            ts: OffsetDateTime::now_utc(),
-            kind: "test".into(),
-            data: None,
-        };
+        let event = RunEvent::now("test", None);
         let result = store.append_event(fake_id, event).await;
         assert!(result.is_err());
     }
@@ -1579,14 +1507,7 @@ mod store_tests {
 
         // Mark as succeeded
         store
-            .update_status(
-                run_id,
-                RunStatus {
-                    state: RunState::Succeeded,
-                    message: Some("done".into()),
-                    updated_at: OffsetDateTime::now_utc(),
-                },
-            )
+            .update_status(run_id, RunStatus::now(RunState::Succeeded, "done"))
             .await
             .unwrap();
 

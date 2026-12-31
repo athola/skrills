@@ -1,54 +1,7 @@
 //! Sync tests - sync error paths and parameter handling
 
-use super::*;
-use crate::cli::Platform;
 use skrills_server::app::SkillService;
 use std::time::Duration;
-
-/// T1: run_sync_with_adapters rejects same source and target.
-///
-/// Given: from == to (both Claude)
-/// When: run_sync_with_adapters is called
-/// Then: It returns an error mentioning "cannot be the same"
-#[test]
-fn run_sync_with_adapters_same_source_returns_error() {
-    let params = skrills_sync::SyncParams {
-        dry_run: true,
-        ..Default::default()
-    };
-
-    let result = run_sync_with_adapters(Platform::Claude, Platform::Claude, &params);
-    assert!(result.is_err(), "Expected error when from == to");
-    let msg = result.unwrap_err().to_string();
-    assert!(
-        msg.contains("cannot be the same"),
-        "Error should mention 'cannot be the same', got: {msg}"
-    );
-}
-
-/// T1 additional: verify the same-source error for all Platform variants.
-#[test]
-fn run_sync_with_adapters_same_source_all_variants() {
-    let params = skrills_sync::SyncParams {
-        dry_run: true,
-        ..Default::default()
-    };
-
-    for source in [
-        Platform::Claude,
-        Platform::Codex,
-        Platform::Copilot,
-        Platform::Cursor,
-    ] {
-        let result = run_sync_with_adapters(source, source, &params);
-        assert!(
-            result.is_err(),
-            "Expected error for {:?} -> {:?}",
-            source,
-            source
-        );
-    }
-}
 
 /// T2: sync_skills_tool uses explicit `to` parameter instead of the default.
 ///

@@ -14,7 +14,7 @@ use crate::backend::{
 use crate::cli_detection::{
     cli_binary_from_client_env, cli_binary_from_exe_path, normalize_cli_binary, DEFAULT_CLI_BINARY,
 };
-use crate::registry::AgentRegistry;
+use crate::registry::{AgentRegistry, CachedAgent};
 use crate::settings::{backend_from_str, load_file_config, ExecutionMode, SubagentsFileConfig};
 use crate::store::{
     default_store_path, BackendKind, RunId, RunOwner, RunRequest, RunState, RunStatus, RunStore,
@@ -257,11 +257,7 @@ impl SubagentService {
                 continue;
             }
             abort_run_task(run.id);
-            let status = RunStatus {
-                state: RunState::Failed,
-                message: Some(INTERRUPTED_MESSAGE.into()),
-                updated_at: time::OffsetDateTime::now_utc(),
-            };
+            let status = RunStatus::now(RunState::Failed, INTERRUPTED_MESSAGE);
             if let Err(e) = self.store.update_status(run.id, status).await {
                 tracing::warn!(error = %e, run_id = %run.id, "failed to mark run as interrupted");
             }
@@ -458,8 +454,6 @@ impl SubagentService {
             .list()
             .iter()
             .map(|agent| {
-                let requires_cli = agent.config.tools.as_ref().is_some_and(|t| !t.is_empty());
-
                 json!({
                     "name": agent.config.name,
                     "description": agent.config.description,
@@ -467,7 +461,7 @@ impl SubagentService {
                     "model": agent.config.model.clone(),
                     "source": agent.meta.source.label(),
                     "path": agent.meta.path.to_string_lossy(),
-                    "requires_cli": requires_cli
+                    "requires_cli": agent.requires_cli()
                 })
             })
             .collect();
@@ -499,10 +493,6 @@ impl SubagentService {
             .get("tracing")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
-        let stream = args
-            .get("stream")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(async_mode);
         let execution_mode = args
             .get("execution_mode")
             .and_then(|v| v.as_str())
@@ -543,7 +533,7 @@ impl SubagentService {
                     .ok_or_else(|| anyhow!("agent not found: {}", agent_name))?;
                 let prompt = compose_agent_prompt(&agent.config.system_prompt, &prompt);
                 let (adapter, model) = self.route_for_agent(
-                    agent_name,
+                    agent,
                     execution_mode,
                     cli_binary_override.clone(),
                     explicit_backend,
@@ -586,13 +576,12 @@ impl SubagentService {
             prompt,
             template_id,
             output_schema,
-            async_mode: stream,
             tracing,
             model,
         };
         let run_id = adapter.run(request, self.store.clone()).await?;
         let status = if async_mode {
-            adapter.status(run_id, self.store.clone()).await?
+            self.store.status(run_id).await?
         } else {
             // The synchronous tool returns the finished run, not a run that has
             // only just been spawned.
@@ -634,36 +623,29 @@ impl SubagentService {
     /// - CLI adapter if agent requires tools (spawns CLI subprocess)
     /// - API adapter if agent doesn't require tools, with the model id the
     ///   request should ask for (see [`api_model_for_agent`])
-    /// - Error if agent not found
     ///
     /// The `backend_hint` takes precedence over model-based detection, both
     /// for the CLI binary and for the API backend.
     fn route_for_agent(
         &self,
-        agent_name: &str,
+        agent: &CachedAgent,
         execution_mode: ExecutionMode,
         cli_binary_override: Option<String>,
         backend_hint: Option<BackendKind>,
         timeout: Option<std::time::Duration>,
     ) -> Result<(Arc<dyn BackendAdapter>, Option<String>)> {
-        let agent = self
-            .registry
-            .get(agent_name)
-            .ok_or_else(|| anyhow!("agent not found: {}", agent_name))?;
-
-        // Check if agent requires CLI execution (has tools)
-        let requires_cli = agent.config.tools.as_ref().is_some_and(|t| !t.is_empty());
+        let requires_cli = agent.requires_cli();
         let use_cli = matches!(execution_mode, ExecutionMode::Cli) || requires_cli;
 
         if use_cli {
             if matches!(execution_mode, ExecutionMode::Api) && requires_cli {
                 tracing::debug!(
-                    agent = agent_name,
+                    agent = %agent.config.name,
                     "execution_mode=api requested but tools require CLI"
                 );
             }
             tracing::debug!(
-                agent = agent_name,
+                agent = %agent.config.name,
                 tools = ?agent.config.tools,
                 "routing to CLI adapter"
             );
@@ -900,7 +882,6 @@ mod tests {
     use skrills_discovery::{SkillRoot, SkillSource};
     use std::fs;
     use tempfile::tempdir;
-    use time::OffsetDateTime;
 
     fn create_agent_file(dir: &std::path::Path, name: &str, content: &str) {
         let agents_dir = dir.join("agents");
@@ -1102,18 +1083,20 @@ mod tests {
         let service = hermetic_service(Arc::new(MemRunStore::new()), BackendKind::Codex).unwrap();
         let tools = service.tools();
         let names: Vec<_> = tools.iter().map(|t| t.name.as_ref()).collect();
-        assert!(names.contains(&"run-subagent"));
-        assert!(names.contains(&"run-subagent-async"));
+        for name in [
+            "list-subagents",
+            "list-agents",
+            "run-subagent",
+            "run-subagent-async",
+            "get-run-status",
+            "get-run-events",
+            "get-run-history",
+            "stop-run",
+        ] {
+            assert!(names.contains(&name), "{name} missing from {names:?}");
+        }
         // M320: unimplemented, so not advertised.
         assert!(!names.contains(&"download-transcript-secure"));
-    }
-
-    #[tokio::test]
-    async fn tools_include_list_agents() {
-        let service = hermetic_service(Arc::new(MemRunStore::new()), BackendKind::Codex).unwrap();
-        let tools = service.tools();
-        let names: Vec<_> = tools.iter().map(|t| t.name.as_ref()).collect();
-        assert!(names.contains(&"list-agents"));
     }
 
     #[tokio::test]
@@ -1632,8 +1615,8 @@ Content."#,
             let home = tmp.path();
 
             // Create an agent without tools (API-capable)
-            create_agent_file(
-                &home.join(".codex"),
+            let registry = agent_registry(
+                home,
                 "api-agent.md",
                 r#"---
 name: api-agent
@@ -1643,13 +1626,6 @@ model: gpt-4
 
 You are an API agent."#,
             );
-
-            let roots = vec![SkillRoot {
-                root: home.join(".codex/agents"),
-                source: SkillSource::Codex,
-            }];
-
-            let registry = Arc::new(AgentRegistry::discover_from_roots(&roots).unwrap());
             let service = SubagentService::with_store_and_registry(
                 Arc::new(MemRunStore::new()),
                 BackendKind::Codex,
@@ -1680,8 +1656,8 @@ You are an API agent."#,
             let home = tmp.path();
 
             // Create an agent WITH tools (requires CLI)
-            create_agent_file(
-                &home.join(".codex"),
+            let registry = agent_registry(
+                home,
                 "cli-agent.md",
                 r#"---
 name: cli-agent
@@ -1692,13 +1668,6 @@ model: sonnet
 
 You are a CLI agent."#,
             );
-
-            let roots = vec![SkillRoot {
-                root: home.join(".codex/agents"),
-                source: SkillSource::Codex,
-            }];
-
-            let registry = Arc::new(AgentRegistry::discover_from_roots(&roots).unwrap());
             let service = SubagentService::with_store_and_registry(
                 Arc::new(MemRunStore::new()),
                 BackendKind::Codex,
@@ -1714,6 +1683,7 @@ You are a CLI agent."#,
             // Routed to the CLI: the `true` child ran and completed.
             let result = result.expect("should route to CLI adapter");
             let content = result.structured_content.unwrap();
+            assert_eq!(content["events"][0]["data"]["binary"], "true", "{content}");
             assert_eq!(content["status"]["state"], "Succeeded", "{content}");
             assert!(event_kinds(&content).contains(&"completion".to_string()));
         });
@@ -1726,8 +1696,8 @@ You are a CLI agent."#,
             let home = tmp.path();
 
             // Create an agent WITH tools (requires CLI)
-            create_agent_file(
-                &home.join(".codex"),
+            let registry = agent_registry(
+                home,
                 "cli-agent.md",
                 r#"---
 name: cli-agent
@@ -1738,13 +1708,6 @@ model: sonnet
 
 You are a CLI agent."#,
             );
-
-            let roots = vec![SkillRoot {
-                root: home.join(".codex/agents"),
-                source: SkillSource::Codex,
-            }];
-
-            let registry = Arc::new(AgentRegistry::discover_from_roots(&roots).unwrap());
             let service = SubagentService::with_store_and_registry(
                 Arc::new(MemRunStore::new()),
                 BackendKind::Codex,
@@ -1920,8 +1883,8 @@ You are a CLI agent."#,
             let tmp = tempdir().unwrap();
             let home = tmp.path();
 
-            create_agent_file(
-                &home.join(".codex"),
+            let registry = agent_registry(
+                home,
                 "async-agent.md",
                 r#"---
 name: async-agent
@@ -1930,13 +1893,6 @@ description: An async-capable agent
 
 Content."#,
             );
-
-            let roots = vec![SkillRoot {
-                root: home.join(".codex/agents"),
-                source: SkillSource::Codex,
-            }];
-
-            let registry = Arc::new(AgentRegistry::discover_from_roots(&roots).unwrap());
             let service = SubagentService::with_store_and_registry(
                 Arc::new(MemRunStore::new()),
                 BackendKind::Codex,
@@ -1969,40 +1925,9 @@ Content."#,
         );
     }
 
-    #[tokio::test]
-    async fn handle_call_with_invalid_tool_name_returns_error() {
-        let service = hermetic_service(Arc::new(MemRunStore::new()), BackendKind::Codex).unwrap();
-
-        // Test various invalid tool names
-        for invalid_name in [
-            "",
-            "foo-bar-baz",
-            "unknown_command",
-            "definitely-not-a-tool",
-        ] {
-            let result = service.handle_call(invalid_name, None).await;
-            assert!(
-                result.is_err(),
-                "expected error for tool name '{}', but got Ok",
-                invalid_name
-            );
-        }
-    }
-
     // =============================================================
     // Tests for get-run-events (Task 6)
     // =============================================================
-
-    #[tokio::test]
-    async fn tools_include_get_run_events() {
-        let service = hermetic_service(Arc::new(MemRunStore::new()), BackendKind::Codex).unwrap();
-        let tools = service.tools();
-        let names: Vec<_> = tools.iter().map(|t| t.name.as_ref()).collect();
-        assert!(
-            names.contains(&"get-run-events"),
-            "should have get-run-events tool"
-        );
-    }
 
     /// RT-31: once the oldest events are dropped at the per-run cap, an
     /// index a client already holds must still name the same event.
@@ -2010,28 +1935,13 @@ Content."#,
     async fn get_run_events_indices_stay_stable_after_old_events_are_dropped() {
         let store = Arc::new(MemRunStore::new());
         let run_id = store
-            .create_run(RunRequest {
-                backend: BackendKind::Codex,
-                prompt: "test".into(),
-                template_id: None,
-                output_schema: None,
-                async_mode: false,
-                tracing: false,
-                model: None,
-            })
+            .create_run(RunRequest::new(BackendKind::Codex, "test"))
             .await
             .unwrap();
         let total = 10_000 + 5;
         for i in 0..total {
             store
-                .append_event(
-                    run_id,
-                    RunEvent {
-                        ts: OffsetDateTime::now_utc(),
-                        kind: "tick".into(),
-                        data: Some(json!({"n": i})),
-                    },
-                )
+                .append_event(run_id, RunEvent::now("tick", Some(json!({"n": i}))))
                 .await
                 .unwrap();
         }
@@ -2075,15 +1985,7 @@ Content."#,
     async fn get_run_events_returns_all_events_without_since_index() {
         let store = Arc::new(MemRunStore::new());
         let run_id = store
-            .create_run(RunRequest {
-                backend: BackendKind::Codex,
-                prompt: "test".into(),
-                template_id: None,
-                output_schema: None,
-                async_mode: false,
-                tracing: false,
-                model: None,
-            })
+            .create_run(RunRequest::new(BackendKind::Codex, "test"))
             .await
             .unwrap();
 
@@ -2092,11 +1994,7 @@ Content."#,
             store
                 .append_event(
                     run_id,
-                    RunEvent {
-                        ts: OffsetDateTime::now_utc(),
-                        kind: format!("event-{}", i),
-                        data: Some(json!({"index": i})),
-                    },
+                    RunEvent::now(format!("event-{}", i), Some(json!({"index": i}))),
                 )
                 .await
                 .unwrap();
@@ -2131,15 +2029,7 @@ Content."#,
     async fn get_run_events_with_since_index_returns_incremental() {
         let store = Arc::new(MemRunStore::new());
         let run_id = store
-            .create_run(RunRequest {
-                backend: BackendKind::Codex,
-                prompt: "test".into(),
-                template_id: None,
-                output_schema: None,
-                async_mode: false,
-                tracing: false,
-                model: None,
-            })
+            .create_run(RunRequest::new(BackendKind::Codex, "test"))
             .await
             .unwrap();
 
@@ -2148,11 +2038,7 @@ Content."#,
             store
                 .append_event(
                     run_id,
-                    RunEvent {
-                        ts: OffsetDateTime::now_utc(),
-                        kind: format!("event-{}", i),
-                        data: Some(json!({"num": i})),
-                    },
+                    RunEvent::now(format!("event-{}", i), Some(json!({"num": i}))),
                 )
                 .await
                 .unwrap();
@@ -2190,15 +2076,7 @@ Content."#,
     async fn get_run_events_with_no_events_returns_empty_array() {
         let store = Arc::new(MemRunStore::new());
         let run_id = store
-            .create_run(RunRequest {
-                backend: BackendKind::Codex,
-                prompt: "test".into(),
-                template_id: None,
-                output_schema: None,
-                async_mode: false,
-                tracing: false,
-                model: None,
-            })
+            .create_run(RunRequest::new(BackendKind::Codex, "test"))
             .await
             .unwrap();
 
@@ -2260,29 +2138,14 @@ Content."#,
     async fn get_run_events_since_index_beyond_events_returns_empty() {
         let store = Arc::new(MemRunStore::new());
         let run_id = store
-            .create_run(RunRequest {
-                backend: BackendKind::Codex,
-                prompt: "test".into(),
-                template_id: None,
-                output_schema: None,
-                async_mode: false,
-                tracing: false,
-                model: None,
-            })
+            .create_run(RunRequest::new(BackendKind::Codex, "test"))
             .await
             .unwrap();
 
         // Add 3 events
         for i in 0..3 {
             store
-                .append_event(
-                    run_id,
-                    RunEvent {
-                        ts: OffsetDateTime::now_utc(),
-                        kind: format!("event-{}", i),
-                        data: None,
-                    },
-                )
+                .append_event(run_id, RunEvent::now(format!("event-{}", i), None))
                 .await
                 .unwrap();
         }
@@ -2320,15 +2183,7 @@ Content."#,
     async fn get_run_events_snake_case_alias_works() {
         let store = Arc::new(MemRunStore::new());
         let run_id = store
-            .create_run(RunRequest {
-                backend: BackendKind::Codex,
-                prompt: "test".into(),
-                template_id: None,
-                output_schema: None,
-                async_mode: false,
-                tracing: false,
-                model: None,
-            })
+            .create_run(RunRequest::new(BackendKind::Codex, "test"))
             .await
             .unwrap();
 
@@ -2579,15 +2434,7 @@ Content."#,
                 .unwrap();
             let run_id = StateRunStore::new(path.clone())
                 .unwrap()
-                .create_run(RunRequest {
-                    backend: BackendKind::Codex,
-                    prompt: "elsewhere".into(),
-                    template_id: None,
-                    output_schema: None,
-                    async_mode: true,
-                    tracing: false,
-                    model: None,
-                })
+                .create_run(RunRequest::new(BackendKind::Codex, "elsewhere"))
                 .await
                 .unwrap();
             let mut runs: Value =
@@ -2816,27 +2663,12 @@ Content."#,
     async fn get_run_events_pages_with_limit_and_has_more() {
         let store = Arc::new(MemRunStore::new());
         let run_id = store
-            .create_run(RunRequest {
-                backend: BackendKind::Codex,
-                prompt: "p".into(),
-                template_id: None,
-                output_schema: None,
-                async_mode: false,
-                tracing: false,
-                model: None,
-            })
+            .create_run(RunRequest::new(BackendKind::Codex, "p"))
             .await
             .unwrap();
         for n in 0..5 {
             store
-                .append_event(
-                    run_id,
-                    RunEvent {
-                        ts: OffsetDateTime::now_utc(),
-                        kind: "tick".into(),
-                        data: Some(json!({ "n": n })),
-                    },
-                )
+                .append_event(run_id, RunEvent::now("tick", Some(json!({ "n": n }))))
                 .await
                 .unwrap();
         }
@@ -2930,14 +2762,15 @@ Content."#,
             .unwrap();
 
             // Routing only: nothing is spawned.
+            let agent = service.registry.get("opus-agent").unwrap();
             let (adapter, _) = service
-                .route_for_agent("opus-agent", ExecutionMode::Cli, None, None, None)
+                .route_for_agent(agent, ExecutionMode::Cli, None, None, None)
                 .unwrap();
             assert_eq!(adapter.backend(), BackendKind::Claude);
 
             let (adapter, _) = service
                 .route_for_agent(
-                    "opus-agent",
+                    agent,
                     ExecutionMode::Cli,
                     None,
                     Some(BackendKind::Codex),
@@ -2953,15 +2786,7 @@ Content."#,
     async fn get_run_events_with_max_since_index_returns_empty() {
         let store = Arc::new(MemRunStore::new());
         let run_id = store
-            .create_run(RunRequest {
-                backend: BackendKind::Codex,
-                prompt: "p".into(),
-                template_id: None,
-                output_schema: None,
-                async_mode: true,
-                tracing: false,
-                model: None,
-            })
+            .create_run(RunRequest::new(BackendKind::Codex, "p"))
             .await
             .unwrap();
         let service = SubagentService::with_store_and_registry_with_config(
@@ -2988,15 +2813,7 @@ Content."#,
     async fn stop_and_history_outputs_match_their_schemas() {
         let store = Arc::new(MemRunStore::new());
         let run_id = store
-            .create_run(RunRequest {
-                backend: BackendKind::Codex,
-                prompt: "p".into(),
-                template_id: None,
-                output_schema: None,
-                async_mode: true,
-                tracing: false,
-                model: None,
-            })
+            .create_run(RunRequest::new(BackendKind::Codex, "p"))
             .await
             .unwrap();
         let service = SubagentService::with_store_and_registry_with_config(

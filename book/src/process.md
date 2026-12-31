@@ -18,6 +18,10 @@ Follow these practices to maintain code quality and development standards:
 - **Changelog Updates**: Ensure the changelog is updated for all user-visible changes, including new CLI flags, changes to output formats, `AGENTS` sync behavior, and priority rule adjustments.
 - **Pre-Publishing Checks**: Before publishing, run `cargo fmt` to ensure code formatting and `cargo test` to confirm test integrity.
 
+## MCP Dependency Strategy
+
+We define `rmcp` as a workspace dependency in the root `Cargo.toml`, enabling only required features in individual crates. Note that `pastey` is a transitive dependency used by `rmcp` for procedural macros and should not be added directly. When updating, bump the workspace version of `rmcp` and run all MCP integration tests, verifying `pastey` matches the version. Treat `rmcp` as supply-chain critical and monitor it for advisories.
+
 ## Development Checklist
 
 Before finalizing and merging changes, consider the following checklist:

@@ -4,9 +4,7 @@ The `skrills` MCP server has minimal overhead. Validation, analysis, and sync op
 
 ## Expected Performance
 
-The initial skill directory scan is cached to avoid repeated filesystem access. Validation processes skills in parallel where possible, and analysis uses approximate but fast token counting. Sync operations use content hashing to skip unchanged files and perform efficient byte-for-byte copies.
-
-These figures are from measurements on an M1 Pro system with a typical skill set.
+The initial skill directory scan is cached to avoid repeated filesystem access. Analysis uses approximate but fast token counting. Sync operations use content hashing to skip unchanged files and perform efficient byte-for-byte copies.
 
 ## Tuning Recommendations
 

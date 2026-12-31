@@ -38,7 +38,6 @@ pub use loads::{
     LoadCount, LoadScanStatus, NewSkillLoad, SkillLoadEvent, SkillLoadReport, SkillLoadStats,
 };
 pub use types::{
-    AnalyticsSummary, MetricEvent, RuleAnalyticsSummary, RuleEffectiveness, RuleOutcome,
-    RuleTriggerDetail, SkillStats, SyncDetail, SyncOperation, SyncStatus, SyncSummary, TopSkill,
-    ValidationDetail, ValidationSummary,
+    AnalyticsSummary, MetricEvent, SkillStats, SyncDetail, SyncOperation, SyncStatus, SyncSummary,
+    TopSkill, ValidationDetail, ValidationSummary,
 };

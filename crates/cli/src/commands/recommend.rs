@@ -1,6 +1,5 @@
 //! CLI handler for the `recommend` command.
 
-use super::skill_uri::skill_uri;
 use crate::cli::OutputFormat;
 use anyhow::{bail, Result};
 use skrills_analyze::analyze_skill;
@@ -63,7 +62,7 @@ fn recommendations_for(
             }
         };
 
-        let skill_uri = skill_uri(meta);
+        let skill_uri = meta.uri();
         uri_to_name.insert(skill_uri.clone(), meta.name.clone());
 
         let analysis = analyze_skill(&meta.path, &content);
@@ -122,52 +121,35 @@ fn print_recommendations_human(
         return;
     }
 
-    // Group by relationship type
-    let deps: Vec<_> = result
-        .recommendations
-        .iter()
-        .filter(|r| matches!(r.relationship, RecommendationRelationship::Dependency))
-        .collect();
-    let dependents: Vec<_> = result
-        .recommendations
-        .iter()
-        .filter(|r| matches!(r.relationship, RecommendationRelationship::Dependent))
-        .collect();
-    let siblings: Vec<_> = result
-        .recommendations
-        .iter()
-        .filter(|r| matches!(r.relationship, RecommendationRelationship::Sibling))
-        .collect();
-
-    if !deps.is_empty() {
-        println!("Dependencies (skills this skill needs):");
-        for rec in deps {
-            let name = uri_to_name.get(&rec.uri).map(|s| s.as_str()).unwrap_or("");
-            if let Some(q) = rec.quality_score {
-                println!("  {} ({}) - quality: {:.0}%", rec.uri, name, q * 100.0);
-            } else {
-                println!("  {} ({})", rec.uri, name);
-            }
+    let groups = [
+        (
+            RecommendationRelationship::Dependency,
+            "Dependencies (skills this skill needs):",
+        ),
+        (
+            RecommendationRelationship::Dependent,
+            "Dependents (skills that use this skill):",
+        ),
+        (
+            RecommendationRelationship::Sibling,
+            "Siblings (skills sharing common dependencies):",
+        ),
+    ];
+    let mut first = true;
+    for (relationship, heading) in groups {
+        let mut related = result
+            .recommendations
+            .iter()
+            .filter(|r| r.relationship == relationship)
+            .peekable();
+        if related.peek().is_none() {
+            continue;
         }
-        println!();
-    }
-
-    if !dependents.is_empty() {
-        println!("Dependents (skills that use this skill):");
-        for rec in dependents {
-            let name = uri_to_name.get(&rec.uri).map(|s| s.as_str()).unwrap_or("");
-            if let Some(q) = rec.quality_score {
-                println!("  {} ({}) - quality: {:.0}%", rec.uri, name, q * 100.0);
-            } else {
-                println!("  {} ({})", rec.uri, name);
-            }
+        if !std::mem::take(&mut first) {
+            println!();
         }
-        println!();
-    }
-
-    if !siblings.is_empty() {
-        println!("Siblings (skills sharing common dependencies):");
-        for rec in siblings {
+        println!("{heading}");
+        for rec in related {
             let name = uri_to_name.get(&rec.uri).map(|s| s.as_str()).unwrap_or("");
             if let Some(q) = rec.quality_score {
                 println!("  {} ({}) - quality: {:.0}%", rec.uri, name, q * 100.0);
@@ -415,12 +397,11 @@ A test skill.
         )
         .unwrap();
         let uri_of = |name: &str| {
-            skill_uri(
-                skills
-                    .iter()
-                    .find(|s| s.name.starts_with(name))
-                    .expect("discovered"),
-            )
+            skills
+                .iter()
+                .find(|s| s.name.starts_with(name))
+                .expect("discovered")
+                .uri()
         };
 
         let (result, _) = recommendations_for(&uri_of("skill-b"), &skills, 10, false).unwrap();
@@ -444,5 +425,24 @@ A test skill.
             result.recommendations.iter().all(|r| !r.uri.contains("..")),
             "no literal link target may appear: {result:?}"
         );
+    }
+
+    #[test]
+    fn a_link_to_no_known_skill_resolves_to_nothing() {
+        let tmp = tempdir().unwrap();
+        create_skill(
+            tmp.path(),
+            "a",
+            "See [missing](../missing/SKILL.md) and [notes](notes.md).",
+        );
+        let root = skrills_discovery::SkillRoot {
+            root: tmp.path().to_path_buf(),
+            source: skrills_discovery::SkillSource::Extra(0),
+        };
+        let skills = discover_skills(&[root], None).unwrap();
+
+        let graph = build_dependency_graph(&skills);
+
+        assert!(graph.dependencies(&skills[0].uri()).is_empty());
     }
 }

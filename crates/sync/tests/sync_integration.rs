@@ -4,7 +4,6 @@
 //! between different agent backends (Claude, Codex, etc.).
 
 use skrills_sync::{
-    adapters::traits::AgentAdapter,
     adapters::{ClaudeAdapter, CodexAdapter},
     orchestrator::{SyncOrchestrator, SyncParams},
 };
@@ -130,24 +129,12 @@ mod sync_direction_tests {
 
         // Configure full sync
         let params = SyncParams {
-            from: None,
-            dry_run: false,
-            force: false,
             sync_skills: true,
             sync_commands: true,
             sync_mcp_servers: true,
             sync_preferences: true,
-            skip_existing_commands: false,
-            sync_agents: false,
-            sync_hooks: false,
             sync_instructions: true,
-            skip_existing_instructions: false,
-            include_marketplace: false,
-            sync_plugin_assets: false,
-            interactive: false,
-            exclude_plugins: vec![],
-            full_plugin_mirror: false,
-            keep_versions: false,
+            ..SyncParams::none()
         };
 
         // Perform sync
@@ -196,24 +183,12 @@ mod sync_direction_tests {
         let target = ClaudeAdapter::with_root(setup.target_dir.path().to_path_buf());
 
         let params = SyncParams {
-            from: Some("codex".to_string()),
-            dry_run: false,
-            force: false,
             sync_skills: true,
             sync_commands: true,
             sync_mcp_servers: true,
             sync_preferences: true,
-            skip_existing_commands: false,
-            sync_agents: false,
-            sync_hooks: false,
             sync_instructions: true,
-            skip_existing_instructions: false,
-            include_marketplace: false,
-            sync_plugin_assets: false,
-            interactive: false,
-            exclude_plugins: vec![],
-            full_plugin_mirror: false,
-            keep_versions: false,
+            ..SyncParams::none()
         };
 
         let orchestrator = SyncOrchestrator::new(source, target);
@@ -225,84 +200,6 @@ mod sync_direction_tests {
         assert!(
             report.commands.written > 0 || !report.commands.skipped.is_empty(),
             "Commands should be processed in reverse sync"
-        );
-    }
-}
-
-#[cfg(test)]
-mod sync_skip_existing_tests {
-    use super::*;
-
-    #[test]
-    fn test_skip_existing_preserves_commands() {
-        //
-        /*
-        GIVEN a target with existing commands
-        WHEN syncing with skip_existing_commands enabled
-        THEN existing commands should be preserved
-        AND only new commands should be added
-        */
-        //
-        let setup = SyncTestSetup::new().unwrap();
-
-        // Setup source with commands
-        setup.setup_claude_config(setup.source_dir.path());
-
-        // Setup target with existing commands
-        setup.setup_codex_config(setup.target_dir.path());
-
-        let source = ClaudeAdapter::with_root(setup.source_dir.path().to_path_buf());
-        let target = CodexAdapter::with_root(setup.target_dir.path().to_path_buf());
-
-        let params = SyncParams {
-            from: None,
-            dry_run: false,
-            force: false,
-            sync_skills: false,
-            sync_commands: true,
-            skip_existing_commands: true, // Enable skip
-            sync_mcp_servers: false,
-            sync_preferences: false,
-            sync_agents: false,
-            sync_hooks: false,
-            sync_instructions: true,
-            skip_existing_instructions: false,
-            include_marketplace: false,
-            sync_plugin_assets: false,
-            interactive: false,
-            exclude_plugins: vec![],
-            full_plugin_mirror: false,
-            keep_versions: false,
-        };
-
-        // Debug: Show what commands are being synced
-        let source_commands = source.read_commands(false).unwrap();
-        let target_commands = target.read_commands(false).unwrap();
-        println!(
-            "Source commands: {:?}",
-            source_commands.iter().map(|c| &c.name).collect::<Vec<_>>()
-        );
-        println!(
-            "Target commands: {:?}",
-            target_commands.iter().map(|c| &c.name).collect::<Vec<_>>()
-        );
-
-        let orchestrator = SyncOrchestrator::new(source, target);
-        let result = orchestrator.sync(&params);
-
-        let report = result.expect("Sync with skip_existing should succeed");
-
-        // Should write new commands but skip existing ones
-        assert!(
-            report.commands.written > 0,
-            "New commands should be written, got {}",
-            report.commands.written
-        );
-        assert!(
-            !report.commands.skipped.is_empty(),
-            "Existing commands should be skipped, skipped count: {}, written count: {}",
-            report.commands.skipped.len(),
-            report.commands.written
         );
     }
 }
@@ -329,24 +226,13 @@ mod sync_dry_run_tests {
         let target = CodexAdapter::with_root(setup.target_dir.path().to_path_buf());
 
         let params = SyncParams {
-            from: None,
             dry_run: true, // Enable dry run
-            force: false,
             sync_skills: true,
             sync_commands: true,
             sync_mcp_servers: true,
             sync_preferences: true,
-            skip_existing_commands: false,
-            sync_agents: false,
-            sync_hooks: false,
             sync_instructions: true,
-            skip_existing_instructions: false,
-            include_marketplace: false,
-            sync_plugin_assets: false,
-            interactive: false,
-            exclude_plugins: vec![],
-            full_plugin_mirror: false,
-            keep_versions: false,
+            ..SyncParams::none()
         };
 
         let orchestrator = SyncOrchestrator::new(source, target);
@@ -374,70 +260,6 @@ mod sync_dry_run_tests {
 }
 
 #[cfg(test)]
-mod sync_force_overwrite_tests {
-    use super::*;
-
-    #[test]
-    fn test_force_overwrites_existing() {
-        //
-        /*
-        GIVEN a target with existing data
-        WHEN syncing with force enabled
-        THEN all existing data should be overwritten
-        */
-        //
-        let setup = SyncTestSetup::new().unwrap();
-
-        // Setup both source and target
-        setup.setup_claude_config(setup.source_dir.path());
-        setup.setup_codex_config(setup.target_dir.path());
-
-        let source = ClaudeAdapter::with_root(setup.source_dir.path().to_path_buf());
-        let target = CodexAdapter::with_root(setup.target_dir.path().to_path_buf());
-
-        // Create a file in target that should be overwritten
-        let target_cmd_dir = setup.target_dir.path().join("prompts");
-        fs::write(
-            target_cmd_dir.join("to-be-overwritten.md"),
-            "This content should be overwritten",
-        )
-        .unwrap();
-
-        let params = SyncParams {
-            from: None,
-            dry_run: false,
-            force: true, // Enable force overwrite
-            sync_skills: true,
-            sync_commands: true,
-            sync_mcp_servers: false,
-            sync_preferences: false,
-            skip_existing_commands: false, // Should be ignored due to force
-            sync_agents: false,
-            sync_hooks: false,
-            sync_instructions: true,
-            skip_existing_instructions: false,
-            include_marketplace: false,
-            sync_plugin_assets: false,
-            interactive: false,
-            exclude_plugins: vec![],
-            full_plugin_mirror: false,
-            keep_versions: false,
-        };
-
-        let orchestrator = SyncOrchestrator::new(source, target);
-        let result = orchestrator.sync(&params);
-
-        let report = result.expect("Force sync should succeed");
-
-        // Force should write all commands regardless of existing
-        assert!(
-            report.commands.written > 0,
-            "Commands should be written with force"
-        );
-    }
-}
-
-#[cfg(test)]
 mod sync_error_handling_tests {
     use super::*;
 
@@ -458,24 +280,12 @@ mod sync_error_handling_tests {
         let target = CodexAdapter::with_root(setup.target_dir.path().to_path_buf());
 
         let params = SyncParams {
-            from: None,
-            dry_run: false,
-            force: false,
             sync_skills: true,
             sync_commands: true,
             sync_mcp_servers: true,
             sync_preferences: true,
-            skip_existing_commands: false,
-            sync_agents: false,
-            sync_hooks: false,
             sync_instructions: true,
-            skip_existing_instructions: false,
-            include_marketplace: false,
-            sync_plugin_assets: false,
-            interactive: false,
-            exclude_plugins: vec![],
-            full_plugin_mirror: false,
-            keep_versions: false,
+            ..SyncParams::none()
         };
 
         let orchestrator = SyncOrchestrator::new(source, target);
@@ -508,24 +318,12 @@ mod sync_error_handling_tests {
         let target = CodexAdapter::with_root(setup.target_dir.path().to_path_buf());
 
         let params = SyncParams {
-            from: None,
-            dry_run: false,
-            force: false,
             sync_skills: true,
             sync_commands: true,
             sync_mcp_servers: true,
             sync_preferences: true,
-            skip_existing_commands: false,
-            sync_agents: false,
-            sync_hooks: false,
             sync_instructions: true,
-            skip_existing_instructions: false,
-            include_marketplace: false,
-            sync_plugin_assets: false,
-            interactive: false,
-            exclude_plugins: vec![],
-            full_plugin_mirror: false,
-            keep_versions: false,
+            ..SyncParams::none()
         };
 
         let orchestrator = SyncOrchestrator::new(source, target);

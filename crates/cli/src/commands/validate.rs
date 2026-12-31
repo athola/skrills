@@ -1,22 +1,9 @@
 use crate::cli::OutputFormat;
 use anyhow::{bail, Result};
 use skrills_discovery::{discover_skills, SkillRoot};
-use skrills_validate::{
-    autofix_frontmatter, validate_skill, AutofixOptions, ValidationResult, ValidationSummary,
-    ValidationTarget as VT,
-};
+use skrills_server::app::{check_skill, Autofix, Repair};
+use skrills_validate::{ValidationResult, ValidationSummary, ValidationTarget as VT};
 use std::path::PathBuf;
-
-/// How `run_validation` treats a skill that fails the target.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Autofix {
-    /// Validate only.
-    Off,
-    /// Rewrite the file in place, with a backup when `backup` is set.
-    Write { backup: bool },
-    /// Compute the fix and validate the fixed text, writing nothing.
-    Preview,
-}
 
 /// What validating a set of skill roots found.
 #[derive(Debug, Default)]
@@ -78,40 +65,20 @@ pub(crate) fn run_validation(
     let mut run = ValidationRun::default();
 
     for meta in &skills {
-        let content = match std::fs::read_to_string(&meta.path) {
-            Ok(c) => c,
+        let checked = match check_skill(meta, target, autofix) {
+            Ok(checked) => checked,
             Err(e) => {
                 run.unreadable.push((meta.path.clone(), e.to_string()));
                 continue;
             }
         };
-
-        let mut result = validate_skill(&meta.path, &content, target);
-
-        // `has_errors` covers whichever target was checked: `codex_valid` stayed
-        // true under `--target copilot`, so the fix never ran.
-        let fixable = autofix != Autofix::Off && result.has_errors() && target != VT::Claude;
-        if fixable && skrills_discovery::cleanup::is_managed_skill(meta) {
-            run.managed.push(meta.path.clone());
-        } else if fixable {
-            let opts = AutofixOptions {
-                create_backup: matches!(autofix, Autofix::Write { backup: true }),
-                write_changes: matches!(autofix, Autofix::Write { .. }),
-                // The directory name, not the discovery key `bad/SKILL.md`.
-                suggested_name: Some(super::skill::skill_dir_name(meta)),
-                suggested_description: None,
-            };
-            match autofix_frontmatter(&meta.path, &content, &opts) {
-                Ok(fix) if fix.modified => {
-                    run.fixed.push(meta.path.clone());
-                    result = validate_skill(&meta.path, &fix.content, target);
-                }
-                Ok(_) => {}
-                Err(e) => run.autofix_failures.push((meta.path.clone(), e)),
-            }
+        match checked.repair {
+            Repair::None => {}
+            Repair::Fixed => run.fixed.push(meta.path.clone()),
+            Repair::Managed => run.managed.push(meta.path.clone()),
+            Repair::Failed(e) => run.autofix_failures.push((meta.path.clone(), e)),
         }
-
-        run.results.push(result);
+        run.results.push(checked.result);
     }
 
     Ok(run)

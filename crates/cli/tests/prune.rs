@@ -3,26 +3,18 @@
 //! Every run gets its own `HOME` with fixture skills and session logs, so no
 //! test reads or writes the real `~/.claude` or `~/.skrills`.
 
+mod common;
+
+use common::skrills_cmd;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Output;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const DAY: u64 = 86_400;
 
 fn skrills(home: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_skrills"))
-        .env("HOME", home)
-        .env_remove("SKRILLS_SKILL_DIR")
-        .env_remove("SKRILLS_INCLUDE_CLAUDE")
-        .env_remove("SKRILLS_INCLUDE_MARKETPLACE")
-        .env_remove("SKRILLS_SNAPSHOT_RETENTION_DAYS")
-        .env_remove("CLAUDE_CONFIG_DIR")
-        .env_remove("CODEX_HOME")
-        .env_remove("COPILOT_HOME")
-        .args(args)
-        .output()
-        .expect("run skrills")
+    skrills_cmd(home).args(args).output().expect("run skrills")
 }
 
 fn stdout(output: &Output) -> String {

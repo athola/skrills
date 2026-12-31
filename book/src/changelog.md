@@ -2,7 +2,9 @@
 
 ## Unreleased
 
+- **Skill marketplaces**: a `skills.toml` organizes skills in categories and pins each release to a commit and a content hash. `marketplace add` takes one from GitHub or a folder; `search-marketplace`, `install`, `outdated` and `publish` work with it, for any tool with an adapter. `install` shows the files and asks. The same work is there as MCP tools. See [Skill marketplaces](cli.md#skill-marketplaces).
 - **Skill usage in the dashboard**: `serve --http` imports skill loads from Claude Code and Codex transcripts and shows loads and sessions per skill and CLI. The page is redesigned, fits a phone, and suggests skills to clean up. See [CLI Reference](cli.md).
+- **Removed**: `sync-pull`, three always-empty `/api/metrics/rules` routes and the `forward` and `backward` actions of `track-citations`, none of which did anything. The analytics cache no longer stores prompt text. Back up `~/.codex/subagents/runs.json` before going back to 0.10 or earlier.
 
 ## 0.10.0 (2026-12-04)
 

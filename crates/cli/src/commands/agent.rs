@@ -272,10 +272,10 @@ mod tests {
         }
     }
 
-    /// M453: `skrills agent`, `multi-cli-agent` and the server's run
-    /// template each spelled the Codex command themselves.
+    /// M453: `skrills agent` and `multi-cli-agent` each spelled the Codex
+    /// command themselves.
     #[test]
-    fn agent_multi_cli_agent_and_server_template_build_the_same_codex_command() {
+    fn agent_and_multi_cli_agent_build_the_same_codex_command() {
         let path = AgentPath::new(Path::new("/home/u/.codex/agents/review.md")).unwrap();
         for sandbox in [CodexSandbox::WorkspaceWrite, CodexSandbox::Bypass] {
             assert_eq!(
@@ -288,10 +288,6 @@ mod tests {
                 )
             );
         }
-        assert_eq!(
-            codex_command(&path, codex_sandbox(false)),
-            skrills_discovery::DEFAULT_AGENT_RUN_TEMPLATE.replace("{}", path.as_str())
-        );
     }
 
     #[test]

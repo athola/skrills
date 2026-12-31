@@ -191,6 +191,44 @@ pub fn skill_md(name: &str, description: &str, body: &str) -> String {
     )
 }
 
+/// Runs `body` and returns everything it logged on this thread, at every level.
+///
+/// The subscriber is thread-local, so tests that run in parallel do not see
+/// each other's lines. Work `body` hands to another thread is not captured.
+pub fn capture_logs(body: impl FnOnce()) -> String {
+    #[derive(Clone, Default)]
+    struct Buffer(std::sync::Arc<Mutex<Vec<u8>>>);
+    impl std::io::Write for Buffer {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    // With one subscriber registered, tracing asks the thread that reaches a
+    // line first whether anyone wants it, and remembers the answer for all. A
+    // test with no subscriber would then switch the line off for this one. Two
+    // that stay registered make it ask every subscriber.
+    static OTHERS: std::sync::OnceLock<[tracing::Dispatch; 2]> = std::sync::OnceLock::new();
+    OTHERS.get_or_init(|| {
+        [(); 2].map(|()| tracing::Dispatch::new(tracing::subscriber::NoSubscriber::new()))
+    });
+
+    let buffer = Buffer::default();
+    let writer = buffer.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::TRACE)
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .finish();
+    tracing::subscriber::with_default(subscriber, body);
+    let bytes = buffer.0.lock().unwrap().clone();
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
 /// Writes an executable script to be exec'd by a test.
 ///
 /// Another process does the writing: a file this one held open for
@@ -210,6 +248,20 @@ pub fn write_executable(path: &std::path::Path, body: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A line that another thread reached first, with no subscriber of its
+    /// own, was dropped for the whole process.
+    #[test]
+    fn a_line_another_thread_logged_first_is_still_captured() {
+        fn line() {
+            tracing::warn!("shared line");
+        }
+        let logs = capture_logs(|| {
+            std::thread::spawn(line).join().unwrap();
+            line();
+        });
+        assert_eq!(logs.matches("shared line").count(), 1, "{logs}");
+    }
 
     /// Without another process doing the writing, a few of these runs fail
     /// with "Text file busy".

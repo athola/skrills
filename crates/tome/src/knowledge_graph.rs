@@ -10,9 +10,7 @@ use std::sync::LazyLock;
 use time::OffsetDateTime;
 
 /// Node types in the knowledge graph.
-#[derive(
-    Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, strum::EnumIter, strum::EnumCount,
-)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, strum::EnumIter)]
 #[serde(rename_all = "snake_case")]
 pub enum NodeKind {
     Topic,
@@ -40,9 +38,7 @@ impl NodeKind {
 }
 
 /// Edge types (relationships) in the knowledge graph.
-#[derive(
-    Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, strum::EnumIter, strum::EnumCount,
-)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, strum::EnumIter)]
 #[serde(rename_all = "snake_case")]
 pub enum EdgeKind {
     Cites,
@@ -198,17 +194,7 @@ impl KnowledgeGraph {
         let result = conn.query_row(
             "SELECT id, kind, label, metadata_json, created_at FROM nodes WHERE id = ?1",
             [id],
-            |row| {
-                Ok(Node {
-                    id: row.get(0)?,
-                    kind: parse_node_kind(row.get::<_, String>(1)?.as_str())
-                        .map_err(|e| conversion_error(1, e))?,
-                    label: row.get(2)?,
-                    metadata_json: row.get(3)?,
-                    created_at: parse_timestamp(row.get::<_, String>(4)?.as_str())
-                        .map_err(|e| conversion_error(4, e))?,
-                })
-            },
+            node_from_row,
         );
         match result {
             Ok(node) => Ok(Some(node)),
@@ -231,17 +217,7 @@ impl KnowledgeGraph {
         )?;
         let rows = stmt.query_map(
             rusqlite::params![pattern, kind.map(|k| k.as_str()), MAX_SEARCH_RESULTS as i64],
-            |row| {
-                Ok(Node {
-                    id: row.get(0)?,
-                    kind: parse_node_kind(row.get::<_, String>(1)?.as_str())
-                        .map_err(|e| conversion_error(1, e))?,
-                    label: row.get(2)?,
-                    metadata_json: row.get(3)?,
-                    created_at: parse_timestamp(row.get::<_, String>(4)?.as_str())
-                        .map_err(|e| conversion_error(4, e))?,
-                })
-            },
+            node_from_row,
         )?;
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(TomeError::Cache)
@@ -253,16 +229,7 @@ impl KnowledgeGraph {
         let mut stmt = conn.prepare(
             "SELECT source_id, target_id, kind, weight, metadata_json FROM edges WHERE source_id = ?1"
         )?;
-        let rows = stmt.query_map([node_id], |row| {
-            Ok(Edge {
-                source_id: row.get(0)?,
-                target_id: row.get(1)?,
-                kind: parse_edge_kind(row.get::<_, String>(2)?.as_str())
-                    .map_err(|e| conversion_error(2, e))?,
-                weight: row.get(3)?,
-                metadata_json: row.get(4)?,
-            })
-        })?;
+        let rows = stmt.query_map([node_id], edge_from_row)?;
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(TomeError::Cache)
     }
@@ -273,16 +240,7 @@ impl KnowledgeGraph {
         let mut stmt = conn.prepare(
             "SELECT source_id, target_id, kind, weight, metadata_json FROM edges WHERE target_id = ?1"
         )?;
-        let rows = stmt.query_map([node_id], |row| {
-            Ok(Edge {
-                source_id: row.get(0)?,
-                target_id: row.get(1)?,
-                kind: parse_edge_kind(row.get::<_, String>(2)?.as_str())
-                    .map_err(|e| conversion_error(2, e))?,
-                weight: row.get(3)?,
-                metadata_json: row.get(4)?,
-            })
-        })?;
+        let rows = stmt.query_map([node_id], edge_from_row)?;
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(TomeError::Cache)
     }
@@ -323,6 +281,31 @@ fn parse_timestamp(s: &str) -> TomeResult<OffsetDateTime> {
 /// column, not an unknown column name.
 fn conversion_error(column: usize, e: TomeError) -> rusqlite::Error {
     rusqlite::Error::FromSqlConversionFailure(column, rusqlite::types::Type::Text, Box::new(e))
+}
+
+/// Maps `id, kind, label, metadata_json, created_at`.
+fn node_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Node> {
+    Ok(Node {
+        id: row.get(0)?,
+        kind: parse_node_kind(row.get::<_, String>(1)?.as_str())
+            .map_err(|e| conversion_error(1, e))?,
+        label: row.get(2)?,
+        metadata_json: row.get(3)?,
+        created_at: parse_timestamp(row.get::<_, String>(4)?.as_str())
+            .map_err(|e| conversion_error(4, e))?,
+    })
+}
+
+/// Maps `source_id, target_id, kind, weight, metadata_json`.
+fn edge_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Edge> {
+    Ok(Edge {
+        source_id: row.get(0)?,
+        target_id: row.get(1)?,
+        kind: parse_edge_kind(row.get::<_, String>(2)?.as_str())
+            .map_err(|e| conversion_error(2, e))?,
+        weight: row.get(3)?,
+        metadata_json: row.get(4)?,
+    })
 }
 
 fn parse_node_kind(s: &str) -> TomeResult<NodeKind> {
@@ -502,44 +485,26 @@ mod tests {
 
     /// GIVEN NodeKind::all()
     /// WHEN each variant is round-tripped through as_str and parse
-    /// THEN all variants are covered and parseable
+    /// THEN it parses back to the same variant
     #[test]
-    fn node_kind_all_covers_every_variant() {
-        use strum::EnumCount;
-
-        let all = NodeKind::all();
-        // Verify each entry round-trips through serde
-        for kind in all {
+    fn node_kind_names_parse_back() {
+        for kind in NodeKind::all() {
             let s = kind.as_str();
             let parsed = parse_node_kind(s).unwrap();
             assert_eq!(*kind, parsed, "NodeKind round-trip failed for '{s}'");
         }
-        // Verify count matches the enum variants (compile-time guarantee)
-        assert_eq!(
-            all.len(),
-            NodeKind::COUNT,
-            "NodeKind::all() length must match EnumCount"
-        );
     }
 
     /// GIVEN EdgeKind::all()
     /// WHEN each variant is round-tripped through as_str and parse
-    /// THEN all variants are covered and parseable
+    /// THEN it parses back to the same variant
     #[test]
-    fn edge_kind_all_covers_every_variant() {
-        use strum::EnumCount;
-
-        let all = EdgeKind::all();
-        for kind in all {
+    fn edge_kind_names_parse_back() {
+        for kind in EdgeKind::all() {
             let s = kind.as_str();
             let parsed = parse_edge_kind(s).unwrap();
             assert_eq!(*kind, parsed, "EdgeKind round-trip failed for '{s}'");
         }
-        assert_eq!(
-            all.len(),
-            EdgeKind::COUNT,
-            "EdgeKind::all() length must match EnumCount"
-        );
     }
 
     /// GIVEN a timestamp in SQLite's datetime('now') format

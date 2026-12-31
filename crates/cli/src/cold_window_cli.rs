@@ -28,15 +28,13 @@ use anyhow::{Context, Result};
 use clap::Args;
 use skrills_analyze::cold_window::alert::LayeredAlertPolicy;
 use skrills_analyze::cold_window::cadence::{read_loadavg_1min, LoadAwareCadence};
-use skrills_analyze::cold_window::diff::FieldwiseDiff;
 use skrills_analyze::cold_window::engine::TickInput;
 use skrills_analyze::cold_window::{
-    ColdWindowEngine, DefaultHintScorer, PluginHealthCollector, SkillCollector,
+    default_hint_scorer, ColdWindowEngine, PluginHealthCollector, SkillCollector,
 };
-use skrills_intelligence::cold_window_hints::MultiSignalScorer;
 use skrills_snapshot::{
-    Hint, HintCategory, KillSwitch, LoadSample, ResearchChannel, ResearchFinding, TokenEntry,
-    TokenLedger,
+    BudgetCeiling, Hint, HintCategory, HintSignals, KillSwitch, LoadSample, ResearchChannel,
+    ResearchFinding, TokenEntry, TokenLedger,
 };
 use skrills_sync::kill_switch_marker::EngagedMarker;
 use skrills_tome::dispatcher::{current_ms_checked, BucketedBudget};
@@ -483,26 +481,7 @@ async fn producer_loop(
                         // with real attribution from the configured
                         // skill_dirs while preserving demo per_mcp /
                         // per_plugin (no MCP collector exists in v0.8.0).
-                        input.token_ledger.per_skill = skill_output.entries;
-                        let skill_sum: u64 = input
-                            .token_ledger
-                            .per_skill
-                            .iter()
-                            .map(|e| e.tokens)
-                            .sum();
-                        let mcp_sum: u64 = input
-                            .token_ledger
-                            .per_mcp
-                            .iter()
-                            .map(|e| e.tokens)
-                            .sum();
-                        let plugin_sum: u64 = input
-                            .token_ledger
-                            .per_plugin
-                            .iter()
-                            .map(|e| e.tokens)
-                            .sum();
-                        input.token_ledger.total = skill_sum + mcp_sum + plugin_sum;
+                        input = input.with_skill_entries(skill_output.entries);
                     }
                     for malformed in skill_output.malformed {
                         tracing::warn!(
@@ -532,12 +511,13 @@ async fn producer_loop(
 /// instead of the cadence's own 2 s default.
 fn build_engine(alert_budget: u64, base_tick_ms: u64) -> ColdWindowEngine {
     ColdWindowEngine::with_strategies(
-        Box::new(LoadAwareCadence::new().with_base(Duration::from_millis(base_tick_ms))),
-        Box::new(LayeredAlertPolicy::for_budget(alert_budget)),
-        Box::new(DefaultHintScorer(MultiSignalScorer::new())),
-        Box::new(FieldwiseDiff::new()),
+        LoadAwareCadence::new().with_base(Duration::from_millis(base_tick_ms)),
+        Box::new(LayeredAlertPolicy::for_budget(BudgetCeiling::new(
+            alert_budget,
+        ))),
+        default_hint_scorer(),
     )
-    .with_budget_ceiling(alert_budget)
+    .with_budget_ceiling(BudgetCeiling::new(alert_budget))
 }
 
 /// The load sample for a tick: zeroed under `--no-adaptive`.
@@ -687,14 +667,19 @@ fn demo_hints(tick_count: u64) -> Vec<Hint> {
     DEMO_HINTS[..visible]
         .iter()
         .map(
-            |&(uri, category, message, frequency, impact, ease_score, age_days)| Hint {
-                uri: uri.to_string(),
-                category,
-                message: message.to_string(),
-                frequency,
-                impact,
-                ease_score,
-                age_days,
+            |&(uri, category, message, frequency, impact, ease_score, age_days)| {
+                Hint::new(
+                    uri,
+                    category,
+                    message,
+                    HintSignals {
+                        frequency,
+                        impact,
+                        ease_score,
+                        age_days,
+                    },
+                )
+                .expect("demo signals are in range")
             },
         )
         .collect()
@@ -709,7 +694,7 @@ fn demo_research(tick_count: u64, fetched_at_ms: u64) -> Vec<ResearchFinding> {
         .iter()
         .map(
             |&(fingerprint, channel, title, url, score)| ResearchFinding {
-                fingerprint: fingerprint.to_string(),
+                fingerprint: fingerprint.into(),
                 channel,
                 title: title.to_string(),
                 url: url.to_string(),
@@ -751,7 +736,7 @@ fn build_demo_input(tick_count: u64, no_adaptive: bool) -> Option<TickInput> {
         }],
         conversation_cache_reads: 0,
         conversation_cache_writes: 0,
-        total,
+        total: total.into(),
     };
     Some(
         TickInput::empty()
@@ -832,9 +817,9 @@ mod tests {
         let i1 = build_demo_input(1, true).expect("clock available in test env");
         let i10 = build_demo_input(10, true).expect("clock available in test env");
         let i100 = build_demo_input(100, true).expect("clock available in test env");
-        assert_eq!(i1.token_ledger.total, DEMO_TOKENS_PER_TICK);
-        assert_eq!(i10.token_ledger.total, 10 * DEMO_TOKENS_PER_TICK);
-        assert_eq!(i100.token_ledger.total, 100 * DEMO_TOKENS_PER_TICK);
+        assert_eq!(i1.token_ledger().total.get(), DEMO_TOKENS_PER_TICK);
+        assert_eq!(i10.token_ledger().total.get(), 10 * DEMO_TOKENS_PER_TICK);
+        assert_eq!(i100.token_ledger().total.get(), 100 * DEMO_TOKENS_PER_TICK);
     }
 
     #[test]
@@ -851,8 +836,9 @@ mod tests {
         let total_at = |t: u64| {
             build_demo_input(t, true)
                 .expect("clock available")
-                .token_ledger
+                .token_ledger()
                 .total
+                .get()
         };
         assert!(total_at(3) >= advisory, "advisory crossed by ~tick 3");
         assert!(total_at(7) >= caution, "caution crossed by ~tick 7");
@@ -871,13 +857,13 @@ mod tests {
         let mid = build_demo_input(4, true).expect("clock available");
         let late = build_demo_input(50, true).expect("clock available");
         assert!(
-            early.raw_hints.len() < mid.raw_hints.len(),
+            early.raw_hints().len() < mid.raw_hints().len(),
             "hints must accrue as ticks advance ({} !< {})",
-            early.raw_hints.len(),
-            mid.raw_hints.len()
+            early.raw_hints().len(),
+            mid.raw_hints().len()
         );
         assert_eq!(
-            late.raw_hints.len(),
+            late.raw_hints().len(),
             DEMO_HINTS.len(),
             "hints cap at the catalog size once fully revealed"
         );
@@ -887,7 +873,7 @@ mod tests {
     fn build_demo_input_hints_span_multiple_categories() {
         use std::collections::HashSet;
         let i = build_demo_input(50, true).expect("clock available");
-        let cats: HashSet<_> = i.raw_hints.iter().map(|h| h.category).collect();
+        let cats: HashSet<_> = i.raw_hints().iter().map(|h| h.category).collect();
         assert!(
             cats.len() >= 3,
             "demo hints should exercise >=3 categories, got {}",
@@ -902,11 +888,11 @@ mod tests {
         let early = build_demo_input(1, true).expect("clock available");
         let late = build_demo_input(50, true).expect("clock available");
         assert!(
-            early.research_findings.len() < late.research_findings.len(),
+            early.research_findings().len() < late.research_findings().len(),
             "research must populate as ticks advance"
         );
         assert_eq!(
-            late.research_findings.len(),
+            late.research_findings().len(),
             DEMO_RESEARCH.len(),
             "research caps at the catalog size once fully fetched"
         );
@@ -915,8 +901,8 @@ mod tests {
     #[test]
     fn build_demo_input_with_no_adaptive_zeros_load_sample() {
         let i = build_demo_input(5, true).expect("clock available in test env");
-        assert_eq!(i.load_sample.loadavg_1min, 0.0);
-        assert!(i.load_sample.last_edit_age_ms.is_none());
+        assert_eq!(i.load_sample().loadavg_1min, 0.0);
+        assert!(i.load_sample().last_edit_age_ms.is_none());
     }
 
     /// `--tick-rate-ms` sets the adaptive cadence base, so every tick after
@@ -934,9 +920,9 @@ mod tests {
     #[test]
     fn build_demo_input_partitions_total_between_skill_and_mcp() {
         let i = build_demo_input(40, true).expect("clock available in test env");
-        let skill_total: u64 = i.token_ledger.per_skill.iter().map(|e| e.tokens).sum();
-        let mcp_total: u64 = i.token_ledger.per_mcp.iter().map(|e| e.tokens).sum();
-        assert_eq!(skill_total + mcp_total, i.token_ledger.total);
+        let skill_total: u64 = i.token_ledger().per_skill.iter().map(|e| e.tokens).sum();
+        let mcp_total: u64 = i.token_ledger().per_mcp.iter().map(|e| e.tokens).sum();
+        assert_eq!(skill_total + mcp_total, i.token_ledger().total.get());
     }
 
     #[test]
@@ -948,15 +934,15 @@ mod tests {
         let twenty_twenty_unix_ms = 1_577_836_800_000u64; // 2020-01-01T00:00:00Z
         let i = build_demo_input(1, true).expect("clock available in test env");
         assert!(
-            i.timestamp_ms >= twenty_twenty_unix_ms,
+            i.timestamp_ms() >= twenty_twenty_unix_ms,
             "expected real epoch-ms timestamp; got {}",
-            i.timestamp_ms
+            i.timestamp_ms()
         );
     }
 
     #[tokio::test]
     async fn producer_loop_terminates_on_shutdown() {
-        let engine = Arc::new(ColdWindowEngine::with_defaults(100_000));
+        let engine = Arc::new(ColdWindowEngine::with_defaults(BudgetCeiling::new(100_000)));
         let (tx, rx) = watch::channel(false);
         let handle = tokio::spawn(producer_loop(
             Arc::clone(&engine),
@@ -979,7 +965,7 @@ mod tests {
 
     #[tokio::test]
     async fn producer_loop_drives_engine_versions_forward() {
-        let engine = Arc::new(ColdWindowEngine::with_defaults(100_000));
+        let engine = Arc::new(ColdWindowEngine::with_defaults(BudgetCeiling::new(100_000)));
         let mut rx = engine.subscribe();
         let (tx, shutdown_rx) = watch::channel(false);
         let _handle = tokio::spawn(producer_loop(
@@ -1015,7 +1001,7 @@ mod tests {
     /// the biased `select!` spun on it forever instead of stopping.
     #[tokio::test]
     async fn producer_loop_stops_when_the_shutdown_sender_is_dropped() {
-        let engine = Arc::new(ColdWindowEngine::with_defaults(100_000));
+        let engine = Arc::new(ColdWindowEngine::with_defaults(BudgetCeiling::new(100_000)));
         let (tx, shutdown_rx) = watch::channel(false);
         drop(tx);
 
@@ -1057,7 +1043,7 @@ mod tests {
         std::fs::write(alpha.join("SKILL.md"), "alpha body").unwrap();
         std::fs::write(beta.join("SKILL.md"), "beta body").unwrap();
 
-        let engine = Arc::new(ColdWindowEngine::with_defaults(100_000));
+        let engine = Arc::new(ColdWindowEngine::with_defaults(BudgetCeiling::new(100_000)));
         let mut rx = engine.subscribe();
         let (tx, shutdown_rx) = watch::channel(false);
         let _handle = tokio::spawn(producer_loop(
@@ -1262,7 +1248,7 @@ mod tests {
         // the loop continues to drive snapshots forward through the
         // bus even when the plugins dir does not exist (collect()
         // returns empty), which exercises the spawn_blocking path.
-        let engine = Arc::new(ColdWindowEngine::with_defaults(100_000));
+        let engine = Arc::new(ColdWindowEngine::with_defaults(BudgetCeiling::new(100_000)));
         let mut rx = engine.subscribe();
         let (tx, shutdown_rx) = watch::channel(false);
         let _handle = tokio::spawn(producer_loop(
@@ -1293,7 +1279,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let marker = tmp.path().join(".skrills/kill-switch.pid");
         // The demo ledger is far above a ten-token ceiling.
-        let engine = Arc::new(ColdWindowEngine::with_defaults(10));
+        let engine = Arc::new(ColdWindowEngine::with_defaults(BudgetCeiling::new(10)));
         let (tx, rx) = watch::channel(false);
         let handle = tokio::spawn(producer_loop(
             Arc::clone(&engine),
@@ -1351,7 +1337,8 @@ mod tests {
         use skrills_analyze::cold_window::engine::TickInput;
         let kill_switch = KillSwitch::new();
         assert!(!kill_switch.is_engaged());
-        let engine = ColdWindowEngine::with_defaults(10_000).with_kill_switch(kill_switch.clone());
+        let engine = ColdWindowEngine::with_defaults(BudgetCeiling::new(10_000))
+            .with_kill_switch(kill_switch.clone());
         // Drive a tick whose token total is at the ceiling. The engine
         // engages the switch in `tick()` per FR12.
         let breach = TickInput::empty().with_token_ledger(TokenLedger {
@@ -1363,7 +1350,7 @@ mod tests {
             }],
             conversation_cache_reads: 0,
             conversation_cache_writes: 0,
-            total: 10_000,
+            total: skrills_snapshot::TokenTotal::new(10_000),
         });
         let _ = engine.tick(breach);
         assert!(
@@ -1460,16 +1447,16 @@ mod tests {
     #[test]
     fn live_input_carries_no_invented_data() {
         let input = build_live_input(true).expect("clock available");
-        assert_eq!(input.token_ledger.total, 0);
-        assert!(input.token_ledger.per_mcp.is_empty());
-        assert!(input.token_ledger.per_skill.is_empty());
-        assert!(input.raw_hints.is_empty());
-        assert!(input.research_findings.is_empty());
+        assert_eq!(input.token_ledger().total.get(), 0);
+        assert!(input.token_ledger().per_mcp.is_empty());
+        assert!(input.token_ledger().per_skill.is_empty());
+        assert!(input.raw_hints().is_empty());
+        assert!(input.research_findings().is_empty());
     }
 
     #[tokio::test]
     async fn producer_without_demo_publishes_no_demo_sources() {
-        let engine = Arc::new(ColdWindowEngine::with_defaults(100_000));
+        let engine = Arc::new(ColdWindowEngine::with_defaults(BudgetCeiling::new(100_000)));
         let mut rx = engine.subscribe();
         let (tx, shutdown_rx) = watch::channel(false);
         let _handle = tokio::spawn(producer_loop(
@@ -1487,7 +1474,7 @@ mod tests {
                 .await
                 .expect("snapshot in time")
                 .expect("snapshot");
-            assert_eq!(snap.token_ledger.total, 0, "{:?}", snap.token_ledger);
+            assert_eq!(snap.token_ledger.total.get(), 0, "{:?}", snap.token_ledger);
             assert!(snap
                 .token_ledger
                 .per_mcp

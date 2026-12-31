@@ -19,18 +19,7 @@
 
 use std::time::Duration;
 
-use skrills_snapshot::LoadSample;
-
-/// Strategy for deciding the duration until the next tick.
-///
-/// The default implementation is [`LoadAwareCadence`]; users
-/// may override by implementing this trait and passing it to the
-/// engine via the `with_strategies()` constructor.
-pub trait CadenceStrategy: Send + Sync {
-    /// Decide how long to wait before firing the next tick given
-    /// the current load sample.
-    fn next_tick(&self, sample: LoadSample) -> Duration;
-}
+use skrills_snapshot::{LoadRatio, LoadSample};
 
 /// Threshold below which a recent file edit accelerates the cadence
 /// to keep the user's feedback loop tight.
@@ -38,17 +27,16 @@ pub const RECENT_EDIT_THRESHOLD_MS: u64 = 10_000;
 
 /// Heavy-load ratio (loadavg / cores). Above this, cadence
 /// quadruples (capped at `max`).
-pub const HEAVY_LOAD_THRESHOLD: f64 = 0.9;
+pub const HEAVY_LOAD_THRESHOLD: LoadRatio = LoadRatio::new(0.9);
 
 /// Moderate-load ratio (loadavg / cores). Above this, cadence
 /// doubles (capped at `max`).
-pub const MODERATE_LOAD_THRESHOLD: f64 = 0.7;
+pub const MODERATE_LOAD_THRESHOLD: LoadRatio = LoadRatio::new(0.7);
 
 /// Default load-aware adaptive cadence.
 ///
 /// Constructed with sensible defaults via [`LoadAwareCadence::new`];
-/// configurable via the builder methods. All fields are public so
-/// custom cadence strategies can compose with this one.
+/// configurable via the builder methods.
 #[derive(Debug, Clone, Copy)]
 pub struct LoadAwareCadence {
     /// Baseline tick duration when load is normal.
@@ -119,8 +107,10 @@ impl LoadAwareCadence {
     }
 }
 
-impl CadenceStrategy for LoadAwareCadence {
-    fn next_tick(&self, sample: LoadSample) -> Duration {
+impl LoadAwareCadence {
+    /// Decide how long to wait before firing the next tick given
+    /// the current load sample.
+    pub fn next_tick(&self, sample: LoadSample) -> Duration {
         // Recent edit takes priority, keep the feedback loop tight
         // even when the system is also under load.
         if let Some(age_ms) = sample.last_edit_age_ms {
@@ -130,7 +120,7 @@ impl CadenceStrategy for LoadAwareCadence {
         }
 
         let cores = self.cores.max(1) as f64;
-        let load_ratio = sample.loadavg_1min / cores;
+        let load_ratio = LoadRatio::new(sample.loadavg_1min / cores);
 
         // Every branch goes through the same bounds, including the
         // idle one, which used to return `base` unclamped.

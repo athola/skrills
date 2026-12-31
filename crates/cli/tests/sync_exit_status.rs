@@ -3,23 +3,16 @@
 //! Every run gets its own `HOME`, and the variables that could point a CLI
 //! at a real config directory are cleared.
 
+mod common;
+
+use common::skrills_cmd;
 use std::fs;
 use std::path::Path;
-use std::process::{Command, Output, Stdio};
+use std::process::{Output, Stdio};
 
 fn skrills(home: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_skrills"))
+    skrills_cmd(home)
         .args(args)
-        .env("HOME", home)
-        .env_remove("XDG_CONFIG_HOME")
-        .env_remove("XDG_CACHE_HOME")
-        .env_remove("COPILOT_HOME")
-        .env_remove("CODEX_HOME")
-        .env_remove("CLAUDE_CONFIG_DIR")
-        .env_remove("SKRILLS_MIRROR_SOURCE")
-        .env_remove("SKRILLS_SKILL_DIR")
-        .env_remove("SKRILLS_INCLUDE_CLAUDE")
-        .env_remove("SKRILLS_INCLUDE_MARKETPLACE")
         .stdin(Stdio::null())
         .output()
         .expect("run skrills")

@@ -56,7 +56,6 @@ jobs:
               - '.github/workflows/publish-crates.yml'
               - '.github/workflows/publish-dry-run.yml'
               - '.github/workflows/release.yml'
-              - '.github/workflows/integration-tests.yml'
               - '.github/actions/validate-skills/**'
 
   lint-and-test:

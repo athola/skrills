@@ -195,34 +195,29 @@ fn roots_for_target(
 ) -> Vec<(String, PathBuf)> {
     let mut roots = Vec::new();
 
-    let push_root = |roots: &mut Vec<(String, PathBuf)>, label: &str, path: PathBuf| {
-        roots.push((label.to_string(), path));
-    };
-
     match target {
         ClientTarget::Claude => {
-            push_root(&mut roots, "claude", home.join(".claude/skills"));
+            roots.push(("claude".to_string(), home.join(".claude/skills")));
             if opts.include_cache {
-                push_root(&mut roots, "cache", home.join(".claude/plugins/cache"));
+                roots.push(("cache".to_string(), home.join(".claude/plugins/cache")));
             }
             if opts.include_marketplace {
-                push_root(
-                    &mut roots,
-                    "marketplace",
+                roots.push((
+                    "marketplace".to_string(),
                     home.join(".claude/plugins/marketplaces"),
-                );
+                ));
             }
             if opts.include_agent {
-                push_root(&mut roots, "agent", home.join(".agents/skills"));
+                roots.push(("agent".to_string(), home.join(".agents/skills")));
             }
         }
         ClientTarget::Codex => {
             // ~/.agents/skills is where Codex loads skills; ~/.codex/skills
             // holds skills synced before Codex moved there.
-            push_root(&mut roots, "codex", home.join(".agents/skills"));
-            push_root(&mut roots, "codex", home.join(".codex/skills"));
+            roots.push(("codex".to_string(), home.join(".agents/skills")));
+            roots.push(("codex".to_string(), home.join(".codex/skills")));
             if opts.include_mirror {
-                push_root(&mut roots, "mirror", home.join(".codex/skills-mirror"));
+                roots.push(("mirror".to_string(), home.join(".codex/skills-mirror")));
             }
         }
         ClientTarget::Both => {
@@ -392,17 +387,32 @@ fn install_skill(
         return Err(anyhow!("invalid client for install: {client:?}"));
     };
     let path = skills_dir.join(dir_name).join("SKILL.md");
-    if path.exists() {
-        if let Ok(existing) = fs::read_to_string(&path) {
-            if existing == content {
-                return Ok(false);
-            }
-        }
-        write_with_optional_backup(&path, content, opts.backup, opts.dry_run)?;
-        return Ok(true);
+    if fs::read_to_string(&path).is_ok_and(|existing| existing == content) {
+        return Ok(false);
     }
-    write_with_optional_backup(&path, content, false, opts.dry_run)?;
+    write_with_optional_backup(&path, content, opts.backup, opts.dry_run)?;
     Ok(true)
+}
+
+/// Installs one skill for every client `target` names. Returns whether any
+/// client did not have it already.
+fn install_for_target(
+    home: &Path,
+    target: ClientTarget,
+    dir_name: &str,
+    content: &str,
+    opts: &TraceInstallOptions,
+) -> Result<bool> {
+    let clients: &[ClientTarget] = match target {
+        ClientTarget::Both => &[ClientTarget::Claude, ClientTarget::Codex],
+        ClientTarget::Claude => &[ClientTarget::Claude],
+        ClientTarget::Codex => &[ClientTarget::Codex],
+    };
+    let mut installed = false;
+    for &client in clients {
+        installed |= install_skill(home, client, dir_name, content, opts)?;
+    }
+    Ok(installed)
 }
 
 pub fn ensure_probe(home: &Path, target: ClientTarget, dry_run: bool) -> Result<bool> {
@@ -412,39 +422,7 @@ pub fn ensure_probe(home: &Path, target: ClientTarget, dry_run: bool) -> Result<
         dry_run,
         ..Default::default()
     };
-    match target {
-        ClientTarget::Claude => install_skill(
-            home,
-            ClientTarget::Claude,
-            PROBE_SKILL_DIR,
-            &probe_skill_content(),
-            &opts,
-        ),
-        ClientTarget::Codex => install_skill(
-            home,
-            ClientTarget::Codex,
-            PROBE_SKILL_DIR,
-            &probe_skill_content(),
-            &opts,
-        ),
-        ClientTarget::Both => {
-            let a = install_skill(
-                home,
-                ClientTarget::Claude,
-                PROBE_SKILL_DIR,
-                &probe_skill_content(),
-                &opts,
-            )?;
-            let b = install_skill(
-                home,
-                ClientTarget::Codex,
-                PROBE_SKILL_DIR,
-                &probe_skill_content(),
-                &opts,
-            )?;
-            Ok(a || b)
-        }
-    }
+    install_for_target(home, target, PROBE_SKILL_DIR, &probe_skill_content(), &opts)
 }
 
 pub fn enable_trace(
@@ -457,72 +435,10 @@ pub fn enable_trace(
         ..Default::default()
     };
 
-    match target {
-        ClientTarget::Claude => {
-            report.installed_trace_skill = install_skill(
-                home,
-                ClientTarget::Claude,
-                TRACE_SKILL_DIR,
-                &trace_skill_content(),
-                &opts,
-            )?;
-            report.installed_probe_skill = install_skill(
-                home,
-                ClientTarget::Claude,
-                PROBE_SKILL_DIR,
-                &probe_skill_content(),
-                &opts,
-            )?;
-        }
-        ClientTarget::Codex => {
-            report.installed_trace_skill = install_skill(
-                home,
-                ClientTarget::Codex,
-                TRACE_SKILL_DIR,
-                &trace_skill_content(),
-                &opts,
-            )?;
-            report.installed_probe_skill = install_skill(
-                home,
-                ClientTarget::Codex,
-                PROBE_SKILL_DIR,
-                &probe_skill_content(),
-                &opts,
-            )?;
-        }
-        ClientTarget::Both => {
-            let a = install_skill(
-                home,
-                ClientTarget::Claude,
-                TRACE_SKILL_DIR,
-                &trace_skill_content(),
-                &opts,
-            )?;
-            let b = install_skill(
-                home,
-                ClientTarget::Codex,
-                TRACE_SKILL_DIR,
-                &trace_skill_content(),
-                &opts,
-            )?;
-            report.installed_trace_skill = a || b;
-            let c = install_skill(
-                home,
-                ClientTarget::Claude,
-                PROBE_SKILL_DIR,
-                &probe_skill_content(),
-                &opts,
-            )?;
-            let d = install_skill(
-                home,
-                ClientTarget::Codex,
-                PROBE_SKILL_DIR,
-                &probe_skill_content(),
-                &opts,
-            )?;
-            report.installed_probe_skill = c || d;
-        }
-    }
+    report.installed_trace_skill =
+        install_for_target(home, target, TRACE_SKILL_DIR, &trace_skill_content(), &opts)?;
+    report.installed_probe_skill =
+        install_for_target(home, target, PROBE_SKILL_DIR, &probe_skill_content(), &opts)?;
 
     // Plugin caches, marketplaces and the mirror belong to other tools (the
     // rule autofix follows too): markers there break checksums and vanish on

@@ -54,6 +54,9 @@ a published crate's API.
   (`SkillService`, `start_fs_watcher`), `http_transport`, `tls_auto`
   (`skrills cert` shares the server's certificate generator), `trace`,
   `tool_schemas`, `mcp_gateway` and `api` (cold-window HTTP routes).
+- Later: the skill marketplace commands (ADR 0011), which the CLI and the
+  server both offer, live in their own `skrills-marketplace` crate, as setup
+  does.
 - Not yet done: `recommend`, `metrics`, `resolve`, `skill-uri` and the
   intelligence commands run `SkillService` and its ranking/metrics helpers
   offline. Moving them out means separating the engine from the MCP

@@ -10,21 +10,18 @@
 //! `SKRILLS_INCLUDE_CLAUDE` as the MCP server's do, so the runs set it to
 //! reach the `~/.claude/skills` fixture.
 
-use std::path::Path;
-use std::process::Command;
+mod common;
 
-const SKILL: &str = "---\nname: alpha\ndescription: A skill that validates for every target\n---\n# Alpha\n\nUse this skill to check the JSON output.\n";
+use common::{home_with_one_skill, skrills_cmd};
+use std::path::Path;
 
 /// Runs the binary against an unconfigured temp HOME with logging forced on,
 /// which is the noisiest case: the first-run check fires and every
 /// `tracing::info!` is emitted.
 fn run_json(home: &Path, args: &[&str]) -> (serde_json::Value, String) {
-    let output = Command::new(env!("CARGO_BIN_EXE_skrills"))
+    let output = skrills_cmd(home)
         .args(args)
-        .env("HOME", home)
         .env("RUST_LOG", "debug")
-        .env_remove("XDG_CONFIG_HOME")
-        .env_remove("SKRILLS_SKILL_DIR")
         .env("SKRILLS_INCLUDE_CLAUDE", "1")
         .output()
         .expect("spawn skrills");
@@ -39,14 +36,6 @@ fn run_json(home: &Path, args: &[&str]) -> (serde_json::Value, String) {
         panic!("{args:?}: stdout is not one JSON document ({e}):\n{stdout}\nstderr: {stderr}")
     });
     (value, stderr)
-}
-
-fn home_with_one_skill() -> tempfile::TempDir {
-    let home = tempfile::tempdir().unwrap();
-    let skill = home.path().join(".claude/skills/alpha/SKILL.md");
-    std::fs::create_dir_all(skill.parent().unwrap()).unwrap();
-    std::fs::write(skill, SKILL).unwrap();
-    home
 }
 
 #[test]

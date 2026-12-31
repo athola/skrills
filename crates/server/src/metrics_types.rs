@@ -115,7 +115,7 @@ pub struct SkillRecommendation {
 }
 
 /// How a recommended skill relates to the source skill.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub enum RecommendationRelationship {
     /// The source skill depends on this skill.
     Dependency,

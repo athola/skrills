@@ -1,12 +1,15 @@
 //! Shared utility functions for agent adapters.
 
-use crate::common::ModuleFile;
+use crate::common::{Command, ModuleFile};
 use crate::error::SyncError;
+use crate::report::WriteReport;
 use crate::Result;
+use anyhow::Context;
 use sha2::{Digest, Sha256};
 use skrills_snapshot::KillSwitch;
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 use tracing::{debug, warn};
 use walkdir::WalkDir;
 
@@ -32,18 +35,184 @@ pub(crate) fn ensure_not_engaged(switch: Option<&KillSwitch>) -> Result<()> {
 ///
 /// An unreadable file is skipped with a warning: failing the read would fail
 /// the whole phase on every run, and the Claude readers already skip.
-pub(crate) fn read_item_file(path: &Path) -> Option<(Vec<u8>, std::time::SystemTime)> {
+pub(crate) fn read_item_file(path: &Path) -> Option<(Vec<u8>, SystemTime)> {
     let read = std::fs::read(path).and_then(|content| Ok((content, std::fs::metadata(path)?)));
     match read {
-        Ok((content, meta)) => Some((
-            content,
-            meta.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH),
-        )),
+        Ok((content, meta)) => Some((content, meta.modified().unwrap_or(SystemTime::UNIX_EPOCH))),
         Err(e) => {
             warn!(path = %path.display(), error = %e, "Skipping unreadable file");
             None
         }
     }
+}
+
+/// An item with `content` read from `path`, with no companion files and no
+/// plugin origin.
+pub(crate) fn item_command(
+    name: String,
+    path: &Path,
+    content: Vec<u8>,
+    modified: SystemTime,
+) -> Command {
+    Command {
+        name,
+        hash: hash_content(&content),
+        content,
+        source_path: path.to_path_buf(),
+        modified,
+        modules: Vec::new(),
+        plugin_origin: None,
+    }
+}
+
+/// The item in one file, or `None` when [`read_item_file`] cannot read it.
+pub(crate) fn read_command(name: String, path: &Path) -> Option<Command> {
+    read_restored_command(name, path, |_| None)
+}
+
+/// [`read_command`] for a file sync may have rewritten: `restore` returns the
+/// source text such a copy carries, or `None` for a file to take as it is.
+pub(crate) fn read_restored_command(
+    name: String,
+    path: &Path,
+    restore: impl FnOnce(&str) -> Option<String>,
+) -> Option<Command> {
+    let (content, modified) = read_item_file(path)?;
+    let content = match std::str::from_utf8(&content).ok().and_then(restore) {
+        Some(restored) => restored.into_bytes(),
+        None => content,
+    };
+    Some(item_command(name, path, content, modified))
+}
+
+/// The `SKILL.md` directly in `folder`, or `None` when there is none.
+///
+/// One that is a link is left out with a warning: it could be any file on
+/// disk, and it would be copied into every other tool.
+pub(crate) fn skill_md_in(folder: &Path) -> Option<PathBuf> {
+    let path = folder.join("SKILL.md");
+    let kind = std::fs::symlink_metadata(&path).ok()?.file_type();
+    if kind.is_symlink() {
+        warn!(path = %path.display(), "Skipping a skill whose SKILL.md is a link");
+    }
+    kind.is_file().then_some(path)
+}
+
+/// Every file up to `max_depth` below `dir`, in the order the walk meets them.
+/// A missing directory has none, and an unreadable entry is skipped with a
+/// warning.
+///
+/// Hidden paths are left out, and so are links: a linked file could be any
+/// file on disk, and it would be copied into every other tool.
+pub(crate) fn item_files(dir: &Path, max_depth: usize) -> impl Iterator<Item = PathBuf> + '_ {
+    let walk = dir.exists().then(|| {
+        WalkDir::new(dir)
+            .min_depth(1)
+            .max_depth(max_depth)
+            .follow_links(false)
+    });
+    walk.into_iter().flatten().filter_map(move |entry| {
+        let entry = entry
+            .inspect_err(|e| {
+                warn!(dir = %dir.display(), error = %e, "Skipping unreadable directory entry");
+            })
+            .ok()?;
+        let path = entry.path();
+        let hidden = is_hidden_path(path.strip_prefix(dir).unwrap_or(path));
+        (entry.file_type().is_file() && !hidden).then(|| entry.into_path())
+    })
+}
+
+/// Every immediate entry of `dir` that `keep` accepts, by name. A missing
+/// directory has no entries. Links are not followed, as in [`item_files`].
+pub(crate) fn entries(
+    dir: &Path,
+    keep: fn(&std::fs::FileType) -> bool,
+) -> Result<Vec<(String, PathBuf)>> {
+    let reader = match std::fs::read_dir(dir) {
+        Ok(reader) => reader,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e.into()),
+    };
+    let mut found = Vec::new();
+    for entry in reader {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(e) => {
+                warn!(error = %e, "Skipping unreadable directory entry");
+                continue;
+            }
+        };
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if is_hidden_component(&name) || !entry.file_type().is_ok_and(|kind| keep(&kind)) {
+            continue;
+        }
+        found.push((name, entry.path()));
+    }
+    found.sort();
+    Ok(found)
+}
+
+/// The `<name>.md` items directly in `dir`, by name, each through
+/// [`read_restored_command`].
+pub(crate) fn read_markdown_dir(
+    dir: &Path,
+    restore: fn(&str) -> Option<String>,
+) -> Result<Vec<Command>> {
+    let mut items: Vec<Command> = entries(dir, std::fs::FileType::is_file)?
+        .into_iter()
+        .filter(|(_, path)| path.extension().is_some_and(|ext| ext == "md"))
+        .filter_map(|(_, path)| {
+            let name = path.file_stem()?.to_string_lossy().into_owned();
+            read_restored_command(name, &path, restore)
+        })
+        .collect();
+    items.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(items)
+}
+
+/// Writes each document to `dir/<name>.md` byte for byte. With nothing to
+/// write, `dir` is not created.
+pub(crate) fn write_markdown_dir(dir: &Path, documents: &[Command]) -> Result<WriteReport> {
+    let mut report = WriteReport::default();
+    if documents.is_empty() {
+        return Ok(report);
+    }
+    create_dir_all(dir)?;
+    let mut writer = BatchWriter::new(dir);
+    for document in documents {
+        writer.write_single(
+            &document.name,
+            &sanitize_name(&document.name),
+            ".md",
+            &document.content,
+            &mut report,
+        )?;
+    }
+    Ok(report)
+}
+
+/// Writes each skill to `dir/<folder>/SKILL.md` with its companion files. With
+/// nothing to write, `dir` is not created.
+pub(crate) fn write_skill_dirs(dir: &Path, skills: &[Command]) -> Result<WriteReport> {
+    let mut report = WriteReport::default();
+    if skills.is_empty() {
+        return Ok(report);
+    }
+    create_dir_all(dir)
+        .with_context(|| format!("Failed to create skills directory: {}", dir.display()))?;
+    let mut writer = BatchWriter::new(dir);
+    for skill in skills {
+        writer
+            .write_skill(
+                skill,
+                &skill_folder_name(skill),
+                &skill.content,
+                &mut report,
+            )
+            .with_context(|| format!("Failed to write skill {}", skill.name))?;
+    }
+    Ok(report)
 }
 
 /// Returns true if the name starts with a dot (hidden file/directory).
@@ -623,7 +792,7 @@ pub(crate) fn symlink_below(root: &Path, path: &Path) -> Option<std::path::PathB
 
 /// The directory name a skill is written under: its name, or for a skill whose
 /// name is just `SKILL`/`skill.md`, the name of the directory it came from.
-pub(crate) fn skill_dir_name(skill: &crate::common::Command) -> String {
+pub(crate) fn skill_dir_name(skill: &Command) -> String {
     let generic = ["skill", "skill.md"]
         .iter()
         .any(|g| skill.name.eq_ignore_ascii_case(g));
@@ -647,7 +816,7 @@ pub(crate) fn skill_dir_name(skill: &crate::common::Command) -> String {
 /// One segment because Cursor and OpenCode load a skill only when its
 /// frontmatter `name` matches its folder, and the shared `~/.agents/skills`
 /// is read one level deep.
-pub(crate) fn skill_folder_name(skill: &crate::common::Command) -> String {
+pub(crate) fn skill_folder_name(skill: &Command) -> String {
     let dir = skill_dir_name(skill);
     let leaf = dir.rsplit(['/', '\\']).next().unwrap_or(&dir);
     sanitize_name_kebab(leaf)
@@ -699,12 +868,7 @@ pub(crate) struct BatchWriter {
 /// Records the failure of one item's write as a refusal so the rest of the
 /// batch is still attempted. Errors that make the whole phase pointless (the
 /// target root itself) are raised by the callers before the batch starts.
-fn refuse_unwritable(
-    item: &str,
-    path: &Path,
-    error: &std::io::Error,
-    report: &mut crate::report::WriteReport,
-) {
+fn refuse_unwritable(item: &str, path: &Path, error: &std::io::Error, report: &mut WriteReport) {
     report.skipped.push(crate::report::SkipReason::Refused {
         item: item.to_string(),
         reason: format!("could not write {}: {error}", path.display()),
@@ -729,7 +893,7 @@ impl BatchWriter {
         stem: &str,
         suffix: &str,
         content: &[u8],
-        report: &mut crate::report::WriteReport,
+        report: &mut WriteReport,
     ) -> std::io::Result<()> {
         use crate::report::SkipReason;
 
@@ -791,7 +955,7 @@ impl BatchWriter {
         skill: &crate::common::Command,
         rel_dir: &str,
         main: &[u8],
-        report: &mut crate::report::WriteReport,
+        report: &mut WriteReport,
     ) -> std::io::Result<()> {
         use crate::report::SkipReason;
 
@@ -1565,7 +1729,7 @@ mod tests {
         );
     }
 
-    fn refused_items(report: &crate::report::WriteReport) -> Vec<String> {
+    fn refused_items(report: &WriteReport) -> Vec<String> {
         report
             .skipped
             .iter()
@@ -1584,7 +1748,7 @@ mod tests {
         // A plain file where the item's directory has to go.
         std::fs::write(root.path().join("blocked"), b"in the way").unwrap();
         let mut writer = BatchWriter::new(root.path());
-        let mut report = crate::report::WriteReport::default();
+        let mut report = WriteReport::default();
 
         writer
             .write_skill(
@@ -1614,7 +1778,7 @@ mod tests {
         // A directory where the item's file has to go.
         std::fs::create_dir_all(root.path().join("blocked.md/inner")).unwrap();
         let mut writer = BatchWriter::new(root.path());
-        let mut report = crate::report::WriteReport::default();
+        let mut report = WriteReport::default();
 
         writer
             .write_single("blocked", "blocked", ".md", b"a", &mut report)
@@ -1634,7 +1798,7 @@ mod tests {
     fn batch_writer_refuses_a_name_that_differs_only_in_case() {
         let root = tempfile::tempdir().unwrap();
         let mut writer = BatchWriter::new(root.path());
-        let mut report = crate::report::WriteReport::default();
+        let mut report = WriteReport::default();
 
         writer
             .write_skill(

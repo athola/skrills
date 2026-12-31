@@ -57,11 +57,6 @@ fn analytics_save_and_load_roundtrip() {
         loaded.frequency.len(),
         "frequency counts should match"
     );
-    assert_eq!(
-        analytics.prompt_affinities.len(),
-        loaded.prompt_affinities.len(),
-        "prompt affinities counts should match"
-    );
 }
 
 /// Test that default_analytics_cache_path returns a valid path.

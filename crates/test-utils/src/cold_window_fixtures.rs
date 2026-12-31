@@ -8,9 +8,104 @@
 //! shapes the engine needs right now.
 
 use skrills_snapshot::{
-    HealthCheck, HealthStatus, Hint, HintCategory, LoadSample, PluginHealth, ResearchChannel,
-    ResearchFinding, ScoredHint, TokenEntry, TokenLedger, WindowSnapshot,
+    Alert, HealthCheck, HealthStatus, Hint, HintCategory, HintSignals, LoadSample, PluginHealth,
+    ResearchChannel, ResearchFinding, ScoredHint, TokenEntry, TokenLedger, TokenTotal,
+    WindowSnapshot,
 };
+
+/// Fluent builder for test `WindowSnapshot`s.
+///
+/// Starts from [`empty_snapshot`] or [`standard_snapshot`], so a test
+/// names only the fields it is about and a new snapshot field is given
+/// its test default here, once.
+///
+/// ```
+/// use skrills_test_utils::cold_window_fixtures::WindowSnapshotBuilder;
+///
+/// let snapshot = WindowSnapshotBuilder::empty().with_total(42).build();
+/// assert_eq!(snapshot.token_ledger.total.get(), 42);
+/// ```
+#[derive(Clone, Debug)]
+#[must_use]
+pub struct WindowSnapshotBuilder(WindowSnapshot);
+
+impl WindowSnapshotBuilder {
+    /// Start from [`empty_snapshot`].
+    pub fn empty() -> Self {
+        Self(empty_snapshot())
+    }
+
+    /// Start from [`standard_snapshot`].
+    pub fn standard() -> Self {
+        Self(standard_snapshot())
+    }
+
+    /// Set the snapshot version.
+    pub fn with_version(mut self, version: u64) -> Self {
+        self.0.version = version;
+        self
+    }
+
+    /// Set the tick timestamp, in UNIX milliseconds.
+    pub fn with_timestamp_ms(mut self, timestamp_ms: u64) -> Self {
+        self.0.timestamp_ms = timestamp_ms;
+        self
+    }
+
+    /// Set the ledger's total and leave its breakdown alone.
+    pub fn with_total(mut self, total: impl Into<TokenTotal>) -> Self {
+        self.0.token_ledger.total = total.into();
+        self
+    }
+
+    /// Replace the whole token ledger.
+    pub fn with_token_ledger(mut self, token_ledger: TokenLedger) -> Self {
+        self.0.token_ledger = token_ledger;
+        self
+    }
+
+    /// Replace the alerts.
+    pub fn with_alerts(mut self, alerts: Vec<Alert>) -> Self {
+        self.0.alerts = alerts;
+        self
+    }
+
+    /// Replace the hints.
+    pub fn with_hints(mut self, hints: Vec<ScoredHint>) -> Self {
+        self.0.hints = hints;
+        self
+    }
+
+    /// Replace the research findings.
+    pub fn with_research_findings(mut self, findings: Vec<ResearchFinding>) -> Self {
+        self.0.research_findings = findings;
+        self
+    }
+
+    /// Replace the plugin health reports.
+    pub fn with_plugin_health(mut self, plugin_health: Vec<PluginHealth>) -> Self {
+        self.0.plugin_health = plugin_health;
+        self
+    }
+
+    /// Set the load sample.
+    pub fn with_load(mut self, load_sample: LoadSample) -> Self {
+        self.0.load_sample = load_sample;
+        self
+    }
+
+    /// Set the delay until the next tick, in milliseconds.
+    pub fn with_next_tick_ms(mut self, next_tick_ms: u64) -> Self {
+        self.0.next_tick_ms = next_tick_ms;
+        self
+    }
+
+    /// Return the finished snapshot.
+    #[must_use]
+    pub fn build(self) -> WindowSnapshot {
+        self.0
+    }
+}
 
 /// Build an empty `WindowSnapshot` baseline. Useful as `prev` in
 /// diff tests where only the `curr` snapshot matters.
@@ -71,7 +166,7 @@ pub fn standard_snapshot() -> WindowSnapshot {
             }],
             conversation_cache_reads: 100_000,
             conversation_cache_writes: 5_000,
-            total: 41_800,
+            total: TokenTotal::new(41_800),
         },
         alerts: vec![],
         hints: vec![sample_scored_hint(
@@ -132,10 +227,10 @@ pub fn chaos_sequence(n_ticks: usize) -> Vec<WindowSnapshot> {
             // that carries none, so the parts always sum to `total`.
             let fixed_parts = total >= 1_800;
             let mcp_tokens = total.saturating_sub(1_800);
-            WindowSnapshot {
-                version: t as u64,
-                timestamp_ms: 1_700_000_000_000 + (t as u64) * 2_000,
-                token_ledger: TokenLedger {
+            WindowSnapshotBuilder::empty()
+                .with_version(t as u64)
+                .with_timestamp_ms(1_700_000_000_000 + (t as u64) * 2_000)
+                .with_token_ledger(TokenLedger {
                     per_skill: if fixed_parts {
                         vec![
                             TokenEntry {
@@ -174,15 +269,9 @@ pub fn chaos_sequence(n_ticks: usize) -> Vec<WindowSnapshot> {
                     }],
                     conversation_cache_reads: 0,
                     conversation_cache_writes: 0,
-                    total,
-                },
-                alerts: vec![],
-                hints: vec![],
-                research_findings: vec![],
-                plugin_health: vec![],
-                load_sample: LoadSample::default(),
-                next_tick_ms: 2_000,
-            }
+                    total: total.into(),
+                })
+                .build()
         })
         .collect()
 }
@@ -196,22 +285,25 @@ pub fn sample_hint(
     ease_score: f64,
     age_days: f64,
 ) -> Hint {
-    Hint {
-        uri: uri.to_string(),
+    Hint::new(
+        uri,
         category,
-        message: format!("synthetic hint for {uri}"),
-        frequency,
-        impact,
-        ease_score,
-        age_days,
-    }
+        format!("synthetic hint for {uri}"),
+        HintSignals {
+            frequency,
+            impact,
+            ease_score,
+            age_days,
+        },
+    )
+    .expect("signals are in range")
 }
 
 /// Construct a `ScoredHint` with computed score (caller-provided).
 pub fn sample_scored_hint(hint: Hint, score: f64, pinned: bool) -> ScoredHint {
     ScoredHint {
         hint,
-        score,
+        score: score.into(),
         pinned,
     }
 }
@@ -224,7 +316,7 @@ pub fn sample_research_finding(
     score: f64,
 ) -> ResearchFinding {
     ResearchFinding {
-        fingerprint: fingerprint.to_string(),
+        fingerprint: fingerprint.into(),
         channel,
         title: title.to_string(),
         url: "https://example.com/finding".into(),
@@ -243,13 +335,16 @@ mod tests {
         let mcp_total: u64 = s.token_ledger.per_mcp.iter().map(|e| e.tokens).sum();
         let skill_total: u64 = s.token_ledger.per_skill.iter().map(|e| e.tokens).sum();
         let plugin_total: u64 = s.token_ledger.per_plugin.iter().map(|e| e.tokens).sum();
-        assert_eq!(mcp_total + skill_total + plugin_total, s.token_ledger.total);
+        assert_eq!(
+            mcp_total + skill_total + plugin_total,
+            s.token_ledger.total.get()
+        );
     }
 
     #[test]
     fn chaos_sequence_strictly_increases_total() {
         let seq = chaos_sequence(10);
-        let totals: Vec<u64> = seq.iter().map(|s| s.token_ledger.total).collect();
+        let totals: Vec<u64> = seq.iter().map(|s| s.token_ledger.total.get()).collect();
         for w in totals.windows(2) {
             assert!(w[1] > w[0], "totals should strictly increase: {totals:?}");
         }
@@ -258,7 +353,7 @@ mod tests {
     #[test]
     fn chaos_sequence_first_tick_has_zero_tokens() {
         let seq = chaos_sequence(3);
-        assert_eq!(seq[0].token_ledger.total, 0);
+        assert_eq!(seq[0].token_ledger.total.get(), 0);
     }
 
     #[test]
@@ -285,9 +380,25 @@ mod tests {
     }
 
     #[test]
+    fn builder_sets_only_the_named_fields() {
+        let built = WindowSnapshotBuilder::standard()
+            .with_version(9)
+            .with_total(7)
+            .with_next_tick_ms(500)
+            .build();
+
+        let mut expected = standard_snapshot();
+        expected.version = 9;
+        expected.token_ledger.total = TokenTotal::new(7);
+        expected.next_tick_ms = 500;
+        let json = |s: &WindowSnapshot| serde_json::to_value(s).expect("snapshot serializes");
+        assert_eq!(json(&built), json(&expected));
+    }
+
+    #[test]
     fn empty_snapshot_is_alertable_baseline() {
         let s = empty_snapshot();
-        assert_eq!(s.token_ledger.total, 0);
+        assert_eq!(s.token_ledger.total.get(), 0);
         assert!(s.alerts.is_empty());
     }
 
@@ -302,7 +413,7 @@ mod tests {
                 .chain(&ledger.per_mcp)
                 .map(|e| e.tokens)
                 .sum();
-            assert_eq!(parts, ledger.total, "tick {}", s.version);
+            assert_eq!(parts, ledger.total.get(), "tick {}", s.version);
         }
     }
 }

@@ -2,17 +2,15 @@
 //! undoes it. Every run gets its own `HOME`, so no test reads or writes the
 //! real `~/.skrills`.
 
+mod common;
+
+use common::skrills_cmd;
 use std::fs;
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::Output;
 
 fn skrills(home: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_skrills"))
-        .env("HOME", home)
-        .env_remove("SKRILLS_SNAPSHOT_RETENTION_DAYS")
-        .args(args)
-        .output()
-        .expect("run skrills")
+    skrills_cmd(home).args(args).output().expect("run skrills")
 }
 
 fn stdout(output: &Output) -> String {
@@ -385,8 +383,7 @@ fn retention_days_env_keeps_snapshots_newer_than_the_setting() {
     let old = home.path().join(".skrills/snapshots/20200101T000000Z");
     fs::create_dir_all(&old).unwrap();
 
-    let output = Command::new(env!("CARGO_BIN_EXE_skrills"))
-        .env("HOME", home.path())
+    let output = skrills_cmd(home.path())
         .env("SKRILLS_SNAPSHOT_RETENTION_DAYS", "36500")
         .args(["sync-all", "--from", "codex"])
         .output()
@@ -423,8 +420,7 @@ fn sync_agents_with_a_parent_relative_path_is_snapshotted() {
     let agents_md = home.path().join("AGENTS.md");
     fs::write(&agents_md, "# Mine\n").unwrap();
 
-    let output = Command::new(env!("CARGO_BIN_EXE_skrills"))
-        .env("HOME", home.path())
+    let output = skrills_cmd(home.path())
         .current_dir(&work)
         .args(["sync-agents", "--path", "../AGENTS.md"])
         .output()
@@ -449,19 +445,6 @@ fn mirror_refreshes_codex_agents_md_inside_its_own_snapshot() {
     let output = skrills(home.path(), &["sync-rollback"]);
     assert!(output.status.success(), "{}", stderr(&output));
     assert!(!agents_md.exists());
-}
-
-/// `sync-pull` only prints guidance until remote registries exist, so it has
-/// nothing to snapshot; this pins that it writes nothing at all.
-#[test]
-fn sync_pull_takes_no_snapshot_and_writes_nothing_under_home() {
-    let home = tempfile::tempdir().unwrap();
-
-    let output = skrills(home.path(), &["sync-pull"]);
-
-    assert!(output.status.success(), "{}", stderr(&output));
-    let written: Vec<_> = fs::read_dir(home.path()).unwrap().collect();
-    assert!(written.is_empty(), "sync-pull wrote {written:?}");
 }
 
 /// A sync killed before its first write leaves an empty snapshot, which plain

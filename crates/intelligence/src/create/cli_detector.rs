@@ -117,57 +117,6 @@ pub fn get_cli_binary(env: CliEnvironment) -> &'static str {
     }
 }
 
-/// Check if a CLI binary is available in PATH.
-///
-/// PATH is searched directly rather than through `which`, which is missing
-/// from some minimal images and then reported every binary as absent.
-pub fn is_cli_available(binary: &str) -> bool {
-    cli_on_path(binary, env::var_os("PATH").as_deref())
-}
-
-/// True when an executable file named `binary` is in one of `path`'s dirs.
-fn cli_on_path(binary: &str, path: Option<&std::ffi::OsStr>) -> bool {
-    let Some(path) = path else {
-        return false;
-    };
-    env::split_paths(path).any(|dir| {
-        let candidate = dir.join(binary);
-        #[cfg(windows)]
-        let candidate = if candidate.extension().is_none() {
-            candidate.with_extension("exe")
-        } else {
-            candidate
-        };
-        is_executable(&candidate)
-    })
-}
-
-#[cfg(unix)]
-fn is_executable(path: &std::path::Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-}
-
-#[cfg(not(unix))]
-fn is_executable(path: &std::path::Path) -> bool {
-    path.is_file()
-}
-
-/// Get the best available CLI binary.
-pub fn get_available_cli() -> Option<&'static str> {
-    pick_available_cli(get_cli_binary(detect_cli_environment()), is_cli_available)
-}
-
-/// The preferred binary when available, else the first available alternative.
-fn pick_available_cli(
-    preferred: &'static str,
-    is_available: impl Fn(&str) -> bool,
-) -> Option<&'static str> {
-    [preferred, "claude", "codex"]
-        .into_iter()
-        .find(|binary| is_available(binary))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -213,38 +162,6 @@ mod tests {
     }
 
     #[test]
-    fn test_is_cli_available_common_binary() {
-        // Test with a binary that should exist on most systems
-        #[cfg(unix)]
-        {
-            assert!(is_cli_available("ls"));
-            assert!(!is_cli_available("nonexistent_binary_12345"));
-        }
-        #[cfg(windows)]
-        {
-            assert!(is_cli_available("cmd"));
-            assert!(!is_cli_available("nonexistent_binary_12345"));
-        }
-    }
-
-    #[test]
-    fn test_get_available_cli() {
-        let only_codex = |b: &str| b == "codex";
-        // Preferred binary present.
-        assert_eq!(pick_available_cli("codex", only_codex), Some("codex"));
-        // Preferred binary missing: falls back to the one that exists.
-        assert_eq!(pick_available_cli("claude", only_codex), Some("codex"));
-        assert_eq!(
-            pick_available_cli("codex", |b| b == "claude"),
-            Some("claude")
-        );
-        // Neither present.
-        assert_eq!(pick_available_cli("claude", |_| false), None);
-        // The public entry point runs without panicking whatever is installed.
-        let _ = get_available_cli();
-    }
-
-    #[test]
     fn codex_home_alone_does_not_mean_codex_is_running() {
         let _g = env_guard();
         let _client = set_env_var("SKRILLS_CLIENT", None);
@@ -262,20 +179,5 @@ mod tests {
         .collect();
         let _home = set_env_var("CODEX_HOME", Some("/home/u/.codex"));
         assert_ne!(detect_cli_environment(), CliEnvironment::CodexCli);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn is_cli_available_searches_path_directly() {
-        use std::os::unix::fs::PermissionsExt;
-        let bin = tempfile::tempdir().unwrap();
-        let exe = bin.path().join("fake-cli-xyz");
-        std::fs::write(&exe, "#!/bin/sh\n").unwrap();
-        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
-        std::fs::write(bin.path().join("not-exec-xyz"), "").unwrap();
-        let path = std::ffi::OsString::from(bin.path());
-        assert!(cli_on_path("fake-cli-xyz", Some(&path)));
-        assert!(!cli_on_path("not-exec-xyz", Some(&path)));
-        assert!(!cli_on_path("missing-xyz", Some(&path)));
     }
 }

@@ -244,10 +244,7 @@ impl SkillCache {
         let mut uri_index = HashMap::new();
         for (idx, s) in snap.skills.iter().enumerate() {
             // New canonical URI with server "skrills" and source in path.
-            uri_index.insert(
-                format!("skill://skrills/{}/{}", s.source.label(), s.name),
-                idx,
-            );
+            uri_index.insert(s.uri(), idx);
             // Backward-compatible legacy URI (no server component).
             uri_index.insert(format!("skill://{}/{}", s.source.label(), s.name), idx);
         }
@@ -302,7 +299,6 @@ impl SkillCache {
     }
 
     /// Invalidate the cache, forcing a rescan on the next access.
-    #[cfg(any(feature = "watch", test))]
     pub(crate) fn invalidate(&mut self) {
         self.invalidated = true;
         self.every_copy = None;
@@ -354,10 +350,7 @@ impl SkillCache {
         let mut uri_index = HashMap::new();
         for (idx, s) in skills.iter().enumerate() {
             // New canonical URI with server "skrills" and source in path.
-            uri_index.insert(
-                format!("skill://skrills/{}/{}", s.source.label(), s.name),
-                idx,
-            );
+            uri_index.insert(s.uri(), idx);
             // Backward-compatible legacy URI (no server component).
             uri_index.insert(format!("skill://{}/{}", s.source.label(), s.name), idx);
         }
@@ -484,13 +477,13 @@ pub fn build_dependency_graph(skills: &[SkillMeta]) -> RelationshipGraph {
         .iter()
         .filter_map(|skill| {
             let canonical = skill.path.canonicalize().ok()?;
-            let uri = format!("skill://skrills/{}/{}", skill.source.label(), skill.name);
+            let uri = skill.uri();
             Some((canonical, uri))
         })
         .collect();
     let mut dep_graph = RelationshipGraph::new();
     for skill in skills {
-        let skill_uri = format!("skill://skrills/{}/{}", skill.source.label(), skill.name);
+        let skill_uri = skill.uri();
         dep_graph.add_skill(&skill_uri);
 
         // Analyze dependencies

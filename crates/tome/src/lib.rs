@@ -7,7 +7,7 @@
 //! - Unpaywall open-access PDF lookup
 //! - SQLite-backed caching with TTL
 //! - Persistent knowledge graph for cross-session research
-//! - Citation tracking for forward/backward traversal
+//! - Papers tracked for citation monitoring
 //! - TRIZ inventive principles adapted for software
 
 pub mod cache;

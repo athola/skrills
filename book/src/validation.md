@@ -84,6 +84,34 @@ Override the default discovery paths:
 skrills validate --skill-dir ~/my-skills --skill-dir ~/other-skills
 ```
 
+## GitHub Action
+
+The `validate-skills` action validates skills in a pull request and reports
+each issue as an annotation on the file:
+
+```yaml
+- uses: actions/checkout@v7
+- uses: athola/skrills/.github/actions/validate-skills@v0.9.0
+  with:
+    targets: all
+    strict: true
+    path: skills/
+```
+
+| Input | Default | Meaning |
+|-------|---------|---------|
+| `targets` | `all` | Comma-separated CLIs: `claude`, `codex`, `copilot`, `both` (Claude and Codex) or `all` |
+| `strict` | `true` | Fail the job on an error-level issue; `false` only annotates |
+| `path` | `skills/` | Directory that holds the skills |
+| `version` | `latest` | The skrills release to install, without the `v` |
+
+The outputs `total`, `errors` and `warnings` hold the counts. The action needs
+`jq`, which GitHub-hosted runners have.
+
+A list, such as `targets: codex,copilot`, needs the action itself at a release
+after 0.10.0: the `@` part of `uses`, not the `version` input. Earlier ones
+take one value.
+
 ## MCP Tool
 
 When running as an MCP server (`skrills serve`), the `validate-skills` tool provides the same functionality:

@@ -61,6 +61,19 @@ Key red-team challenges resolved before implementation:
 | Memory growth in daemon mode | Broadcast channel cap 16 |
 | Alert fatigue | Hysteresis clear ratio 0.95, min-dwell 2 ticks, 4-tier model |
 
+## Amendments
+
+- **Rolling baselines (SC9) are not applied.** The design raised the alert
+  thresholds with a learned mean and spread of recent token totals. On a total
+  that grows steadily this hid the Advisory and Caution alerts, so the fixed
+  thresholds always decide. `BaselineWindow` stays in `skrills-analyze` for a
+  future spike detector that adds alerts instead of hiding them. The type has
+  since been removed.
+- **The research quota is saved per dispatch (SC10), not at shutdown.** Each
+  token taken is written before the fetch is allowed, and a refill is computed
+  from the saved time on load. `skrills cold-window` keeps its quota in memory
+  only.
+
 ## Reversal paths
 
 - **Cold-refresh too expensive on real workloads** → adopt push (file-watcher

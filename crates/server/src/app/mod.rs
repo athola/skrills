@@ -6,22 +6,25 @@
 //! `runtime` manages runtime options.
 //! Internal components are subject to change.
 //!
-//! See `docs/semver-policy.md` for versioning.
+//! See `book/src/semver.md` for versioning.
 //!
 //! The `watch` feature enables filesystem monitoring. Build with `--no-default-features` to disable.
 //!
 //! Keep this file under ~2500 LOC; split modules if needed.
 
 mod intelligence;
+mod marketplace;
 mod mcp_registry;
 mod offline;
 mod research;
 mod skill_metrics;
 mod skill_recommendations;
+mod skill_validation;
 pub(crate) mod tools;
 pub use crate::cache::build_dependency_graph;
 pub use skill_metrics::compute_skill_metrics;
 pub use skill_recommendations::rank_skill_recommendations;
+pub use skill_validation::{check_skill, Autofix, CheckedSkill, Repair};
 
 pub(crate) use intelligence::clamp_limit;
 use mcp_registry::build_mcp_registry;
@@ -363,7 +366,7 @@ impl SkillService {
         let mut resources: Vec<Resource> = skills
             .into_iter()
             .map(|s| {
-                let uri = format!("skill://skrills/{}/{}", s.source.label(), s.name);
+                let uri = s.uri();
                 Resource::new(uri, s.name.clone())
                     .with_description(format!(
                         "Skill from {} [location: {}]",
@@ -404,6 +407,7 @@ impl SkillService {
                 uri,
                 None,
                 "global",
+                None,
             )]));
         }
         if !uri.starts_with("skill://") {
@@ -444,12 +448,12 @@ impl SkillService {
         });
         let text = read?;
 
-        let mut contents = vec![text_with_location_and_role(
+        let mut contents = vec![text_with_location(
             text,
             &canonical_uri,
             Some(&meta.source.label()),
             meta.source.location(),
-            "requested",
+            Some("requested"),
         )];
 
         // If resolve=true, include all transitive dependencies
@@ -461,12 +465,12 @@ impl SkillService {
                     cache.skill_by_uri(&dep_uri)
                 } {
                     if let Ok(dep_text) = self.read_skill_cached(&dep_meta) {
-                        contents.push(text_with_location_and_role(
+                        contents.push(text_with_location(
                             dep_text,
                             &dep_uri,
                             Some(&dep_meta.source.label()),
                             dep_meta.source.location(),
-                            "dependency",
+                            Some("dependency"),
                         ));
                     }
                 }
@@ -534,44 +538,21 @@ fn parse_uri_with_query(uri: &str) -> (&str, bool) {
     }
 }
 
-/// Inserts location and priority rank into responses.
+/// Inserts location, priority rank and, when the caller asked for resolved
+/// dependencies, role into `readResource` responses. Role is "requested" for
+/// the main resource and "dependency" for its transitive dependencies.
 fn text_with_location(
     text: impl Into<String>,
     uri: &str,
     source_label: Option<&str>,
     location: &str,
+    role: Option<&str>,
 ) -> ResourceContents {
     let mut meta = MetaObject::new();
     meta.insert("location".into(), json!(location));
-    if let Some(label) = source_label {
-        if let Some(rank) = priority_labels()
-            .iter()
-            .position(|p| p == label)
-            .map(|i| i + 1)
-        {
-            meta.insert("priority_rank".into(), json!(rank));
-        }
+    if let Some(role) = role {
+        meta.insert("role".into(), json!(role));
     }
-    ResourceContents::TextResourceContents {
-        uri: uri.into(),
-        mime_type: Some("text/markdown".into()),
-        text: text.into(),
-        meta: Some(meta),
-    }
-}
-
-/// Inserts location, priority rank, and role into `readResource` responses.
-/// Role can be "requested" for the main resource or "dependency" for transitive dependencies.
-fn text_with_location_and_role(
-    text: impl Into<String>,
-    uri: &str,
-    source_label: Option<&str>,
-    location: &str,
-    role: &str,
-) -> ResourceContents {
-    let mut meta = MetaObject::new();
-    meta.insert("location".into(), json!(location));
-    meta.insert("role".into(), json!(role));
     if let Some(label) = source_label {
         if let Some(rank) = priority_labels()
             .iter()

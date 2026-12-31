@@ -10,18 +10,11 @@ use crate::report::WriteReport;
 use crate::Result;
 
 use std::collections::HashMap;
-use std::fs;
 
 use super::ClaudeAdapter;
 
 pub(super) fn read_mcp_servers_impl(adapter: &ClaudeAdapter) -> Result<HashMap<String, McpServer>> {
-    let path = adapter.mcp_config_path();
-    if !path.exists() {
-        return Ok(HashMap::new());
-    }
-
-    let content = fs::read_to_string(&path)?;
-    let settings: serde_json::Value = serde_json::from_str(&content)?;
+    let settings = json_config::read_json(&adapter.mcp_config_path())?;
 
     let mut servers = HashMap::new();
     if let Some(mcp) = settings.get("mcpServers").and_then(|v| v.as_object()) {
@@ -51,56 +44,13 @@ pub(super) fn read_mcp_servers_impl(adapter: &ClaudeAdapter) -> Result<HashMap<S
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
                     .to_string(),
-                args: config
-                    .get("args")
-                    .and_then(|v| v.as_array())
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(|v| v.as_str().map(String::from))
-                            .collect()
-                    })
-                    .unwrap_or_default(),
-                env: config
-                    .get("env")
-                    .and_then(|v| v.as_object())
-                    .map(|obj| {
-                        obj.iter()
-                            .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
-                            .collect()
-                    })
-                    .unwrap_or_default(),
+                args: json_config::strings_at(config, "args"),
+                env: json_config::string_table_at(config, "env").unwrap_or_default(),
                 url: config.get("url").and_then(|v| v.as_str()).map(String::from),
-                headers: config
-                    .get("headers")
-                    .and_then(|v| v.as_object())
-                    .map(|obj| {
-                        obj.iter()
-                            .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
-                            .collect()
-                    }),
-                enabled: config
-                    .get("disabled")
-                    .and_then(|v| v.as_bool())
-                    .map(|d| !d)
-                    .unwrap_or(true),
-                allowed_tools: config
-                    .get("allowedTools")
-                    .and_then(|v| v.as_array())
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(|v| v.as_str().map(String::from))
-                            .collect()
-                    })
-                    .unwrap_or_default(),
-                disabled_tools: config
-                    .get("disabledTools")
-                    .and_then(|v| v.as_array())
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(|v| v.as_str().map(String::from))
-                            .collect()
-                    })
-                    .unwrap_or_default(),
+                headers: json_config::string_table_at(config, "headers"),
+                enabled: json_config::is_enabled(config),
+                allowed_tools: json_config::strings_at(config, "allowedTools"),
+                disabled_tools: json_config::strings_at(config, "disabledTools"),
             };
 
             // Warn if HTTP transport is missing URL (required for HTTP servers)
@@ -119,21 +69,7 @@ pub(super) fn read_mcp_servers_impl(adapter: &ClaudeAdapter) -> Result<HashMap<S
 }
 
 pub(super) fn read_preferences_impl(adapter: &ClaudeAdapter) -> Result<Preferences> {
-    let path = adapter.settings_path();
-    if !path.exists() {
-        return Ok(Preferences::default());
-    }
-
-    let content = fs::read_to_string(&path)?;
-    let settings: serde_json::Value = serde_json::from_str(&content)?;
-
-    Ok(Preferences {
-        model: settings
-            .get("model")
-            .and_then(|v| v.as_str())
-            .map(String::from),
-        custom: HashMap::new(), // Could extract other fields here
-    })
+    json_config::read_preferences(&adapter.settings_path())
 }
 
 pub(super) fn write_mcp_servers_impl(

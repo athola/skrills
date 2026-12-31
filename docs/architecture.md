@@ -38,6 +38,8 @@ graph TD
     server --> tome[tome<br/>research APIs, caching]
     server --> state & snapshot
     server -. optional .-> subagents[subagents]
+    cli & server --> marketplace[marketplace<br/>skill index, install, publish]
+    marketplace --> intelligence & state & sync & validate
     dashboard --> metrics & discovery & sync & snapshot
     analyze --> snapshot
     analyze -. optional .-> intelligence
@@ -64,6 +66,7 @@ graph TD
 | `server` | MCP server and the engine subcommands call: `SkillService`, tool schemas, HTTP transport, REST API (`/api/mcp-servers`), Leptos SSR browser dashboard |
 | `sync` | Bidirectional Claude/Codex/Copilot/Cursor sync, the AGENTS.md skill/agent references, the Claude to Codex agent copy |
 | `setup` | `skrills setup`: binary install, MCP registration and uninstall per client; the server reads it to report whether setup ran |
+| `marketplace` | Skill marketplaces: the TOML skill index, install and publish |
 | `validate` | Skill validation (Claude/Codex/Copilot targets; Cursor has none) |
 | `analyze` | Token counting, dependencies |
 | `intelligence` | Recommendations, project analysis, skill generation |
@@ -89,6 +92,7 @@ The `app` module is split to stay under the 2500 LOC threshold (ADR-0001):
 | `mod.rs` | Core SkillService, MCP handlers, resource serving |
 | `tools.rs` | Sync, validation, skill-diff, and skill-trace tool implementations |
 | `intelligence.rs` | Intelligence tool implementations |
+| `marketplace.rs` | Skill marketplace tools, over the `skrills-marketplace` crate |
 | `research.rs` | Research API tool handlers (tome crate integration) |
 | `mcp_registry.rs` | MCP tool registry construction and tool-name categorization |
 | `skill_metrics.rs` | Aggregate metrics shared by the `skill-metrics` tool and `skrills metrics` |
@@ -112,4 +116,5 @@ Command handlers are in `crates/cli/src/commands/`, one submodule per command gr
 - [ADR 0008: Plugin-Asset Mirroring and the Shared Skills Directory](adr/0008-plugin-asset-mirroring-and-shared-skills-dir.md)
 - [ADR 0009: One Sync Engine and Server Crate Boundaries](adr/0009-one-sync-engine-and-crate-boundaries.md)
 - [ADR 0010: Token Analysis Without the Intelligence Crate](adr/0010-analyze-independent-of-intelligence.md)
+- [ADR 0011: Skill Marketplaces](adr/0011-community-skill-registry.md)
 - [Book: Overview](../book/src/overview.md)

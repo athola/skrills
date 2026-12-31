@@ -16,27 +16,16 @@ This document outlines key security considerations, features, and best practices
 - Deployment security considerations.
 - Risk assessment framework.
 
-2. **Secrets Management** (TODO: create docs/secrets-management.md)
-- Guidelines for API key generation and rotation.
-- Best practices for TLS certificate management.
-- Recommendations for secure secrets storage.
-- Integration strategies with systems like Vault and AWS Secrets Manager.
-
-3. **TLS** (see [Network Security](#network-security))
+2. **TLS** (see [Network Security](#network-security))
 - HTTPS for `skrills serve --http` with your certificate or a generated one.
 - rustls defaults: TLS 1.3 and TLS 1.2 are both accepted.
 
-4. **MCP Dependency Hygiene** (see [MCP Dependency Strategy in `process-guidelines.md`](process-guidelines.md#mcp-dependency-strategy))
+3. **MCP Dependency Hygiene** (see [MCP Dependency Strategy](../book/src/process.md#mcp-dependency-strategy))
 - Management of `rmcp` within the workspace using scoped feature sets.
 - `pastey` is a transitive replacement for `paste` (via `rmcp` v0.10.0+), replacing the unmaintained `paste` crate.
 - Prompt updates to `rmcp` upon security advisories; direct `pastey` pins or `rmcp` forks should be avoided unless absolutely necessary due to lack of maintenance.
 
-5. **Rate Limiting** (TODO: create docs/rate-limiting.md)
-- Outlines planned rate limiting capabilities.
-- Details configuration options and the implementation roadmap.
-- Describes strategies for Denial-of-Service (DoS) protection.
-
-6. **[Audit Logging](audit-logging.md)**
+4. **[Audit Logging](audit-logging.md)**
 - What the server logs about authentication and refused hosts today.
 - What is missing before those logs count as an audit trail.
 
@@ -131,42 +120,9 @@ Naming CORS origins also switches on `Origin` validation for the MCP endpoint, s
 - **Sizes**: MCP request bodies over HTTP are limited to 4 MiB and live HTTP sessions to 64. Discovery reads only the first 64 KiB of a skill file larger than 1 MiB. These limits are fixed, and reading or validating a skill loads the whole file.
 
 #### Data Protection
-Subagent runs are saved with their prompt and output in `~/.codex/subagents/runs.json`. When analytics are persisted, `~/.skrills/analytics_cache.json` holds text from the Claude and Codex command history and keywords from prompts. Both files are readable only by their owner on Unix.
+Subagent runs are saved with their prompt and output in `~/.codex/subagents/runs.json`. When analytics are persisted, `~/.skrills/analytics_cache.json` holds how often and when each skill was used, and no prompt text. A cache saved by skrills 0.10 or earlier also holds command history until it is saved again or deleted. Both files are readable only by their owner on Unix.
 
 `~/.skrills/metrics.db` holds skill names, session IDs and load times, and no prompt text. Skill loads stay in it until you delete it. `skrills` sets no permissions on this file, so your umask decides who can read it. [Persistence](../book/src/persistence.md#usage-metrics) lists its contents and the other files `skrills` keeps.
-
----
-
-### Planned Enhancements
-
-#### Rate Limiting
-- Token bucket algorithm.
-- Per-client limits.
-- Per-operation costs.
-- Global concurrent limits.
-
-**Status**: Design phase is complete, with implementation scheduled.
-
-**See**: Rate Limiting (TODO: create docs/rate-limiting.md)
-
----
-
-#### Enhanced Audit Logging
-- Structured records of authentication failures and configuration changes.
-- Tamper-evident logging.
-
-**Status**: Not implemented. The server writes ordinary `tracing` logs to stderr.
-
-**See**: [Audit Logging](audit-logging.md)
-
----
-
-#### Skill Signing & Verification
-- Cryptographic signatures for skills.
-- Publisher verification and trust framework.
-- Revocation mechanism.
-
-**Status**: Currently in the design phase.
 
 ---
 
@@ -199,7 +155,7 @@ There is no guaranteed response time.
 `skrills` has not been assessed against the OWASP Top 10, the CWE Top 25 or the NIST Cybersecurity Framework. The [threat model](threat-model.md) lists the threats that were considered and what is done about each.
 
 ### Data Privacy
-- `skrills` keeps its data on the machine it runs on. That includes personal data: subagent prompts and outputs, command history in the analytics cache, and which skills each session loaded.
+- `skrills` keeps its data on the machine it runs on. That includes personal data: subagent prompts and outputs, how often each skill is used, and which skills each session loaded.
 - `skrills` holds no compliance certification and has no audit trail that would serve as SOC 2 evidence; see [Audit Logging](audit-logging.md).
 
 **See**: [Compliance section in Audit Logging](audit-logging.md#compliance)
@@ -211,7 +167,7 @@ There is no guaranteed response time.
 ### Continuous Security
 **Automated Checks (CI/CD)**: Security checks run in the CI/CD pipeline.
 ```yaml
-# .github/workflows/audit.yml (pushes, pull requests and weekly)
+# .github/workflows/audit.yml (pushes, pull requests and daily)
 - run: cargo audit
 - run: cargo deny check advisories
 - run: cargo deny check licenses
@@ -245,24 +201,3 @@ When deploying in containers (e.g., Docker/Podman), use a `distroless` base imag
 ### Network Hardening
 - **Firewall Rules (iptables)**: Implement stringent firewall rules to allow only necessary ports and rate-limit incoming connections.
 - **Network Segmentation**: Restrict access to skill directories and require VPN for administrative access when exposing the MCP server.
-
----
-
-## Additional Resources
-
-- [OWASP Secrets Management Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Secrets_Management_Cheat_Sheet.html)
-- [HashiCorp Vault Documentation](https://www.vaultproject.io/docs)
-- [AWS Secrets Manager Best Practices](https://docs.aws.amazon.com/secretsmanager/latest/userguide/best-practices.html)
-- [OWASP MCP Security Guidelines](https://owasp.org/)
-- [Rust Security Guidelines](https://rust-lang.github.io/api-guidelines/security.html)
-- [CIS Benchmarks](https://www.cisecurity.org/cis-benchmarks/)
-- [NIST Cybersecurity Framework](https://www.nist.gov/cyberframework)
-
----
-
-## Document History
-
-| Version | Date | Changes |
-|---------|------|---------|
-| 2.0 | 2025-11-30 | Added threat model, secrets management, rate limiting, audit logging |
-| 1.0 | 2025-01-01 | Initial security documentation |

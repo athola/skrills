@@ -14,6 +14,7 @@ use std::time::Duration;
 use criterion::{criterion_group, criterion_main, Criterion};
 use skrills_analyze::cold_window::engine::TickInput;
 use skrills_analyze::cold_window::ColdWindowEngine;
+use skrills_snapshot::BudgetCeiling;
 use skrills_test_utils::cold_window_fixtures::standard_snapshot;
 
 /// SC1 median budget, assertion runs separately as a `#[test]`
@@ -23,7 +24,7 @@ const _MEDIAN_BUDGET_MS: u128 = 50;
 const _P99_BUDGET_MS: u128 = 200;
 
 fn bench_tick_standard(c: &mut Criterion) {
-    let engine = ColdWindowEngine::with_defaults(100_000);
+    let engine = ColdWindowEngine::with_defaults(BudgetCeiling::new(100_000));
     let fixture = standard_snapshot();
 
     c.bench_function("cold_window_tick/standard_fixture", |b| {
@@ -40,7 +41,7 @@ fn bench_tick_standard(c: &mut Criterion) {
 fn bench_tick_with_plugin_health(c: &mut Criterion) {
     // Plugin health collection is part of every real tick. Bench it
     // separately so SC1 numbers stay attributable.
-    let engine = ColdWindowEngine::with_defaults(100_000);
+    let engine = ColdWindowEngine::with_defaults(BudgetCeiling::new(100_000));
     let fixture = standard_snapshot();
 
     c.bench_function("cold_window_tick/with_plugin_health", |b| {

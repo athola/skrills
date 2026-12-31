@@ -58,7 +58,7 @@ surface renders four panes:
   hysteresis band so re-arming requires re-crossing the matching
   `*_clear` value.
 - **Hints**: ranked by `MultiSignalScorer` formula
-  `(frequency × IMPACT_WEIGHT + impact × ACTIONABILITY_WEIGHT)
+  `(frequency × FREQUENCY_WEIGHT + impact × IMPACT_WEIGHT)
   / (ease + 1) × exp(-ln 2 × age_days / HALF_LIFE_DAYS)`, so a hint one
   half-life (14 days) old keeps half its score. Pinned hints sort
   to the top regardless of score.
@@ -204,7 +204,6 @@ the artifact is the contract.
 │  ColdWindowEngine (skrills-analyze::cold_window)       │
 │   tick(input) → Arc<WindowSnapshot>                    │
 │                                                        │
-│   ↳ FieldwiseDiff       (snapshot diff)                │
 │   ↳ LayeredAlertPolicy  (4-tier and hysteresis)        │
 │   ↳ DefaultHintScorer   (intelligence::MultiSignal)    │
 │   ↳ LoadAwareCadence    (load-ratio backoff)           │
@@ -415,7 +414,7 @@ the matching signal in the snapshot:
 
 ## Roadmap
 
-- Production tick producer using `analyze::tokens::count_tokens_attributed`
+- Production tick producer using `analyze::tokens::count_tokens`
   against real discovery output, covering MCP and conversation tokens
   as well as `--skill-dir` skills.
 - Per-tier configurable thresholds (community evidence supports

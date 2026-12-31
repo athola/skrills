@@ -12,21 +12,20 @@
 //! - MCP servers: Stored in `mcp-config.json` (NOT in `config.json`)
 //! - Preferences: Stored in `config.json`, must preserve security fields
 //! - Skills: Same format as Codex (`skills/<name>/SKILL.md`)
-//! - Commands: NOT synced - Copilot prompts (detailed instruction files) are
-//!   conceptually different from Claude commands/Codex prompts (quick atomic shortcuts)
+//! - Commands: Stored as prompt files (`prompts/<name>.prompt.md`)
 //! - No config.toml feature flag management
 
 mod agents;
 mod commands;
 mod mcp;
 mod paths;
-mod preferences;
 mod skills;
 mod utils;
 
 #[cfg(test)]
 mod tests;
 
+use super::json_config;
 use super::traits::{AgentAdapter, FieldSupport};
 use crate::common::{Command, McpServer, Preferences};
 use crate::report::WriteReport;
@@ -134,7 +133,7 @@ impl AgentAdapter for CopilotAdapter {
     }
 
     fn read_preferences(&self) -> Result<Preferences> {
-        preferences::read_preferences(&self.root)
+        json_config::read_preferences(&paths::config_path(&self.root))
     }
 
     fn read_skills(&self) -> Result<Vec<Command>> {
@@ -153,25 +152,29 @@ impl AgentAdapter for CopilotAdapter {
 
     fn write_preferences(&self, prefs: &Preferences) -> Result<WriteReport> {
         crate::adapters::utils::ensure_not_engaged(self.kill_switch.as_ref())?;
-        preferences::write_preferences(&self.root, prefs)
+        // Only `model` is set; every other key (`trusted_folders`,
+        // `allowed_urls`, `denied_urls`, ...) is preserved.
+        json_config::write_model(&paths::config_path(&self.root), prefs.model.as_deref())
     }
 
     fn write_skills(&self, skills: &[Command]) -> Result<WriteReport> {
         crate::adapters::utils::ensure_not_engaged(self.kill_switch.as_ref())?;
-        skills::write_skills(&self.root, skills)
+        crate::adapters::utils::write_skill_dirs(&paths::skills_dir(&self.root), skills)
     }
 
     fn read_hooks(&self) -> Result<Vec<Command>> {
-        agents::read_hooks(&self.root)
+        // Copilot does not support hooks
+        Ok(Vec::new())
     }
 
     fn read_agents(&self) -> Result<Vec<Command>> {
         agents::read_agents(&self.root)
     }
 
-    fn write_hooks(&self, hooks: &[Command]) -> Result<WriteReport> {
+    fn write_hooks(&self, _hooks: &[Command]) -> Result<WriteReport> {
         crate::adapters::utils::ensure_not_engaged(self.kill_switch.as_ref())?;
-        agents::write_hooks(&self.root, hooks)
+        // Copilot does not support hooks
+        Ok(WriteReport::default())
     }
 
     fn write_agents(&self, agents: &[Command]) -> Result<WriteReport> {

@@ -169,7 +169,6 @@ fn preferences_on_a_non_object_root_are_an_error_not_a_panic() {
     let tmp = TempDir::new().unwrap();
     let prefs = skrills_sync::common::Preferences {
         model: Some("sonnet".to_string()),
-        ..Default::default()
     };
     let path = tmp.path().join("copilot/config.json");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();

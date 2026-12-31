@@ -201,7 +201,6 @@ async fn given_skrills_server_with_subagents_when_executing_run_subagent_then_co
     let args = json!({
         "prompt": "ping",
         "backend": "codex",
-        "stream": false,
         "execution_mode": "api"
     });
     let result = peer
@@ -301,7 +300,6 @@ async fn given_server_with_multiple_backends_when_switching_default_then_routes_
     // Execute request without specifying backend (should use codex)
     let args = json!({
         "prompt": "test",
-        "stream": false,
         "execution_mode": "api"
     });
     let result = peer
@@ -371,6 +369,7 @@ async fn given_server_when_streaming_enabled_then_emits_events() -> anyhow::Resu
     let args = json!({
         "prompt": "stream",
         "backend": "codex",
+        // Not in the schema; clients that still send it must be served.
         "stream": true,
         "execution_mode": "api"
     });

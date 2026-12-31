@@ -17,7 +17,7 @@ use ratatui::prelude::*;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
-use skrills_snapshot::{ResearchQuota, WindowSnapshot};
+use skrills_snapshot::{format_token_count, ResearchQuota, WindowSnapshot};
 
 use super::focus::FocusTarget;
 use super::keymap::{bindings_for, BindingScope};
@@ -79,13 +79,9 @@ fn build_line<'a>(
     research_quota: Option<ResearchQuota>,
     budget_ceiling: u64,
 ) -> Line<'a> {
-    let cadence_label = cadence_label(state.current.as_deref());
+    let cadence_label = cadence_label(state.current());
     let token_label = token_label(state.token_total(), budget_ceiling);
-    let counts = state.alert_counts_by_tier();
-    let alerts_label = format!(
-        "W:{} C:{} A:{} S:{}",
-        counts.warning, counts.caution, counts.advisory, counts.status,
-    );
+    let alerts_label = state.alert_counts_by_tier().to_string();
     // Render `available/total` so the "quota: 7/10"
     // visual contract holds even though the newtype stores `used`.
     let quota_label = research_quota
@@ -185,14 +181,11 @@ fn cadence_label(snapshot: Option<&WindowSnapshot>) -> String {
 }
 
 fn token_label(total: u64, ceiling: u64) -> String {
-    fn fmt(n: u64) -> String {
-        if n >= 1_000 {
-            format!("{:.1}K", (n as f64) / 1_000.0)
-        } else {
-            n.to_string()
-        }
-    }
-    format!("{} / {}", fmt(total), fmt(ceiling))
+    format!(
+        "{} / {}",
+        format_token_count(total),
+        format_token_count(ceiling)
+    )
 }
 
 fn token_style(total: u64, ceiling: u64) -> Style {
@@ -219,9 +212,8 @@ mod tests {
     use ratatui::backend::TestBackend;
     use std::sync::Arc;
 
-    use skrills_snapshot::{
-        Alert, AlertBand, LoadSample, ResearchQuota, Severity, TokenLedger, WindowSnapshot,
-    };
+    use skrills_snapshot::{Alert, AlertBand, LoadSample, ResearchQuota, Severity, WindowSnapshot};
+    use skrills_test_utils::cold_window_fixtures::WindowSnapshotBuilder;
 
     fn snap_with(
         load: f64,
@@ -229,23 +221,16 @@ mod tests {
         tokens: u64,
         next_tick_ms: u64,
     ) -> Arc<WindowSnapshot> {
-        Arc::new(WindowSnapshot {
-            version: 1,
-            timestamp_ms: 0,
-            token_ledger: TokenLedger {
-                total: tokens,
-                ..Default::default()
-            },
-            alerts: vec![],
-            hints: vec![],
-            research_findings: vec![],
-            plugin_health: vec![],
-            load_sample: LoadSample {
-                loadavg_1min: load,
-                last_edit_age_ms: last_edit_ms,
-            },
-            next_tick_ms,
-        })
+        Arc::new(
+            WindowSnapshotBuilder::empty()
+                .with_total(tokens)
+                .with_load(LoadSample {
+                    loadavg_1min: load,
+                    last_edit_age_ms: last_edit_ms,
+                })
+                .with_next_tick_ms(next_tick_ms)
+                .build(),
+        )
     }
 
     #[test]
@@ -301,26 +286,16 @@ mod tests {
     #[test]
     fn alert_counts_appear_in_label() {
         let mut state = ColdWindowState::new();
-        let alert = Alert {
-            fingerprint: "w1".into(),
-            severity: Severity::Warning,
-            title: "t".into(),
-            message: "m".into(),
-            band: Some(AlertBand::new(0.0, 0.0, 1.0, 0.95).expect("test fixture")),
-            fired_at_ms: 0,
-            dwell_ticks: 1,
-        };
-        let snap = Arc::new(WindowSnapshot {
-            version: 1,
-            timestamp_ms: 0,
-            token_ledger: TokenLedger::default(),
-            alerts: vec![alert],
-            hints: vec![],
-            research_findings: vec![],
-            plugin_health: vec![],
-            load_sample: LoadSample::default(),
-            next_tick_ms: 2_000,
-        });
+        let alert = Alert::new("w1", Severity::Warning, "t", "m")
+            .expect("fingerprint is not empty")
+            .with_band(AlertBand::new(0.0, 0.0, 1.0, 0.95).expect("test fixture"))
+            .with_fired_at_ms(0)
+            .with_dwell_ticks(1);
+        let snap = Arc::new(
+            WindowSnapshotBuilder::empty()
+                .with_alerts(vec![alert])
+                .build(),
+        );
         state.ingest(snap);
         let s = StatusBar::render_to_string(&state, None, 100_000);
         assert!(s.contains("W:1"), "got: {s}");

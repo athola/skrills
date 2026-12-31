@@ -2,8 +2,11 @@
 //! directories. Runs the binary against a temp HOME holding copies under
 //! `~/.agents/skills` (where sync writes for Codex) and `~/.cursor/skills`.
 
+mod common;
+
+use common::skrills_cmd;
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::Output;
 
 fn skill(description: &str) -> String {
     format!("---\nname: alpha\ndescription: {description}\n---\n# Alpha\n\nBody.\n")
@@ -20,14 +23,10 @@ fn home_with(copies: &[(&str, &str)]) -> tempfile::TempDir {
 }
 
 fn skill_diff(home: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_skrills"))
+    skrills_cmd(home)
         .arg("skill-diff")
         .args(args)
         .current_dir(home)
-        .env("HOME", home)
-        .env_remove("XDG_CONFIG_HOME")
-        .env_remove("SKRILLS_SKILL_DIR")
-        .env_remove("SKRILLS_INCLUDE_CLAUDE")
         .output()
         .expect("spawn skrills")
 }
@@ -120,13 +119,10 @@ fn claude_skills_are_compared_only_when_included() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("SKRILLS_INCLUDE_CLAUDE=1"), "{stderr}");
 
-    let output = Command::new(env!("CARGO_BIN_EXE_skrills"))
+    let output = skrills_cmd(home.path())
         .args(["skill-diff", "alpha", "--format", "json"])
         .current_dir(home.path())
-        .env("HOME", home.path())
         .env("SKRILLS_INCLUDE_CLAUDE", "1")
-        .env_remove("XDG_CONFIG_HOME")
-        .env_remove("SKRILLS_SKILL_DIR")
         .output()
         .unwrap();
     let value = json(&output);

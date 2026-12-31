@@ -18,8 +18,8 @@
 //! | Notification        | *(no equivalent)*       |
 
 use super::paths::hooks_path;
-use crate::adapters::utils::hash_content;
-use crate::common::{Command, ContentFormat};
+use crate::adapters::utils::item_command;
+use crate::common::Command;
 use crate::report::{SkipReason, WriteReport};
 use crate::Result;
 use std::fs;
@@ -100,22 +100,12 @@ pub fn read_hooks(root: &Path) -> Result<Vec<Command>> {
             .collect();
         let entries_json = serde_json::to_string_pretty(&entries)?;
         let content_bytes = entries_json.into_bytes();
-        let hash = hash_content(&content_bytes);
 
         let name = cursor_to_claude_event(event_name)
             .map(|s| s.to_string())
             .unwrap_or_else(|| event_name.clone());
 
-        hooks.push(Command {
-            name,
-            content: content_bytes,
-            source_path: path.clone(),
-            modified,
-            hash,
-            modules: vec![],
-            content_format: ContentFormat::Json,
-            plugin_origin: None,
-        });
+        hooks.push(item_command(name, &path, content_bytes, modified));
     }
 
     hooks.sort_by(|a, b| a.name.cmp(&b.name));
@@ -485,7 +475,6 @@ mod tests {
             modified: std::time::SystemTime::UNIX_EPOCH,
             hash: "test".to_string(),
             modules: vec![],
-            content_format: ContentFormat::Json,
             plugin_origin: None,
         }];
 
@@ -506,7 +495,6 @@ mod tests {
             modified: std::time::SystemTime::UNIX_EPOCH,
             hash: "test".to_string(),
             modules: vec![],
-            content_format: ContentFormat::default(), // Markdown
             plugin_origin: None,
         }];
 
@@ -528,7 +516,6 @@ mod tests {
             modified: std::time::SystemTime::UNIX_EPOCH,
             hash: "test".to_string(),
             modules: vec![],
-            content_format: ContentFormat::Json,
             plugin_origin: None,
         }];
 
@@ -633,7 +620,6 @@ mod tests {
             modified: SystemTime::UNIX_EPOCH,
             hash: String::new(),
             modules: vec![],
-            content_format: ContentFormat::Json,
             plugin_origin: None,
         };
 
@@ -718,7 +704,6 @@ mod tests {
                 modified: std::time::SystemTime::UNIX_EPOCH,
                 hash: "test".to_string(),
                 modules: vec![],
-                content_format: ContentFormat::Json,
                 plugin_origin: None,
             },
             crate::common::Command {
@@ -728,7 +713,6 @@ mod tests {
                 modified: std::time::SystemTime::UNIX_EPOCH,
                 hash: "test".to_string(),
                 modules: vec![],
-                content_format: ContentFormat::Json,
                 plugin_origin: None,
             },
         ];
@@ -761,7 +745,6 @@ mod tests {
             modified: std::time::SystemTime::UNIX_EPOCH,
             hash: "test".to_string(),
             modules: vec![],
-            content_format: ContentFormat::Json,
             plugin_origin: None,
         }];
 
@@ -779,7 +762,6 @@ mod tests {
             modified: std::time::SystemTime::UNIX_EPOCH,
             hash: "test".to_string(),
             modules: vec![],
-            content_format: ContentFormat::Json,
             plugin_origin: None,
         }
     }

@@ -24,23 +24,6 @@ use super::focus::{
 };
 use super::state::ColdWindowState;
 
-/// Action returned by the pane after handling a keystroke.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AlertAction {
-    /// No state change.
-    NoOp,
-    /// User pressed master-ack; `cleared` non-warning alerts dismissed.
-    MasterAcked {
-        /// Number of CAUTION/ADVISORY/STATUS alerts dismissed.
-        cleared: usize,
-    },
-    /// User dismissed a single WARNING-tier alert by fingerprint.
-    WarningAcked {
-        /// Fingerprint of the dismissed warning.
-        fingerprint: String,
-    },
-}
-
 /// Stateless renderer and key handler for the alert pane.
 pub struct AlertPane;
 
@@ -127,13 +110,12 @@ impl AlertPane {
         Line::from(spans)
     }
 
-    /// Handle a keystroke; mutate state if relevant and return the action.
+    /// Handle a keystroke; mutate state if relevant.
     /// `selected` is the pane's cursor; it is clamped to the visible list.
-    pub fn handle_key(state: &mut ColdWindowState, key: KeyCode, selected: usize) -> AlertAction {
+    pub fn handle_key(state: &mut ColdWindowState, key: KeyCode, selected: usize) {
         match key {
             KeyCode::Char('A') => {
-                let cleared = state.master_ack();
-                AlertAction::MasterAcked { cleared }
+                state.master_ack();
             }
             KeyCode::Char('d') => {
                 // Dismiss the selected row, if it is a warning.
@@ -143,13 +125,10 @@ impl AlertPane {
                     .filter(|a| matches!(a.severity, Severity::Warning))
                     .map(|a| a.fingerprint.clone());
                 if let Some(fingerprint) = fingerprint {
-                    state.ack_warning(&fingerprint);
-                    AlertAction::WarningAcked { fingerprint }
-                } else {
-                    AlertAction::NoOp
+                    state.ack_warning(fingerprint.as_str());
                 }
             }
-            _ => AlertAction::NoOp,
+            _ => {}
         }
     }
 }
@@ -171,44 +150,38 @@ mod tests {
     use ratatui::backend::TestBackend;
     use std::sync::Arc;
 
-    use skrills_snapshot::{AlertBand, LoadSample, TokenLedger, WindowSnapshot};
+    use skrills_snapshot::{AlertBand, WindowSnapshot};
+    use skrills_test_utils::cold_window_fixtures::WindowSnapshotBuilder;
 
     fn alert(fingerprint: &str, severity: Severity) -> Alert {
-        Alert {
-            fingerprint: fingerprint.to_string(),
+        Alert::new(
+            fingerprint,
             severity,
-            title: format!("title-{fingerprint}"),
-            message: format!("message-{fingerprint}"),
-            band: Some(AlertBand::new(0.0, 0.0, 1.0, 0.95).expect("test fixture")),
-            fired_at_ms: 100,
-            dwell_ticks: 1,
-        }
+            format!("title-{fingerprint}"),
+            format!("message-{fingerprint}"),
+        )
+        .expect("fingerprint is not empty")
+        .with_band(AlertBand::new(0.0, 0.0, 1.0, 0.95).expect("test fixture"))
+        .with_fired_at_ms(100)
+        .with_dwell_ticks(1)
     }
 
     fn snap(alerts: Vec<Alert>) -> Arc<WindowSnapshot> {
-        Arc::new(WindowSnapshot {
-            version: 1,
-            timestamp_ms: 0,
-            token_ledger: TokenLedger::default(),
-            alerts,
-            hints: vec![],
-            research_findings: vec![],
-            plugin_health: vec![],
-            load_sample: LoadSample::default(),
-            next_tick_ms: 2_000,
-        })
+        Arc::new(WindowSnapshotBuilder::empty().with_alerts(alerts).build())
     }
 
     #[test]
-    fn master_ack_keystroke_returns_cleared_count() {
+    fn master_ack_keystroke_hides_all_but_warnings() {
         let mut state = ColdWindowState::new();
         state.ingest(snap(vec![
             alert("c1", Severity::Caution),
             alert("a1", Severity::Advisory),
             alert("w1", Severity::Warning),
         ]));
-        let action = AlertPane::handle_key(&mut state, KeyCode::Char('A'), 0);
-        assert_eq!(action, AlertAction::MasterAcked { cleared: 2 });
+        AlertPane::handle_key(&mut state, KeyCode::Char('A'), 0);
+        let visible = state.visible_alerts();
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].fingerprint, "w1");
     }
 
     #[test]
@@ -218,29 +191,28 @@ mod tests {
             alert("w1", Severity::Warning),
             alert("w2", Severity::Warning),
         ]));
-        let action = AlertPane::handle_key(&mut state, KeyCode::Char('d'), 0);
-        match action {
-            AlertAction::WarningAcked { fingerprint } => {
-                assert!(state.acked_warnings.contains(&fingerprint));
-            }
-            other => panic!("expected WarningAcked, got {other:?}"),
-        }
+        AlertPane::handle_key(&mut state, KeyCode::Char('d'), 0);
+        let visible = state.visible_alerts();
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].fingerprint, "w2");
     }
 
     #[test]
     fn dismiss_with_no_warnings_is_noop() {
         let mut state = ColdWindowState::new();
         state.ingest(snap(vec![alert("c1", Severity::Caution)]));
-        let action = AlertPane::handle_key(&mut state, KeyCode::Char('d'), 0);
-        assert_eq!(action, AlertAction::NoOp);
+        AlertPane::handle_key(&mut state, KeyCode::Char('d'), 0);
+        assert!(state.acked_warnings().is_empty());
+        assert_eq!(state.visible_alerts().len(), 1);
     }
 
     #[test]
     fn unrelated_keystroke_is_noop() {
         let mut state = ColdWindowState::new();
         state.ingest(snap(vec![alert("w1", Severity::Warning)]));
-        let action = AlertPane::handle_key(&mut state, KeyCode::Char('q'), 0);
-        assert_eq!(action, AlertAction::NoOp);
+        AlertPane::handle_key(&mut state, KeyCode::Char('q'), 0);
+        assert!(state.acked_warnings().is_empty());
+        assert_eq!(state.visible_alerts().len(), 1);
     }
 
     #[test]
@@ -303,15 +275,16 @@ mod tests {
         let backend = TestBackend::new(30, 5);
         let mut terminal = Terminal::new(backend).unwrap();
         let mut state = ColdWindowState::new();
-        state.ingest(snap(vec![Alert {
-            fingerprint: "x".into(),
-            severity: Severity::Warning,
-            title: "this title is very long indeed".into(),
-            message: "m".into(),
-            band: Some(AlertBand::new(0.0, 0.0, 1.0, 0.95).expect("test")),
-            fired_at_ms: 0,
-            dwell_ticks: 1,
-        }]));
+        state.ingest(snap(vec![Alert::new(
+            "x",
+            Severity::Warning,
+            "this title is very long indeed",
+            "m",
+        )
+        .expect("fingerprint is not empty")
+        .with_band(AlertBand::new(0.0, 0.0, 1.0, 0.95).expect("test"))
+        .with_fired_at_ms(0)
+        .with_dwell_ticks(1)]));
         terminal
             .draw(|f| AlertPane::render(&state, f, f.area(), false, None))
             .unwrap();
@@ -336,15 +309,15 @@ mod tests {
         let backend = TestBackend::new(60, 5);
         let mut terminal = Terminal::new(backend).unwrap();
         let mut state = ColdWindowState::new();
-        state.ingest(snap(vec![Alert {
-            fingerprint: "z".into(),
-            severity: Severity::Advisory,
-            title: "short".into(),
-            message: "this message is long enough to overflow the available space indeed".into(),
-            band: None,
-            fired_at_ms: 0,
-            dwell_ticks: 1,
-        }]));
+        state.ingest(snap(vec![Alert::new(
+            "z",
+            Severity::Advisory,
+            "short",
+            "this message is long enough to overflow the available space indeed",
+        )
+        .expect("fingerprint is not empty")
+        .with_fired_at_ms(0)
+        .with_dwell_ticks(1)]));
         terminal
             .draw(|f| AlertPane::render(&state, f, f.area(), false, None))
             .unwrap();
@@ -371,15 +344,10 @@ mod tests {
         let backend = TestBackend::new(40, 5);
         let mut terminal = Terminal::new(backend).unwrap();
         let mut state = ColdWindowState::new();
-        state.ingest(snap(vec![Alert {
-            fingerprint: "y".into(),
-            severity: Severity::Status,
-            title: "AB".into(),
-            message: "CD".into(),
-            band: None,
-            fired_at_ms: 0,
-            dwell_ticks: 1,
-        }]));
+        state.ingest(snap(vec![Alert::new("y", Severity::Status, "AB", "CD")
+            .expect("fingerprint is not empty")
+            .with_fired_at_ms(0)
+            .with_dwell_ticks(1)]));
         terminal
             .draw(|f| AlertPane::render(&state, f, f.area(), false, None))
             .unwrap();

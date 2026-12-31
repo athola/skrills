@@ -182,7 +182,8 @@ pub fn print_watch_summary(results: &[ValidationResult]) {
     );
 }
 
-/// Runs the watch loop, blocking until Ctrl+C or the watcher is dropped.
+/// Runs the watch loop until the process is stopped (Ctrl+C) or the watcher
+/// is dropped.
 ///
 /// On each batch of file changes (debounced), revalidates affected SKILL.md
 /// files and prints results inline.
@@ -214,161 +215,55 @@ pub fn run_watch_loop(config: &WatchConfig) -> Result<()> {
     );
     println!("Press Ctrl+C to stop.\n");
 
-    // Install Ctrl+C handler
-    let (stop_tx, stop_rx) = mpsc::channel::<()>();
-    ctrlc_channel(&stop_tx);
-
-    loop {
-        // Check for Ctrl+C between iterations
-        if stop_rx.try_recv().is_ok() {
-            break;
+    while let Some(batch) = next_batch(&rx, debounce) {
+        for problem in &batch.problems {
+            println!(
+                "  \x1b[33mWARNING\x1b[0m {problem}; a change may have been missed, so save the file again or run `skrills validate`"
+            );
+        }
+        let (results, unreadable) =
+            validate_changed(&batch.changed, config.target, config.errors_only);
+        for message in &unreadable {
+            println!("  \x1b[31mERROR\x1b[0m {message}");
         }
 
-        // Wait for file changes (with periodic check for Ctrl+C)
-        match collect_debounced_paths_interruptible(&rx, &stop_rx, debounce) {
-            WatchEvent::Changed(batch) => {
-                for problem in &batch.problems {
-                    println!(
-                        "  \x1b[33mWARNING\x1b[0m {problem}; a change may have been missed, so save the file again or run `skrills validate`"
-                    );
-                }
-                let (results, unreadable) =
-                    validate_changed(&batch.changed, config.target, config.errors_only);
-                for message in &unreadable {
-                    println!("  \x1b[31mERROR\x1b[0m {message}");
-                }
-
-                if !results.is_empty() {
-                    println!(
-                        "\x1b[1m[{}] Revalidating {} file{}...\x1b[0m",
-                        chrono_now(),
-                        results.len(),
-                        if results.len() == 1 { "" } else { "s" }
-                    );
-                    for result in &results {
-                        print_result(result);
-                    }
-                    print_watch_summary(&results);
-                    println!();
-                }
+        if !results.is_empty() {
+            println!(
+                "\x1b[1m[{}] Revalidating {} file{}...\x1b[0m",
+                chrono_now(),
+                results.len(),
+                if results.len() == 1 { "" } else { "s" }
+            );
+            for result in &results {
+                print_result(result);
             }
-            WatchEvent::Stop => break,
+            print_watch_summary(&results);
+            println!();
         }
     }
-
-    // Explicit drop to stop the watcher before exiting
-    drop(watcher);
-    println!("\nWatch mode stopped.");
     Ok(())
 }
 
-/// Result from the interruptible watch.
-enum WatchEvent {
-    /// The watcher reported file changes or problems.
-    Changed(Batch),
-    /// Stop signal received (Ctrl+C).
-    Stop,
-}
-
-/// Waits for file changes or a stop signal, whichever comes first.
-fn collect_debounced_paths_interruptible(
+/// Waits for a change and gathers what follows it within `debounce`, or
+/// returns `None` once the watcher is gone.
+fn next_batch(
     rx: &mpsc::Receiver<notify::Result<notify::Event>>,
-    stop_rx: &mpsc::Receiver<()>,
     debounce: Duration,
-) -> WatchEvent {
-    // Poll both channels with a timeout so we can check for Ctrl+C
+) -> Option<Batch> {
+    let mut batch = Batch::default();
+    batch.add(rx.recv().ok()?);
+    let deadline = Instant::now() + debounce;
     loop {
-        // Check stop signal
-        if stop_rx.try_recv().is_ok() {
-            return WatchEvent::Stop;
+        // Events that never pause must not hold the batch back.
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Some(batch);
         }
-
-        // Try to get a file event with a short timeout
-        match rx.recv_timeout(Duration::from_millis(100)) {
-            Ok(first) => {
-                let mut batch = Batch::default();
-                batch.add(first);
-
-                // Drain additional events within the debounce window
-                let deadline = Instant::now() + debounce;
-                loop {
-                    if stop_rx.try_recv().is_ok() {
-                        return WatchEvent::Stop;
-                    }
-                    let remaining = deadline.saturating_duration_since(Instant::now());
-                    if remaining.is_zero() {
-                        break;
-                    }
-                    match rx.recv_timeout(remaining.min(Duration::from_millis(100))) {
-                        Ok(event) => batch.add(event),
-                        Err(mpsc::RecvTimeoutError::Timeout) => {
-                            if Instant::now() >= deadline {
-                                break;
-                            }
-                        }
-                        Err(mpsc::RecvTimeoutError::Disconnected) => {
-                            return WatchEvent::Stop;
-                        }
-                    }
-                }
-
-                return WatchEvent::Changed(batch);
-            }
-            Err(mpsc::RecvTimeoutError::Timeout) => continue,
-            Err(mpsc::RecvTimeoutError::Disconnected) => return WatchEvent::Stop,
+        match rx.recv_timeout(remaining) {
+            Ok(event) => batch.add(event),
+            Err(mpsc::RecvTimeoutError::Timeout) => return Some(batch),
+            Err(mpsc::RecvTimeoutError::Disconnected) => return None,
         }
-    }
-}
-
-/// Sets up a Ctrl+C handler that sends on the given channel.
-///
-/// # Safety
-///
-/// The one `unsafe` block installs a SIGINT handler with `libc::signal`. See
-/// the `SAFETY:` comment on the block for the invariant it relies on.
-/// `signal` is process-global, so a call replaces any SIGINT handler installed
-/// earlier in the process; [`run_watch_loop`] is the only caller.
-#[allow(unsafe_code)]
-fn ctrlc_channel(tx: &mpsc::Sender<()>) {
-    #[cfg(unix)]
-    {
-        let tx = tx.clone();
-        let _ = std::thread::spawn(move || {
-            use std::sync::atomic::{AtomicBool, Ordering};
-            static SIGNALED: AtomicBool = AtomicBool::new(false);
-
-            // SAFETY: `sigint_handler` is an `extern "C" fn` whose only action
-            // is a store to a `static AtomicBool`. An atomic store is
-            // async-signal-safe: it does not allocate, lock, or touch state the
-            // interrupted thread could be holding. The channel send happens on
-            // this polling thread, never inside the handler.
-            unsafe {
-                libc::signal(
-                    libc::SIGINT,
-                    sigint_handler as *const () as libc::sighandler_t,
-                );
-            }
-
-            extern "C" fn sigint_handler(_: libc::c_int) {
-                SIGNALED.store(true, std::sync::atomic::Ordering::SeqCst);
-            }
-
-            loop {
-                std::thread::sleep(Duration::from_millis(100));
-                if SIGNALED.load(Ordering::SeqCst) {
-                    let _ = tx.send(());
-                    break;
-                }
-            }
-        });
-    }
-
-    #[cfg(not(unix))]
-    {
-        // On non-unix the watcher channel closing terminates the loop;
-        // no signal plumbing is wired (yet). The `tx` argument is
-        // intentionally unused on this path.
-        let _ = tx;
     }
 }
 
@@ -460,11 +355,7 @@ mod tests {
         rx: &mpsc::Receiver<notify::Result<notify::Event>>,
         debounce: Duration,
     ) -> Option<HashSet<PathBuf>> {
-        let (_stop_tx, stop_rx) = mpsc::channel();
-        match collect_debounced_paths_interruptible(rx, &stop_rx, debounce) {
-            WatchEvent::Changed(batch) => Some(batch.changed),
-            WatchEvent::Stop => None,
-        }
+        next_batch(rx, debounce).map(|batch| batch.changed)
     }
 
     #[test]
@@ -473,17 +364,6 @@ mod tests {
         drop(tx);
 
         assert!(collect(&rx, Duration::from_millis(50)).is_none());
-    }
-
-    #[test]
-    fn a_stop_signal_ends_the_wait() {
-        let (_tx, rx) = mpsc::channel::<notify::Result<notify::Event>>();
-        let (stop_tx, stop_rx) = mpsc::channel();
-        stop_tx.send(()).unwrap();
-
-        let event = collect_debounced_paths_interruptible(&rx, &stop_rx, Duration::from_millis(50));
-
-        assert!(matches!(event, WatchEvent::Stop));
     }
 
     #[test]
@@ -635,7 +515,6 @@ mod tests {
     #[test]
     fn watcher_errors_are_kept_beside_the_changes() {
         let (tx, rx) = mpsc::channel();
-        let (_stop_tx, stop_rx) = mpsc::channel::<()>();
         tx.send(Err(notify::Error::generic("first"))).unwrap();
         tx.send(changed_event("/a/SKILL.md")).unwrap();
         for _ in 0..2 {
@@ -647,11 +526,8 @@ mod tests {
         ))
         .unwrap();
 
-        let WatchEvent::Changed(batch) =
-            collect_debounced_paths_interruptible(&rx, &stop_rx, Duration::from_millis(150))
-        else {
-            panic!("a watcher error stopped the loop");
-        };
+        let batch = next_batch(&rx, Duration::from_millis(150))
+            .expect("a watcher error must not stop the loop");
 
         assert_eq!(
             batch.changed,

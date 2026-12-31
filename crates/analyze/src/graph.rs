@@ -75,14 +75,6 @@ impl RelationshipGraph {
         self.reverse_edges.entry(to).or_default().insert(from);
     }
 
-    /// Add multiple dependencies for a skill at once.
-    pub fn add_dependencies(&mut self, from_uri: impl Into<String>, to_uris: Vec<String>) {
-        let from = from_uri.into();
-        for to in to_uris {
-            self.add_dependency(from.clone(), to);
-        }
-    }
-
     /// Get direct dependencies of a skill.
     ///
     /// Returns an empty set if the skill is not in the graph.
@@ -201,32 +193,6 @@ impl RelationshipGraph {
     pub fn is_empty(&self) -> bool {
         self.edges.is_empty()
     }
-
-    /// Detect if there's a cycle involving the given skill: whether it
-    /// can reach itself. A cycle elsewhere in its dependencies does not
-    /// count. Iterative, so a long chain from a deserialized graph cannot
-    /// overflow the stack.
-    #[must_use]
-    pub fn has_cycle(&self, uri: &str) -> bool {
-        let mut visited: HashSet<&str> = HashSet::new();
-        let mut stack: Vec<&str> = self
-            .edges
-            .get(uri)
-            .map(|deps| deps.iter().map(String::as_str).collect())
-            .unwrap_or_default();
-        while let Some(current) = stack.pop() {
-            if current == uri {
-                return true;
-            }
-            if !visited.insert(current) {
-                continue;
-            }
-            if let Some(deps) = self.edges.get(current) {
-                stack.extend(deps.iter().map(String::as_str));
-            }
-        }
-        false
-    }
 }
 
 /// A set's members in sorted order, for deterministic traversal.
@@ -256,7 +222,9 @@ mod tests {
         // first, with each node's neighbours in sorted order.
         let mut graph = RelationshipGraph::new();
         let direct: Vec<String> = (0..12).map(|i| format!("d{i:02}")).collect();
-        graph.add_dependencies("root", direct.clone());
+        for dep in &direct {
+            graph.add_dependency("root", dep);
+        }
         graph.add_dependency("d05", "z-deep");
         graph.add_dependency("d00", "y-deep");
         let mut expected = direct;
@@ -283,23 +251,6 @@ mod tests {
         assert_eq!(graph.len(), 2);
         let deps = graph.dependencies("skill://skrills/user/a");
         assert!(deps.contains("skill://skrills/user/b"));
-    }
-
-    #[test]
-    fn test_add_dependencies_multiple() {
-        let mut graph = RelationshipGraph::new();
-        graph.add_dependencies(
-            "skill://skrills/user/a",
-            vec![
-                "skill://skrills/user/b".to_string(),
-                "skill://skrills/user/c".to_string(),
-            ],
-        );
-
-        let deps = graph.dependencies("skill://skrills/user/a");
-        assert_eq!(deps.len(), 2);
-        assert!(deps.contains("skill://skrills/user/b"));
-        assert!(deps.contains("skill://skrills/user/c"));
     }
 
     #[test]
@@ -358,10 +309,10 @@ mod tests {
     }
 
     /// M285: a skill is never its own dependency, a cycle elsewhere in
-    /// its closure does not count as one involving it, and a long chain
-    /// does not overflow the stack.
+    /// its closure is resolved once, and a long chain does not overflow
+    /// the stack.
     #[test]
-    fn resolve_and_has_cycle_are_about_the_root_itself() {
+    fn resolve_handles_cycles_and_long_chains() {
         let mut graph = RelationshipGraph::new();
         graph.add_dependency("a", "b");
         graph.add_dependency("b", "a");
@@ -371,14 +322,13 @@ mod tests {
         graph.add_dependency("a", "b");
         graph.add_dependency("b", "c");
         graph.add_dependency("c", "b");
-        assert!(!graph.has_cycle("a"));
-        assert!(graph.has_cycle("b"));
+        assert_eq!(graph.resolve("a"), ["b", "c"]);
 
         let mut chain = RelationshipGraph::new();
         for i in 0..200_000 {
             chain.add_dependency(format!("n{i}"), format!("n{}", i + 1));
         }
-        assert!(!chain.has_cycle("n0"));
+        assert_eq!(chain.resolve("n0").len(), 200_000);
     }
 
     #[test]
@@ -405,31 +355,6 @@ mod tests {
         assert_eq!(dependents.len(), 2);
         assert!(dependents.contains(&"skill://skrills/user/a".to_string()));
         assert!(dependents.contains(&"skill://skrills/user/b".to_string()));
-    }
-
-    #[test]
-    fn test_has_cycle_detection() {
-        let mut graph = RelationshipGraph::new();
-        // A → B → C → A (cycle)
-        graph.add_dependency("skill://skrills/user/a", "skill://skrills/user/b");
-        graph.add_dependency("skill://skrills/user/b", "skill://skrills/user/c");
-        graph.add_dependency("skill://skrills/user/c", "skill://skrills/user/a");
-
-        assert!(graph.has_cycle("skill://skrills/user/a"));
-        assert!(graph.has_cycle("skill://skrills/user/b"));
-        assert!(graph.has_cycle("skill://skrills/user/c"));
-    }
-
-    #[test]
-    fn test_no_cycle_detection() {
-        let mut graph = RelationshipGraph::new();
-        // A → B → C (no cycle)
-        graph.add_dependency("skill://skrills/user/a", "skill://skrills/user/b");
-        graph.add_dependency("skill://skrills/user/b", "skill://skrills/user/c");
-
-        assert!(!graph.has_cycle("skill://skrills/user/a"));
-        assert!(!graph.has_cycle("skill://skrills/user/b"));
-        assert!(!graph.has_cycle("skill://skrills/user/c"));
     }
 
     #[test]

@@ -270,8 +270,8 @@ jq -r '.skills[].path' ~/.codex/skills-cache.json
 # Or enumerate from disk
 find ~/.codex/skills -name SKILL.md -type f
 
-# Sync agents from external sources
-skrills sync-agents --path <agent-manifest>
+# Refresh the skill and agent sections of AGENTS.md
+skrills sync-agents
 
 # View skill discovery diagnostics
 skrills doctor
@@ -303,13 +303,11 @@ They may include punctuation such as `:` for namespacing (for example, `pensive:
 When parsing a rendered "skills list" (session headers, logs, etc.), do **not** split on `:` to extract the
 name or description. Prefer extracting the `(file: …/SKILL.md)` path or reading the frontmatter directly.
 
-### Agent Registration
+### Agent Discovery
 
-Agents can be registered via:
-
-1. **Manifest files**: YAML/TOML files defining agent specifications
-2. **Plugin agents**: Discovered from installed plugins
-3. **Sync command**: `skrills sync-agents` to sync from external sources
+Agents are markdown files discovered in each client's agents folder and in
+installed plugins. `skrills sync-agents` lists them in `AGENTS.md`; `--path`
+names the file to write.
 
 For detailed configuration options, see `book/src/runtime-tuning.md` and `book/src/cli.md`.
 
@@ -326,7 +324,7 @@ For detailed configuration options, see `book/src/runtime-tuning.md` and `book/s
 <!-- available_agents:start -->
 <!-- Agents discovered dynamically. Total: 291 agents. -->
 <!-- Use CLI commands for current agent inventory:
-     skrills sync-agents       - Sync agents from external sources
+     skrills sync-agents       - Refresh this section
      skrills doctor            - View agent discovery diagnostics
 -->
 <!-- available_agents:end -->
