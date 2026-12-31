@@ -563,7 +563,7 @@ skrills create-skill my-new-skill --template debugging --target codex
 
 The built-in templates are `debugging`, `code-review`, `testing`, `documentation`, and `refactoring`. They are compiled into the binary, so `--template` makes no network or LLM call. Each run renders `name` and `description` frontmatter plus the template body, then checks the result against the target's validator before writing (Cursor has no validator of its own and is checked against all three). Without `--target-dir` the skill goes to `~/.claude/skills`, `~/.agents/skills` (Codex), `~/.copilot/skills` (or `$COPILOT_HOME/skills`), or `~/.cursor/skills`. Like the other methods, it refuses to replace an existing `SKILL.md`. An unknown template name fails and lists the valid names.
 
-`--method empirical` is not implemented: it reads Claude Code session history, reports how many events it found, and creates no skill. Use `llm` or `both` instead.
+`--method empirical` is not implemented: it fails and creates no skill. Use `llm` or `both` instead.
 
 ### search-skills-github
 

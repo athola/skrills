@@ -12,7 +12,7 @@
 //! - `P` toggle pin on the selected hint (by URI).
 //!
 //! Pinned hints sort to the top of the visible list regardless of
-//! their score (matching the `MultiSignalScorer` ranking behavior).
+//! their score.
 
 use std::collections::HashSet;
 use std::io::Write as _;

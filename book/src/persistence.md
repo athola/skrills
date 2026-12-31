@@ -96,7 +96,7 @@ The next `skrills serve --http` reads the transcripts that are still on disk and
 
 ### Prompt Text
 
-Prompt text is saved in two places: subagent runs keep their prompt and output in `~/.codex/subagents/runs.json`, and the [analytics cache](#analytics-cache) keeps Claude and Codex command history and keywords from prompts. Both files are readable only by their owner on Unix.
+Subagent runs keep their prompt and output in `~/.codex/subagents/runs.json`. The [analytics cache](#analytics-cache) holds how often and when each skill was used, and no prompt text. A cache saved by skrills 0.10 or earlier also holds command history until it is saved again or deleted. Both files are readable only by their owner on Unix.
 
 ### Subagent Configuration
 

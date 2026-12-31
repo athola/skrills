@@ -5,7 +5,7 @@
 //! skill gap detection, and skill creation capabilities.
 
 use crate::handler::{bool_arg, invalid_params, run_blocking};
-use crate::mcp_result::{tool_err, tool_ok, tool_result};
+use crate::mcp_result::{tool_ok, tool_result};
 use anyhow::{anyhow, Result};
 use rmcp::model::{CallToolResult, ContentBlock};
 use serde_json::{json, Map as JsonMap, Value};
@@ -48,7 +48,7 @@ impl SkillService {
     ) -> Result<CallToolResult> {
         use crate::metrics_types::RecommendationRelationship;
         use skrills_analyze::analyze_skill;
-        use skrills_intelligence::recommend::{RecommendationScorer, Scorer};
+        use skrills_intelligence::recommend::RecommendationScorer;
         use skrills_intelligence::{analyze_project, build_analytics, RecommendationSignal};
 
         let uri = args.get("uri").and_then(|v| v.as_str());
@@ -491,9 +491,7 @@ impl SkillService {
         args: JsonMap<String, Value>,
         policy: TargetDirPolicy,
     ) -> Result<CallToolResult> {
-        use skrills_intelligence::{
-            analyze_project, generate_skill_with_llm, CreateSkillRequest, CreationMethod,
-        };
+        use skrills_intelligence::{analyze_project, generate_skill_with_llm, CreationMethod};
 
         let name = args
             .get("name")
@@ -532,8 +530,8 @@ impl SkillService {
             .unwrap_or("both");
         let target_dir = args.get("target_dir").and_then(|v| v.as_str());
         let dry_run = bool_arg(Some(&args), "dry_run")?;
-        // Path resolution, the project walk and session parsing below are
-        // blocking file I/O; only the GitHub and LLM calls are awaited.
+        // Path resolution and the project walk below are blocking file I/O;
+        // only the GitHub and LLM calls are awaited.
         let project_dir = match args.get("project_dir").and_then(|v| v.as_str()) {
             Some(dir) => run_blocking(|| self.client_project_dir(Some(dir), "create_skill"))?,
             None => None,
@@ -550,21 +548,9 @@ impl SkillService {
             run_blocking(|| ensure_within_roots(&expanded, &self.writable_skill_roots()))?;
         }
 
-        // Build request with optional project context
-        let mut request = CreateSkillRequest::new(name, description);
-        request.method = method.clone();
-        request.dry_run = dry_run;
-
-        if let Some(dir) = target_dir {
-            request = request.with_target_dir(dir);
-        }
-
-        // Add project context if available
-        if let Some(dir) = project_dir {
-            if let Ok(profile) = run_blocking(|| analyze_project(&dir)) {
-                request = request.with_context(profile);
-            }
-        }
+        // An unreadable project informs nothing; the skill is still generated.
+        let project_context =
+            project_dir.and_then(|dir| run_blocking(|| analyze_project(&dir)).ok());
 
         let mut github_results = Vec::new();
         let mut github_notice: Option<String> = None;
@@ -598,93 +584,18 @@ impl SkillService {
                 "LLM generation skipped: offline mode ({source}), and it needs the network"
             ));
         } else if method == CreationMethod::LLMGenerate || method == CreationMethod::Both {
-            match generate_skill_with_llm(&request).await {
-                Ok(result) => {
-                    if result.success {
-                        llm_content = result.content;
-                    } else if let Some(err) = result.error {
-                        errors.push(format!("LLM generation failed: {}", err));
-                    }
-                }
-                Err(e) => {
-                    errors.push(format!("LLM generation error: {}", e));
-                }
+            match generate_skill_with_llm(name, description, project_context.as_ref()).await {
+                Ok(content) => llm_content = Some(content),
+                Err(e) => errors.push(format!("LLM generation failed: {e}")),
             }
         }
 
-        // Empirical generation from session patterns
         if method == CreationMethod::Empirical {
-            use skrills_intelligence::parse_claude_sessions;
-
-            // Try to load session data from Claude projects directory
-            let claude_projects = match skrills_state::home_dir() {
-                Ok(home) => home.join(".claude").join("projects"),
-                Err(e) => {
-                    let error_msg = format!(
-                        "Could not determine home directory: {}. \
-                         Use --method llm or --method both instead.",
-                        e
-                    );
-                    errors.push(error_msg.clone());
-                    return Ok(tool_err(
-                        vec![ContentBlock::text(error_msg)],
-                        Some(json!({
-                            "success": false,
-                            "method": method_str,
-                            "name": name,
-                            "errors": errors,
-                        })),
-                    ));
-                }
-            };
-
-            if claude_projects.exists() {
-                match run_blocking(|| parse_claude_sessions(&claude_projects)) {
-                    Ok(events) if events.len() >= 10 => {
-                        // Empirical generation needs tool sequences and file
-                        // accesses; the session parsers only yield skill uses.
-                        // Nothing is generated on this path, so report it as
-                        // not done rather than as a success.
-                        let preview_msg = format!(
-                            "Found {} session events, but empirical skill generation \
-                             is not implemented yet; no skill was created. Use \
-                             --method llm or --method both.",
-                            events.len()
-                        );
-                        return Ok(tool_err(
-                            vec![ContentBlock::text(&preview_msg)],
-                            Some(json!({
-                                "success": false,
-                                "method": method_str,
-                                "name": name,
-                                "dry_run": dry_run,
-                                "preview": true,
-                                "session_events": events.len(),
-                                "message": preview_msg,
-                            })),
-                        ));
-                    }
-                    Ok(events) => {
-                        errors.push(format!(
-                            "Found {} session events, but empirical generation requires \
-                             at least 10 sessions with detailed behavioral data. \
-                             Use Claude Code more to build up patterns, or use \
-                             --method llm or --method both.",
-                            events.len()
-                        ));
-                    }
-                    Err(e) => {
-                        errors.push(format!("Failed to parse session history: {}", e));
-                    }
-                }
-            } else {
-                errors.push(format!(
-                    "Session history directory not found: {}. \
-                     Use Claude Code to build up behavioral patterns, or use \
-                     --method llm or --method both.",
-                    claude_projects.display()
-                ));
-            }
+            errors.push(
+                "empirical skill generation is not implemented; \
+                 use --method llm or --method both"
+                    .to_string(),
+            );
         }
 
         let has_github = !github_results.is_empty();

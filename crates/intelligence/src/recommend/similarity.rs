@@ -173,20 +173,6 @@ pub fn find_similar_skills<'a>(
     matches
 }
 
-/// Check if a query has high similarity to any skill.
-///
-/// Returns true if the query matches any skill above the threshold.
-pub fn has_similar_skill<'a>(
-    query: &str,
-    skills: impl IntoIterator<Item = SkillInfo<'a>>,
-    threshold: f64,
-) -> bool {
-    skills.into_iter().any(|skill| {
-        let (score, _) = match_skill(query, skill.name, skill.description);
-        score >= threshold
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -302,17 +288,6 @@ mod tests {
 
         let matches = find_similar_skills("completely-different", skills, 0.5);
         assert!(matches.is_empty());
-    }
-
-    #[test]
-    fn test_has_similar_skill() {
-        let skills = [SkillInfo {
-            uri: "skill://test/database",
-            name: "database",
-            description: None,
-        }];
-
-        assert!(has_similar_skill("databas", skills.iter().cloned(), 0.5));
     }
 
     // -------------------------------------------------------------------------
@@ -467,24 +442,6 @@ mod tests {
         let skills: Vec<SkillInfo> = vec![];
         let matches = find_similar_skills("anything", skills, 0.3);
         assert!(matches.is_empty());
-    }
-
-    #[test]
-    fn test_has_similar_skill_empty_skills() {
-        let skills: Vec<SkillInfo> = vec![];
-        assert!(!has_similar_skill("test", skills, 0.5));
-    }
-
-    #[test]
-    fn test_has_similar_skill_below_threshold() {
-        let skills = [SkillInfo {
-            uri: "skill://test/foo",
-            name: "foo",
-            description: None,
-        }];
-
-        // "bar" has low similarity to "foo"
-        assert!(!has_similar_skill("bar", skills.iter().cloned(), 0.8));
     }
 
     #[test]

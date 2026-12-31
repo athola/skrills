@@ -91,18 +91,6 @@ pub(crate) fn truncate_for_message(body: &str) -> String {
     }
 }
 
-/// True when `url` has the same scheme, host and port as `base`.
-pub(crate) fn same_origin(url: &reqwest::Url, base: &str) -> bool {
-    match reqwest::Url::parse(base) {
-        Ok(base) => {
-            url.scheme() == base.scheme()
-                && url.host_str() == base.host_str()
-                && url.port_or_known_default() == base.port_or_known_default()
-        }
-        Err(_) => false,
-    }
-}
-
 fn github_token() -> Option<String> {
     let raw = std::env::var("GITHUB_TOKEN").ok()?;
     let token = raw.trim();

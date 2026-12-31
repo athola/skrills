@@ -15,9 +15,6 @@ pub fn generate_explanation(signals: &[RecommendationSignal]) -> String {
             RecommendationSignal::Dependency => "Required dependency".to_string(),
             RecommendationSignal::Dependent => "Used by your skills".to_string(),
             RecommendationSignal::Sibling => "Related via shared dependencies".to_string(),
-            RecommendationSignal::CoUsed { count } => {
-                format!("Frequently used together ({} times)", count)
-            }
             RecommendationSignal::ProjectMatch { matched } => {
                 if matched.len() == 1 {
                     format!("Matches project technology: {}", matched[0])
@@ -35,13 +32,6 @@ pub fn generate_explanation(signals: &[RecommendationSignal]) -> String {
             }
             RecommendationSignal::HighQuality { score } => {
                 format!("High quality skill ({:.0}%)", score * 100.0)
-            }
-            RecommendationSignal::SimilarityMatch { query, similarity } => {
-                format!(
-                    "Similar to \"{}\" ({:.0}% match)",
-                    query,
-                    similarity * 100.0
-                )
             }
         };
         parts.push(part);
@@ -104,28 +94,6 @@ fn format_recency(timestamp: u64) -> String {
     }
 }
 
-/// Generate a summary of multiple recommendations.
-pub fn summarize_recommendations(count: usize, has_usage: bool, has_context: bool) -> String {
-    let mut parts = Vec::new();
-
-    let noun = if count == 1 {
-        "recommendation"
-    } else {
-        "recommendations"
-    };
-    parts.push(format!("Found {count} {noun}"));
-
-    if has_usage {
-        parts.push("including usage patterns".to_string());
-    }
-
-    if has_context {
-        parts.push("matched to project context".to_string());
-    }
-
-    parts.join(", ")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -146,11 +114,11 @@ mod tests {
     fn test_multiple_signals() {
         let signals = vec![
             RecommendationSignal::Dependency,
-            RecommendationSignal::CoUsed { count: 5 },
+            RecommendationSignal::HighQuality { score: 0.9 },
         ];
         let explanation = generate_explanation(&signals);
         assert!(explanation.contains("Required dependency"));
-        assert!(explanation.contains("Frequently used together (5 times)"));
+        assert!(explanation.contains("High quality skill (90%)"));
     }
 
     #[test]
@@ -191,18 +159,6 @@ mod tests {
     }
 
     #[test]
-    fn test_summarize() {
-        assert_eq!(
-            summarize_recommendations(5, true, true),
-            "Found 5 recommendations, including usage patterns, matched to project context"
-        );
-        assert_eq!(
-            summarize_recommendations(3, false, false),
-            "Found 3 recommendations"
-        );
-    }
-
-    #[test]
     fn format_recency_uses_years_for_very_old_usage() {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -232,14 +188,6 @@ mod tests {
         assert_eq!(
             format_recency((now - 10 * 86_400 - 60) * 1000),
             "Used 10 days ago"
-        );
-    }
-
-    #[test]
-    fn summary_uses_the_singular_for_one_recommendation() {
-        assert_eq!(
-            summarize_recommendations(1, false, false),
-            "Found 1 recommendation"
         );
     }
 

@@ -120,7 +120,7 @@ Naming CORS origins also switches on `Origin` validation for the MCP endpoint, s
 - **Sizes**: MCP request bodies over HTTP are limited to 4 MiB and live HTTP sessions to 64. Discovery reads only the first 64 KiB of a skill file larger than 1 MiB. These limits are fixed, and reading or validating a skill loads the whole file.
 
 #### Data Protection
-Subagent runs are saved with their prompt and output in `~/.codex/subagents/runs.json`. When analytics are persisted, `~/.skrills/analytics_cache.json` holds text from the Claude and Codex command history and keywords from prompts. Both files are readable only by their owner on Unix.
+Subagent runs are saved with their prompt and output in `~/.codex/subagents/runs.json`. When analytics are persisted, `~/.skrills/analytics_cache.json` holds how often and when each skill was used, and no prompt text. A cache saved by skrills 0.10 or earlier also holds command history until it is saved again or deleted. Both files are readable only by their owner on Unix.
 
 `~/.skrills/metrics.db` holds skill names, session IDs and load times, and no prompt text. Skill loads stay in it until you delete it. `skrills` sets no permissions on this file, so your umask decides who can read it. [Persistence](../book/src/persistence.md#usage-metrics) lists its contents and the other files `skrills` keeps.
 
@@ -155,7 +155,7 @@ There is no guaranteed response time.
 `skrills` has not been assessed against the OWASP Top 10, the CWE Top 25 or the NIST Cybersecurity Framework. The [threat model](threat-model.md) lists the threats that were considered and what is done about each.
 
 ### Data Privacy
-- `skrills` keeps its data on the machine it runs on. That includes personal data: subagent prompts and outputs, command history in the analytics cache, and which skills each session loaded.
+- `skrills` keeps its data on the machine it runs on. That includes personal data: subagent prompts and outputs, how often each skill is used, and which skills each session loaded.
 - `skrills` holds no compliance certification and has no audit trail that would serve as SOC 2 evidence; see [Audit Logging](audit-logging.md).
 
 **See**: [Compliance section in Audit Logging](audit-logging.md#compliance)

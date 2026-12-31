@@ -9,15 +9,12 @@ use std::collections::HashMap;
 const DEPENDENCY_WEIGHT: f64 = 3.0;
 const DEPENDENT_WEIGHT: f64 = 2.0;
 const SIBLING_WEIGHT: f64 = 1.0;
-const COUSED_WEIGHT: f64 = 2.5;
 const CONTEXT_MATCH_WEIGHT: f64 = 2.0;
 const RECENCY_WEIGHT: f64 = 1.5;
 const PROMPT_MATCH_WEIGHT: f64 = 1.5;
 const QUALITY_WEIGHT: f64 = 1.0;
-const SIMILARITY_WEIGHT: f64 = 2.5;
-
-/// Per-component ceilings, so a repeated or huge signal (a co-use count in
-/// the billions) cannot grow its component without bound.
+/// Per-component ceilings, so repeated signals cannot grow a component
+/// without bound.
 const MAX_DEPENDENCY_SCORE: f64 = 6.0;
 const MAX_USAGE_SCORE: f64 = 7.5;
 const MAX_CONTEXT_SCORE: f64 = 6.0;
@@ -25,12 +22,6 @@ const MAX_QUALITY_SCORE: f64 = 1.0;
 /// Top of the documented score range. A breakdown summing past it is scaled
 /// down as a whole, so the score still equals the sum of its components.
 const MAX_SCORE: f64 = 10.0;
-
-/// Trait for computing recommendation scores.
-pub trait Scorer {
-    /// Score a skill based on available signals.
-    fn score(&self, uri: &str, signals: Vec<RecommendationSignal>) -> SmartRecommendation;
-}
 
 /// Recommendation scorer that combines multiple signals.
 #[derive(Debug, Default)]
@@ -65,20 +56,6 @@ impl RecommendationScorer {
     pub fn with_quality_scores(mut self, scores: HashMap<String, f64>) -> Self {
         self.quality_scores = scores;
         self
-    }
-
-    /// Get co-occurrence count for two skills.
-    pub fn get_cooccurrence(&self, skill_a: &str, skill_b: &str) -> u64 {
-        self.usage
-            .as_ref()
-            .and_then(|u| {
-                u.cooccurrence
-                    .get(skill_a)
-                    .or_else(|| u.cooccurrence.get(skill_key(skill_a)))
-            })
-            .and_then(|coocs| coocs.get(skill_b).or_else(|| coocs.get(skill_key(skill_b))))
-            .copied()
-            .unwrap_or(0)
     }
 
     /// Get recency timestamp for a skill.
@@ -159,16 +136,13 @@ impl RecommendationScorer {
 
         signals
     }
-}
 
-impl Scorer for RecommendationScorer {
-    fn score(&self, uri: &str, signals: Vec<RecommendationSignal>) -> SmartRecommendation {
+    /// Score a skill based on available signals.
+    pub fn score(&self, uri: &str, signals: Vec<RecommendationSignal>) -> SmartRecommendation {
         self.score_at(uri, signals, unix_now())
     }
-}
 
-impl RecommendationScorer {
-    /// [`Scorer::score`] with the current time given, so recency is
+    /// [`Self::score`] with the current time given, so recency is
     /// reproducible.
     pub(crate) fn score_at(
         &self,
@@ -188,14 +162,6 @@ impl RecommendationScorer {
                 }
                 RecommendationSignal::Sibling => {
                     breakdown.dependency_score += SIBLING_WEIGHT;
-                }
-                RecommendationSignal::CoUsed { count } => {
-                    // Logarithmic scaling for co-occurrence
-                    // log2(count + 1): count=1 → 1.0, count=3 → 2.0, count=7 → 3.0
-                    if *count > 0 {
-                        breakdown.usage_score +=
-                            COUSED_WEIGHT * (count.saturating_add(1) as f64).log2();
-                    }
                 }
                 RecommendationSignal::ProjectMatch { matched } => {
                     let mut unique: Vec<String> =
@@ -217,10 +183,6 @@ impl RecommendationScorer {
                     // signals keep the best, they do not add up.
                     let quality = QUALITY_WEIGHT * clamp_unit(*score);
                     breakdown.quality_score = breakdown.quality_score.max(quality);
-                }
-                RecommendationSignal::SimilarityMatch { similarity, .. } => {
-                    // Similarity is 0.0-1.0, scale by weight
-                    breakdown.context_score += SIMILARITY_WEIGHT * similarity;
                 }
             }
         }
@@ -330,7 +292,9 @@ mod tests {
         let scorer = RecommendationScorer::new();
         let signals = vec![
             RecommendationSignal::Dependency,
-            RecommendationSignal::CoUsed { count: 4 }, // log2(4) = 2
+            RecommendationSignal::RecentlyUsed {
+                last_used: unix_now(),
+            },
             RecommendationSignal::ProjectMatch {
                 matched: vec!["Rust".to_string()],
             },
@@ -372,111 +336,6 @@ mod tests {
     // -------------------------------------------------------------------------
     // Edge Case Tests for Mathematical Correctness
     // -------------------------------------------------------------------------
-
-    #[test]
-    fn test_coused_count_zero_produces_no_score() {
-        let scorer = RecommendationScorer::new();
-        let signals = vec![RecommendationSignal::CoUsed { count: 0 }];
-        let rec = scorer.score("skill://test/skill", signals);
-
-        // count=0 should NOT contribute to usage score
-        assert_eq!(
-            rec.score_breakdown.usage_score, 0.0,
-            "count=0 should produce no usage score"
-        );
-    }
-
-    #[test]
-    fn test_coused_count_one_different_from_zero() {
-        let scorer = RecommendationScorer::new();
-
-        let rec_zero = scorer.score(
-            "skill://test/skill",
-            vec![RecommendationSignal::CoUsed { count: 0 }],
-        );
-        let rec_one = scorer.score(
-            "skill://test/skill",
-            vec![RecommendationSignal::CoUsed { count: 1 }],
-        );
-
-        // count=1 should produce higher score than count=0
-        assert!(
-            rec_one.score > rec_zero.score,
-            "count=1 ({}) should produce higher score than count=0 ({})",
-            rec_one.score,
-            rec_zero.score
-        );
-    }
-
-    #[test]
-    fn test_coused_logarithmic_scaling() {
-        let scorer = RecommendationScorer::new();
-
-        let rec_1 = scorer.score(
-            "skill://test/skill",
-            vec![RecommendationSignal::CoUsed { count: 1 }],
-        );
-        let rec_3 = scorer.score(
-            "skill://test/skill",
-            vec![RecommendationSignal::CoUsed { count: 3 }],
-        );
-        let rec_7 = scorer.score(
-            "skill://test/skill",
-            vec![RecommendationSignal::CoUsed { count: 7 }],
-        );
-
-        // log2(2) = 1.0, log2(4) = 2.0, log2(8) = 3.0
-        // So count=1→1.0, count=3→2.0, count=7→3.0 (using log2(count+1))
-        assert!(
-            rec_3.score > rec_1.score,
-            "count=3 should score higher than count=1"
-        );
-        assert!(
-            rec_7.score > rec_3.score,
-            "count=7 should score higher than count=3"
-        );
-
-        // Verify logarithmic growth (not linear)
-        let growth_1_to_3 = rec_3.score - rec_1.score;
-        let growth_3_to_7 = rec_7.score - rec_3.score;
-
-        // log2(4) - log2(2) = 1.0, log2(8) - log2(4) = 1.0
-        // Growth should be approximately equal (both ~COUSED_WEIGHT)
-        assert!(
-            (growth_1_to_3 - growth_3_to_7).abs() < 0.1,
-            "Logarithmic scaling should show equal growth increments"
-        );
-    }
-
-    #[test]
-    fn test_similarity_score_bounds() {
-        let scorer = RecommendationScorer::new();
-
-        // Test similarity at bounds
-        let rec_zero = scorer.score(
-            "skill://test/skill",
-            vec![RecommendationSignal::SimilarityMatch {
-                query: "test".to_string(),
-                similarity: 0.0,
-            }],
-        );
-        let rec_one = scorer.score(
-            "skill://test/skill",
-            vec![RecommendationSignal::SimilarityMatch {
-                query: "test".to_string(),
-                similarity: 1.0,
-            }],
-        );
-
-        assert_eq!(
-            rec_zero.score_breakdown.context_score, 0.0,
-            "similarity=0.0 should produce 0.0 context score"
-        );
-        assert!(
-            (rec_one.score_breakdown.context_score - SIMILARITY_WEIGHT).abs() < 0.001,
-            "similarity=1.0 should produce SIMILARITY_WEIGHT context score"
-        );
-    }
 
     // -------------------------------------------------------------------------
     // Signal Type Tests - Test each signal type individually
@@ -781,45 +640,6 @@ mod tests {
     }
 
     // -------------------------------------------------------------------------
-    // Cooccurrence Tests
-    // -------------------------------------------------------------------------
-
-    #[test]
-    fn test_get_cooccurrence() {
-        let mut usage = UsageAnalytics::default();
-        let mut inner = HashMap::new();
-        inner.insert("skill://test/skill-b".to_string(), 5);
-        usage
-            .cooccurrence
-            .insert("skill://test/skill-a".to_string(), inner);
-
-        let scorer = RecommendationScorer::new().with_usage(usage);
-
-        assert_eq!(
-            scorer.get_cooccurrence("skill://test/skill-a", "skill://test/skill-b"),
-            5
-        );
-        // Non-existent pairs should return 0
-        assert_eq!(
-            scorer.get_cooccurrence("skill://test/skill-a", "skill://test/nonexistent"),
-            0
-        );
-        assert_eq!(
-            scorer.get_cooccurrence("skill://test/nonexistent", "skill://test/skill-b"),
-            0
-        );
-    }
-
-    #[test]
-    fn test_get_cooccurrence_no_usage() {
-        let scorer = RecommendationScorer::new();
-        assert_eq!(
-            scorer.get_cooccurrence("skill://test/a", "skill://test/b"),
-            0
-        );
-    }
-
-    // -------------------------------------------------------------------------
     // Recency Tests
     // -------------------------------------------------------------------------
 
@@ -1087,7 +907,9 @@ mod tests {
         let scorer = RecommendationScorer::new();
         let signals = vec![
             RecommendationSignal::Dependency,
-            RecommendationSignal::CoUsed { count: 4 },
+            RecommendationSignal::RecentlyUsed {
+                last_used: unix_now(),
+            },
             RecommendationSignal::ProjectMatch {
                 matched: vec!["Rust".to_string(), "Tokio".to_string()],
             },
@@ -1113,7 +935,6 @@ mod tests {
             RecommendationSignal::Dependency,
             RecommendationSignal::Dependent,
             RecommendationSignal::Sibling,
-            RecommendationSignal::CoUsed { count: 3 },
             RecommendationSignal::ProjectMatch {
                 matched: vec!["Rust".to_string()],
             },
@@ -1124,10 +945,6 @@ mod tests {
                 keywords: vec!["test".to_string(), "example".to_string()],
             },
             RecommendationSignal::HighQuality { score: 0.9 },
-            RecommendationSignal::SimilarityMatch {
-                query: "test query".to_string(),
-                similarity: 0.75,
-            },
         ];
         let rec = scorer.score("skill://test/skill", signals);
 
@@ -1185,24 +1002,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_multiple_coused_signals() {
-        let scorer = RecommendationScorer::new();
-        let signals = vec![
-            RecommendationSignal::CoUsed { count: 3 },
-            RecommendationSignal::CoUsed { count: 7 },
-        ];
-        let rec = scorer.score("skill://test/skill", signals);
-
-        // Both contribute to usage_score, up to the usage cap.
-        // log2(4) = 2.0, log2(8) = 3.0
-        let expected = (COUSED_WEIGHT * 2.0 + COUSED_WEIGHT * 3.0).min(MAX_USAGE_SCORE);
-        assert!(
-            (rec.score_breakdown.usage_score - expected).abs() < 0.001,
-            "Multiple CoUsed signals should accumulate up to the cap"
-        );
-    }
-
     // -------------------------------------------------------------------------
     // SmartRecommendation Structure Tests
     // -------------------------------------------------------------------------
@@ -1232,12 +1031,10 @@ mod tests {
         assert!(DEPENDENCY_WEIGHT > 0.0);
         assert!(DEPENDENT_WEIGHT > 0.0);
         assert!(SIBLING_WEIGHT > 0.0);
-        assert!(COUSED_WEIGHT > 0.0);
         assert!(CONTEXT_MATCH_WEIGHT > 0.0);
         assert!(RECENCY_WEIGHT > 0.0);
         assert!(PROMPT_MATCH_WEIGHT > 0.0);
         assert!(QUALITY_WEIGHT > 0.0);
-        assert!(SIMILARITY_WEIGHT > 0.0);
     }
 
     #[test]
@@ -1256,38 +1053,28 @@ mod tests {
 
     #[test]
     fn recommendation_score_stays_within_zero_to_ten() {
-        let scorer = RecommendationScorer::new();
-        let signals = vec![
+        let now = 1_700_000_000;
+        let mut signals = vec![RecommendationSignal::RecentlyUsed { last_used: now }; 6];
+        let recent =
+            RecommendationScorer::new().score_at("skill://test/skill", signals.clone(), now);
+        assert_eq!(recent.score, MAX_USAGE_SCORE);
+
+        signals.extend([
             RecommendationSignal::Dependency,
             RecommendationSignal::Dependency,
             RecommendationSignal::Dependent,
-            RecommendationSignal::CoUsed { count: 1 << 40 },
-            RecommendationSignal::CoUsed { count: 7 },
             RecommendationSignal::ProjectMatch {
                 matched: vec!["a".into(), "b".into(), "c".into()],
             },
             RecommendationSignal::PromptMatch {
                 keywords: vec!["x".into(), "y".into(), "z".into()],
             },
-            RecommendationSignal::SimilarityMatch {
-                query: "q".into(),
-                similarity: 1.0,
-            },
             RecommendationSignal::HighQuality { score: 1.0 },
-        ];
-        let rec = scorer.score("skill://test/skill", signals);
-        assert!(rec.score <= MAX_SCORE + 1e-9, "score {}", rec.score);
+        ]);
+        let rec = RecommendationScorer::new().score_at("skill://test/skill", signals, now);
+        // Every component is at its ceiling, which sums to 20.5.
+        assert!((rec.score - MAX_SCORE).abs() < 1e-9, "score {}", rec.score);
         assert!((rec.score - rec.score_breakdown.total()).abs() < 1e-9);
-    }
-
-    #[test]
-    fn coused_signal_with_a_huge_count_does_not_drown_other_signals() {
-        let scorer = RecommendationScorer::new();
-        let rec = scorer.score(
-            "skill://test/skill",
-            vec![RecommendationSignal::CoUsed { count: 1 << 40 }],
-        );
-        assert_eq!(rec.score_breakdown.usage_score, MAX_USAGE_SCORE);
     }
 
     #[test]
@@ -1297,7 +1084,6 @@ mod tests {
             timestamp: 1_700_000_000,
             skill_path: skill.to_string(),
             session_id: session.to_string(),
-            prompt_context: None,
         };
         let analytics = build_analytics(vec![
             event("/home/u/.codex/skills/foo/SKILL.md", "s1"),
@@ -1309,11 +1095,8 @@ mod tests {
             Some(1_700_000_000)
         );
         assert_eq!(
-            scorer.get_cooccurrence(
-                "skill://skrills/codex/foo/SKILL.md",
-                "skill://skrills/claude/bar/SKILL.md"
-            ),
-            1
+            scorer.get_recency("skill://skrills/claude/bar/SKILL.md"),
+            Some(1_700_000_000)
         );
     }
 
@@ -1333,16 +1116,6 @@ mod tests {
             vec![RecommendationSignal::HighQuality { score: -3.0 }],
         );
         assert_eq!(rec.score_breakdown.quality_score, 0.0);
-    }
-
-    #[test]
-    fn coused_count_at_the_u64_limit_does_not_overflow() {
-        let scorer = RecommendationScorer::new();
-        let rec = scorer.score(
-            "skill://test/skill",
-            vec![RecommendationSignal::CoUsed { count: u64::MAX }],
-        );
-        assert_eq!(rec.score_breakdown.usage_score, MAX_USAGE_SCORE);
     }
 
     #[test]
@@ -1372,10 +1145,12 @@ mod tests {
             "skill://test/skill",
             vec![
                 RecommendationSignal::Dependency,
-                RecommendationSignal::CoUsed { count: 3 },
+                RecommendationSignal::ProjectMatch {
+                    matched: vec!["Rust".into()],
+                },
             ],
         );
-        // 3.0 + 2.5 * log2(4)
-        assert_eq!(rec.score, 8.0);
+        // 3.0 + 2.0 for one match
+        assert_eq!(rec.score, 5.0);
     }
 }

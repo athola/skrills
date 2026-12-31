@@ -4,7 +4,6 @@
 //! - Scanning directories for skill files.
 //! - Extracting metadata from skills.
 //! - Managing skill sources and priority.
-//! - Calculating prompt similarity using trigrams.
 //!
 //! # Examples
 //!
@@ -53,8 +52,8 @@ pub type Error = anyhow::Error;
 /// Result type for discovery operations.
 pub type Result<T> = std::result::Result<T, Error>;
 
-/// Skill and agent lookup driven by `HOME` and the `SKRILLS_*` switches,
-/// name resolution, and trigram similarity.
+/// Skill and agent lookup driven by `HOME` and the `SKRILLS_*` switches, and
+/// agent name resolution.
 pub mod lookup;
 /// Skill discovery and scanning functionality.
 pub mod scanner;
@@ -64,17 +63,14 @@ pub mod types;
 pub use copilot::{choose_copilot_root, copilot_config_root};
 pub use lookup::{
     agent_roots, collect_agents, collect_skills, merge_extra_dirs, read_skill, relative_path,
-    resolve_agent, resolve_skill, skill_diff_roots, skill_roots_from_env,
-    DEFAULT_AGENT_RUN_TEMPLATE,
+    resolve_agent, skill_diff_roots, skill_roots_from_env, DEFAULT_AGENT_RUN_TEMPLATE,
 };
 pub use scanner::{
     default_priority, discover_agents, discover_every_copy, discover_rules, discover_skills,
-    discover_skills_with_depth, extra_skill_roots, extract_refs_from_agents, hash_file,
-    is_skill_file, load_priority_override, priority_labels, priority_labels_and_rank_map,
-    priority_with_override, skill_roots, skill_roots_or_default, slash_name, RootSettings,
-    DEFAULT_MAX_DEPTH,
+    extra_skill_roots, hash_file, is_skill_file, priority_labels, priority_labels_and_rank_map,
+    skill_roots, skill_roots_or_default, slash_name, RootSettings, DEFAULT_MAX_DEPTH,
 };
 pub use types::{
-    parse_agent_config, parse_source_key, AgentConfig, AgentMeta, AgentModel, DuplicateInfo,
-    RuleCategory, RuleMeta, SkillMeta, SkillRoot, SkillSource,
+    parse_source_key, AgentConfig, AgentMeta, AgentModel, DuplicateInfo, RuleCategory, RuleMeta,
+    SkillMeta, SkillRoot, SkillSource,
 };

@@ -1,4 +1,3 @@
-use anyhow::Context;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
@@ -306,18 +305,6 @@ impl AgentMeta {
         })?;
         Ok(config)
     }
-
-    /// Check if this agent requires local tool access.
-    ///
-    /// Returns `true` if the agent lists tools or has no `tools` key (which
-    /// inherits every tool). Returns `false` only for an explicitly empty
-    /// list (no tools).
-    ///
-    /// Note: This reads and parses the file; consider caching the result.
-    pub fn requires_tools(&self) -> Result<bool> {
-        let config = self.load_config()?;
-        Ok(config.tools.as_ref().is_none_or(|t| !t.is_empty()))
-    }
 }
 
 /// Model selection for agent configuration.
@@ -453,13 +440,6 @@ fn parse_comma_list(s: &str) -> Vec<String> {
         .collect()
 }
 
-/// Parse agent configuration from markdown content.
-///
-/// Extracts YAML frontmatter and converts it to `AgentConfig`.
-pub fn parse_agent_config(content: &str, fallback_name: &str) -> Result<AgentConfig> {
-    parse_agent(content, fallback_name).context("Invalid YAML frontmatter")
-}
-
 fn parse_agent(
     content: &str,
     fallback_name: &str,
@@ -518,7 +498,7 @@ mod tests {
     #[test]
     fn parse_agent_config_accepts_list_form_tools_and_skills() {
         let content = "---\nname: lister\ntools: [Read, Write, Bash]\nskills:\n  - a:one\n  - b:two\n---\nBody\n";
-        let config = parse_agent_config(content, "fallback").unwrap();
+        let config = parse_agent(content, "fallback").unwrap();
         assert_eq!(
             config.tools,
             Some(vec!["Read".into(), "Write".into(), "Bash".into()])
@@ -529,7 +509,7 @@ mod tests {
     #[test]
     fn parse_agent_config_list_form_drops_blank_entries_like_the_string_form() {
         let content = "---\nname: lister\ntools: [\" Read \", \"\"]\n---\nBody\n";
-        let config = parse_agent_config(content, "fallback").unwrap();
+        let config = parse_agent(content, "fallback").unwrap();
         assert_eq!(config.tools, Some(vec!["Read".into()]));
     }
 
@@ -555,7 +535,7 @@ You are an expert code reviewer.
 - Ensure code quality
 "#;
 
-        let config = parse_agent_config(content, "fallback").unwrap();
+        let config = parse_agent(content, "fallback").unwrap();
 
         assert_eq!(config.name, "code-reviewer");
         assert_eq!(config.description, "Reviews code for quality and security");
@@ -590,7 +570,7 @@ description: A simple agent
 
 Simple system prompt."#;
 
-        let config = parse_agent_config(content, "fallback").unwrap();
+        let config = parse_agent(content, "fallback").unwrap();
 
         assert_eq!(config.name, "simple-agent");
         assert_eq!(config.description, "A simple agent");
@@ -605,7 +585,7 @@ Simple system prompt."#;
     fn test_parse_agent_config_no_frontmatter() {
         let content = "# Just Markdown\n\nNo frontmatter here.";
 
-        let config = parse_agent_config(content, "fallback-name").unwrap();
+        let config = parse_agent(content, "fallback-name").unwrap();
 
         assert_eq!(config.name, "fallback-name");
         assert_eq!(config.description, "");
@@ -623,7 +603,7 @@ tools: ""
 
 Prompt content."#;
 
-        let config = parse_agent_config(content, "fallback").unwrap();
+        let config = parse_agent(content, "fallback").unwrap();
 
         // Empty string parses to empty vec
         assert_eq!(config.tools, Some(vec![]));
@@ -639,7 +619,7 @@ tools: "  Read  ,  Grep  ,  Glob  "
 
 Content."#;
 
-        let config = parse_agent_config(content, "fallback").unwrap();
+        let config = parse_agent(content, "fallback").unwrap();
 
         assert_eq!(
             config.tools,
@@ -660,9 +640,7 @@ description: missing bracket
 
 Content."#;
 
-        let result = parse_agent_config(content, "fallback");
-        assert!(result.is_err());
-        assert!(result.unwrap_err().to_string().contains("Invalid YAML"));
+        assert!(parse_agent(content, "fallback").is_err());
     }
 
     #[test]
@@ -674,7 +652,7 @@ description: No closing delimiter
 
 This is the body."#;
 
-        let config = parse_agent_config(content, "fallback-name").unwrap();
+        let config = parse_agent(content, "fallback-name").unwrap();
 
         // No closing ---, so no frontmatter parsed
         assert_eq!(config.name, "fallback-name");
@@ -700,7 +678,7 @@ model: {model_str}
 Content."#
             );
 
-            let config = parse_agent_config(&content, "fallback").unwrap();
+            let config = parse_agent(&content, "fallback").unwrap();
             assert_eq!(config.model, Some(expected));
         }
     }
@@ -718,7 +696,7 @@ permissionMode: {mode}
 Content."#
             );
 
-            let config = parse_agent_config(&content, "fallback").unwrap();
+            let config = parse_agent(&content, "fallback").unwrap();
             assert_eq!(config.permission_mode, Some(mode.to_string()));
         }
     }
@@ -769,87 +747,6 @@ System prompt here."#,
             Some(vec!["Read".to_string(), "Bash".to_string()])
         );
         assert_eq!(config.model, Some(AgentModel::Sonnet));
-    }
-
-    #[test]
-    fn test_agent_meta_requires_tools_true() {
-        let tmp = tempdir().unwrap();
-        let agent_path = tmp.path().join("agent.md");
-        fs::write(
-            &agent_path,
-            r#"---
-name: tools-agent
-description: Has tools
-tools: Read, Bash
----
-
-Content."#,
-        )
-        .unwrap();
-
-        let meta = AgentMeta {
-            name: "tools-agent".to_string(),
-            path: agent_path,
-            source: SkillSource::Codex,
-            root: tmp.path().to_path_buf(),
-            hash: "abc".to_string(),
-        };
-
-        assert!(meta.requires_tools().unwrap());
-    }
-
-    #[test]
-    fn agent_without_a_tools_key_requires_tools() {
-        let tmp = tempdir().unwrap();
-        let agent_path = tmp.path().join("agent.md");
-        fs::write(
-            &agent_path,
-            r#"---
-name: inherit-agent
-description: Inherits tools (no tools field)
----
-
-Content."#,
-        )
-        .unwrap();
-
-        let meta = AgentMeta {
-            name: "inherit-agent".to_string(),
-            path: agent_path,
-            source: SkillSource::Codex,
-            root: tmp.path().to_path_buf(),
-            hash: "abc".to_string(),
-        };
-
-        // No `tools:` key inherits every tool, so the agent needs tool access.
-        assert!(meta.requires_tools().unwrap());
-    }
-
-    #[test]
-    fn test_agent_meta_requires_tools_false_empty() {
-        let tmp = tempdir().unwrap();
-        let agent_path = tmp.path().join("agent.md");
-        fs::write(
-            &agent_path,
-            r#"---
-name: no-tools-agent
-description: Explicitly no tools
-tools: ""
----
-
-Content."#,
-        )
-        .unwrap();
-
-        let meta = AgentMeta {
-            name: "no-tools-agent".to_string(),
-            path: agent_path,
-            source: SkillSource::Codex,
-            root: tmp.path().to_path_buf(),
-            hash: "abc".to_string(),
-        };
-
-        assert!(!meta.requires_tools().unwrap());
     }
 
     #[test]

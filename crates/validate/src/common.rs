@@ -1,7 +1,9 @@
 //! Common types for skill validation.
 
+use crate::codex::{MAX_DESCRIPTION_LENGTH, MAX_NAME_LENGTH};
+use crate::frontmatter::{frontmatter_key_line, parse_frontmatter, ParsedSkill};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Severity level for validation issues.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -225,6 +227,106 @@ impl ValidationResult {
     }
 }
 
+/// The rules Codex and Copilot share: frontmatter with a bounded `name` and
+/// `description`, and a body after it. `product` names the CLI in messages.
+///
+/// The parsed skill comes back when there is a body, for a target with rules
+/// of its own about it.
+pub(crate) fn validate_strict(
+    path: &Path,
+    content: &str,
+    target: ValidationTarget,
+    product: &str,
+) -> (ValidationResult, Option<ParsedSkill>) {
+    let name = crate::autofix::derive_name_from_path(path);
+    let mut result = ValidationResult::new(path.to_path_buf(), name);
+    let error = |message: String| ValidationIssue::error(target, message);
+
+    let parsed = match parse_frontmatter(content) {
+        Ok(p) => p,
+        Err(e) => {
+            result.add_issue(error(format!("Invalid YAML frontmatter: {e}")).with_line(1));
+            return (result, None);
+        }
+    };
+    let Some(fm) = &parsed.frontmatter else {
+        result.add_issue(
+            error(format!(
+                "{product} requires YAML frontmatter with name and description"
+            ))
+            .with_suggestion(
+                "Add frontmatter: ---\\nname: skill-name\\ndescription: Description\\n---",
+            ),
+        );
+        return (result, None);
+    };
+    if let Some(n) = &fm.name {
+        result.name = n.clone();
+    }
+
+    // Missing keys have no line to point at; present ones cite their own.
+    let name_line = frontmatter_key_line(content, "name");
+    let desc_line = frontmatter_key_line(content, "description");
+
+    match &fm.name {
+        None => result.add_issue(
+            error("Missing required 'name' field".into())
+                .with_suggestion("Add 'name: your-skill-name' to frontmatter"),
+        ),
+        Some(name) => {
+            let len = name.chars().count();
+            if len == 0 {
+                result.add_issue(
+                    error("'name' field cannot be empty".into()).with_optional_line(name_line),
+                );
+            } else if len > MAX_NAME_LENGTH {
+                result.add_issue(
+                    error(format!(
+                        "'name' exceeds maximum length ({len} > {MAX_NAME_LENGTH} chars)"
+                    ))
+                    .with_optional_line(name_line),
+                );
+            }
+            if name.contains(['\n', '\r']) {
+                result.add_issue(
+                    error("'name' cannot contain newlines".into()).with_optional_line(name_line),
+                );
+            }
+        }
+    }
+
+    match &fm.description {
+        None => result.add_issue(
+            error("Missing required 'description' field".into()).with_suggestion(
+                "Add 'description: Brief description of what the skill does' to frontmatter",
+            ),
+        ),
+        Some(desc) => {
+            let len = desc.chars().count();
+            if len == 0 {
+                result.add_issue(
+                    error("'description' field cannot be empty".into())
+                        .with_optional_line(desc_line),
+                );
+            } else if len > MAX_DESCRIPTION_LENGTH {
+                result.add_issue(
+                    error(format!(
+                        "'description' exceeds maximum length ({len} > {MAX_DESCRIPTION_LENGTH} chars)"
+                    ))
+                    .with_optional_line(desc_line)
+                    .with_suggestion("Shorten the description to 500 characters or less"),
+                );
+            }
+        }
+    }
+
+    if parsed.content.trim().is_empty() {
+        result.add_issue(error("Skill has no content after frontmatter".into()));
+        return (result, None);
+    }
+    (result, Some(parsed))
+}
+
 /// Shared rule behind `is_codex_compatible` and `is_copilot_compatible`: the
 /// skill parses, has a non-empty name and description within the given
 /// lengths, and has a body after the frontmatter.
@@ -233,7 +335,7 @@ pub(crate) fn has_bounded_identity_and_body(
     max_name_len: usize,
     max_description_len: usize,
 ) -> bool {
-    let Ok(parsed) = crate::frontmatter::parse_frontmatter(content) else {
+    let Ok(parsed) = parse_frontmatter(content) else {
         return false;
     };
     let Some(fm) = parsed.frontmatter else {

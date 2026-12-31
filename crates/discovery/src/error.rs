@@ -1,11 +1,4 @@
 //! Structured error type for the discovery crate.
-//!
-//! T2.7 migration: replaces the prior `pub type Error = anyhow::Error`
-//! alias with a `thiserror`-based enum. Callers that consumed errors
-//! via the `Error` type alias keep working, `DiscoveryError`
-//! implements `std::error::Error`, converts into `anyhow::Error`
-//! automatically, and renders the same `Display` text the old
-//! `anyhow!` constructions did.
 
 use std::io;
 use std::path::PathBuf;

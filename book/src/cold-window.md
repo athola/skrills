@@ -58,7 +58,7 @@ surface renders four panes:
   hysteresis band so re-arming requires re-crossing the matching
   `*_clear` value.
 - **Hints**: ranked by `MultiSignalScorer` formula
-  `(frequency × IMPACT_WEIGHT + impact × ACTIONABILITY_WEIGHT)
+  `(frequency × FREQUENCY_WEIGHT + impact × IMPACT_WEIGHT)
   / (ease + 1) × exp(-ln 2 × age_days / HALF_LIFE_DAYS)`, so a hint one
   half-life (14 days) old keeps half its score. Pinned hints sort
   to the top regardless of score.

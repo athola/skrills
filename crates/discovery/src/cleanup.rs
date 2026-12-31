@@ -139,16 +139,6 @@ pub struct CleanupItem<'a> {
     pub kept: Option<PathBuf>,
 }
 
-/// [`suggest_cleanup_with`] without knowing which plugin versions are
-/// installed, so the newest one is taken to be.
-pub fn suggest_cleanup<'a>(
-    skills: &'a [SkillMeta],
-    uses: &LastUses,
-    cutoff: u64,
-) -> Vec<CleanupItem<'a>> {
-    suggest_cleanup_with(skills, uses, cutoff, &[])
-}
-
 /// Skills worth reviewing for removal, by reason and then path. Each skill is
 /// listed once, under its first reason.
 ///
@@ -539,7 +529,7 @@ mod tests {
             [(old.to_string(), CleanupReason::OldVersion)]
         );
         assert_eq!(
-            suggest_cleanup(&skills, &used, CUTOFF)[0].kept,
+            suggest_cleanup_with(&skills, &used, CUTOFF, &[])[0].kept,
             Some(home.at(".codex/plugins/cache/m/p/1.10.0"))
         );
     }
@@ -552,7 +542,7 @@ mod tests {
             home.skill(".claude/plugins/cache/m/p/2026.01.05/skills/a", Some("2")),
         ];
         assert_eq!(
-            suggest_cleanup(&skills, &uses(&[("a", Some(CUTOFF))]), CUTOFF)[0].kept,
+            suggest_cleanup_with(&skills, &uses(&[("a", Some(CUTOFF))]), CUTOFF, &[])[0].kept,
             Some(home.at(".claude/plugins/cache/m/p/2026.01.05"))
         );
     }
@@ -625,7 +615,9 @@ mod tests {
             [(copy.to_string(), CleanupReason::Copy)]
         );
         assert_eq!(
-            suggest_cleanup(&skills, &used, CUTOFF)[0].kept.as_ref(),
+            suggest_cleanup_with(&skills, &used, CUTOFF, &[])[0]
+                .kept
+                .as_ref(),
             Some(&skills[1].path)
         );
     }
@@ -720,7 +712,7 @@ mod tests {
     fn without_any_history_nothing_is_called_unused() {
         let home = Home::new();
         let skills = [home.skill(".codex/skills/a", Some("d"))];
-        assert!(suggest_cleanup(&skills, &LastUses::default(), CUTOFF).is_empty());
+        assert!(suggest_cleanup_with(&skills, &LastUses::default(), CUTOFF, &[]).is_empty());
     }
 
     #[test]

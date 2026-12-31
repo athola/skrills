@@ -168,7 +168,7 @@ pub trait AlertPolicy: Send + Sync {
 /// with a recency-weighted ratio.
 pub trait HintScorer: Send + Sync {
     /// Compute scores and return hints ranked from highest score to
-    /// lowest. Pinned hints sort to the top regardless of score.
+    /// lowest.
     fn rank(&self, hints: Vec<Hint>) -> Vec<ScoredHint>;
 }
 

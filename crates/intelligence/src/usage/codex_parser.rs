@@ -1,9 +1,7 @@
 //! Parse Codex CLI session and history files from ~/.codex/
 
-use super::claude_parser::{
-    for_each_session_line, MAX_HISTORY_FILE_BYTES, MAX_SESSION_FILES, MAX_SESSION_FILE_BYTES,
-};
-use super::{CommandEntry, SkillUsageEvent};
+use super::claude_parser::{for_each_session_line, MAX_SESSION_FILES, MAX_SESSION_FILE_BYTES};
+use super::SkillUsageEvent;
 use anyhow::{Context, Result};
 use serde_json::Value;
 use std::fs;
@@ -12,20 +10,7 @@ use tracing::{debug, warn};
 
 /// Parse Codex CLI skills-history.json
 ///
-/// A file that is not JSON is logged and holds no events. Use
-/// [`read_codex_skills_history`] to be told about it instead.
-pub fn parse_codex_skills_history(path: &Path) -> Result<Vec<SkillUsageEvent>> {
-    read_codex_skills_history(path).or_else(|e| {
-        if !e.is::<serde_json::Error>() {
-            return Err(e);
-        }
-        warn!(error = %format!("{e:#}"), "Ignoring Codex's skills history");
-        Ok(Vec::new())
-    })
-}
-
-/// [`parse_codex_skills_history`], but a file that is not JSON is an error.
-/// A missing or empty file holds no events.
+/// A missing or empty file holds no events; one that is not JSON is an error.
 pub fn read_codex_skills_history(path: &Path) -> Result<Vec<SkillUsageEvent>> {
     let mut events = Vec::new();
 
@@ -42,8 +27,8 @@ pub fn read_codex_skills_history(path: &Path) -> Result<Vec<SkillUsageEvent>> {
         .with_context(|| format!("{} is not valid JSON", path.display()))?;
 
     // An array, or an object with entries. An entry with no session id is its
-    // own session (`codex-<ts>-<index>`): sharing `codex-<ts>` made every
-    // id-less pair in the file look co-used.
+    // own session (`codex-<ts>-<index>`), so entries with equal times are not
+    // counted as one.
     if let Some(entries) = history.as_array() {
         for (index, entry) in entries.iter().enumerate() {
             events.extend(parse_skills_history_entry(entry, index));
@@ -65,7 +50,6 @@ pub fn read_codex_skills_history(path: &Path) -> Result<Vec<SkillUsageEvent>> {
                         timestamp,
                         skill_path: path.to_string(),
                         session_id: format!("codex-{}", timestamp),
-                        prompt_context: None,
                     });
                 }
             }
@@ -93,7 +77,6 @@ fn parse_skills_history_entry(entry: &Value, index: usize) -> Vec<SkillUsageEven
                     timestamp,
                     skill_path: path.to_string(),
                     session_id: session_id.clone(),
-                    prompt_context: None,
                 });
             }
         }
@@ -105,52 +88,10 @@ fn parse_skills_history_entry(entry: &Value, index: usize) -> Vec<SkillUsageEven
             timestamp,
             skill_path: skill.to_string(),
             session_id,
-            prompt_context: None,
         });
     }
 
     events
-}
-
-/// Parse Codex CLI command history from ~/.codex/history.jsonl
-pub fn parse_codex_command_history(history_path: &Path) -> Result<Vec<CommandEntry>> {
-    let mut entries = Vec::new();
-
-    if !history_path.exists() {
-        debug!("Codex history file does not exist: {:?}", history_path);
-        return Ok(entries);
-    }
-
-    // Streamed like the session logs: one truncated multibyte paste costs one
-    // line, not the whole history.
-    for_each_session_line(history_path, MAX_HISTORY_FILE_BYTES, |line| {
-        if let Ok(entry) = serde_json::from_str::<Value>(line) {
-            let text = entry
-                .get("text")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default()
-                .to_string();
-
-            let timestamp = entry.get("ts").and_then(|v| v.as_u64()).unwrap_or(0);
-
-            let session_id = entry
-                .get("session_id")
-                .and_then(|v| v.as_str())
-                .unwrap_or("unknown")
-                .to_string();
-
-            if !text.is_empty() {
-                entries.push(CommandEntry {
-                    text,
-                    timestamp,
-                    session_id,
-                    project: None, // Codex history doesn't include project
-                });
-            }
-        }
-    })?;
-
-    Ok(entries)
 }
 
 /// Parse Codex session files from ~/.codex/sessions/
@@ -251,7 +192,6 @@ fn parse_codex_session_file(path: &Path, max_bytes: u64) -> Result<Vec<SkillUsag
                             timestamp,
                             skill_path,
                             session_id: session_id.clone(),
-                            prompt_context: None,
                         });
                     }
                 }
@@ -295,29 +235,39 @@ mod tests {
     use super::*;
     use tempfile::tempdir;
 
+    /// The events in a skills history that holds `content`.
+    fn parse_history(content: &str) -> Vec<SkillUsageEvent> {
+        let tmp = tempdir().unwrap();
+        let path = tmp.path().join("skills-history.json");
+        fs::write(&path, content).unwrap();
+        read_codex_skills_history(&path).unwrap()
+    }
+
+    /// The events in a session log that holds `content`.
+    fn parse_log(content: impl AsRef<[u8]>) -> Vec<SkillUsageEvent> {
+        let tmp = tempdir().unwrap();
+        fs::write(tmp.path().join("sess.jsonl"), content).unwrap();
+        parse_codex_sessions(tmp.path()).unwrap()
+    }
+
     // =========================================================================
     // Skills History Parsing Tests
     // =========================================================================
 
     #[test]
     fn test_parse_nonexistent_skills_history() {
-        let events = parse_codex_skills_history(Path::new("/nonexistent/path")).unwrap();
+        let events = read_codex_skills_history(Path::new("/nonexistent/path")).unwrap();
         assert!(events.is_empty());
     }
 
     #[test]
     fn test_parse_skills_history_array_format() {
-        let tmp = tempdir().unwrap();
-        let path = tmp.path().join("skills-history.json");
-
         let content = r#"[
             {"ts": 1703001000, "skills": ["test-skill", "another-skill"]},
             {"ts": 1703002000, "skill": "single-skill"}
         ]"#;
 
-        fs::write(&path, content).unwrap();
-
-        let events = parse_codex_skills_history(&path).unwrap();
+        let events = parse_history(content);
         assert_eq!(events.len(), 3);
         assert_eq!(events[0].skill_path, "test-skill");
         assert_eq!(events[1].skill_path, "another-skill");
@@ -326,9 +276,6 @@ mod tests {
 
     #[test]
     fn test_parse_skills_history_object_with_entries() {
-        let tmp = tempdir().unwrap();
-        let path = tmp.path().join("skills-history.json");
-
         let content = r#"{
             "entries": [
                 {"ts": 1703001000, "skills": ["skill-a", "skill-b"]},
@@ -336,9 +283,7 @@ mod tests {
             ]
         }"#;
 
-        fs::write(&path, content).unwrap();
-
-        let events = parse_codex_skills_history(&path).unwrap();
+        let events = parse_history(content);
         assert_eq!(events.len(), 3);
         assert_eq!(events[0].skill_path, "skill-a");
         assert_eq!(events[1].skill_path, "skill-b");
@@ -348,17 +293,12 @@ mod tests {
 
     #[test]
     fn test_parse_skills_history_object_with_skills() {
-        let tmp = tempdir().unwrap();
-        let path = tmp.path().join("skills-history.json");
-
         let content = r#"{
             "ts": 1703001000,
             "skills": ["direct-skill-1", "direct-skill-2"]
         }"#;
 
-        fs::write(&path, content).unwrap();
-
-        let events = parse_codex_skills_history(&path).unwrap();
+        let events = parse_history(content);
         assert_eq!(events.len(), 2);
         assert_eq!(events[0].skill_path, "direct-skill-1");
         assert_eq!(events[1].skill_path, "direct-skill-2");
@@ -372,7 +312,7 @@ mod tests {
         fs::write(&path, "").unwrap();
 
         // An empty history file has no events in it.
-        let result = parse_codex_skills_history(&path);
+        let result = read_codex_skills_history(&path);
         assert!(
             matches!(&result, Ok(events) if events.is_empty()),
             "expected Ok(empty), got {result:?}"
@@ -387,187 +327,42 @@ mod tests {
 
         let err = read_codex_skills_history(&path).unwrap_err();
         assert!(err.to_string().contains("skills-history.json"), "{err}");
-
-        // Callers of the older function see no change, for this or for a file
-        // that cannot be read at all.
-        assert!(parse_codex_skills_history(&path).unwrap().is_empty());
-        assert!(parse_codex_skills_history(tmp.path()).is_err());
+        // Nor is a file that cannot be read at all taken for an empty one.
+        assert!(read_codex_skills_history(tmp.path()).is_err());
     }
 
     #[test]
     fn test_parse_skills_history_empty_array() {
-        let tmp = tempdir().unwrap();
-        let path = tmp.path().join("skills-history.json");
-        fs::write(&path, "[]").unwrap();
-
-        let events = parse_codex_skills_history(&path).unwrap();
+        let events = parse_history("[]");
         assert!(events.is_empty());
     }
 
     #[test]
     fn test_parse_skills_history_with_session_id() {
-        let tmp = tempdir().unwrap();
-        let path = tmp.path().join("skills-history.json");
-
         let content = r#"[
             {"ts": 1703001000, "session_id": "my-custom-session", "skill": "skill-1"}
         ]"#;
 
-        fs::write(&path, content).unwrap();
-
-        let events = parse_codex_skills_history(&path).unwrap();
+        let events = parse_history(content);
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].session_id, "my-custom-session");
     }
 
     #[test]
     fn test_parse_skills_history_missing_timestamp() {
-        let tmp = tempdir().unwrap();
-        let path = tmp.path().join("skills-history.json");
-
         let content = r#"[{"skill": "no-timestamp-skill"}]"#;
 
-        fs::write(&path, content).unwrap();
-
-        let events = parse_codex_skills_history(&path).unwrap();
+        let events = parse_history(content);
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].timestamp, 0);
     }
 
     #[test]
     fn test_parse_skills_history_no_skills() {
-        let tmp = tempdir().unwrap();
-        let path = tmp.path().join("skills-history.json");
-
         let content = r#"[{"ts": 1703001000, "other_field": "value"}]"#;
 
-        fs::write(&path, content).unwrap();
-
-        let events = parse_codex_skills_history(&path).unwrap();
+        let events = parse_history(content);
         assert!(events.is_empty());
-    }
-
-    // =========================================================================
-    // Command History Parsing Tests
-    // =========================================================================
-
-    #[test]
-    fn test_parse_command_history() {
-        let tmp = tempdir().unwrap();
-        let path = tmp.path().join("history.jsonl");
-
-        let content = r#"{"session_id":"sess1","ts":1703001000,"text":"test command"}
-{"session_id":"sess2","ts":1703002000,"text":"another command"}"#;
-
-        fs::write(&path, content).unwrap();
-
-        let entries = parse_codex_command_history(&path).unwrap();
-        assert_eq!(entries.len(), 2);
-        assert_eq!(entries[0].text, "test command");
-        assert_eq!(entries[0].session_id, "sess1");
-    }
-
-    #[test]
-    fn test_parse_command_history_nonexistent() {
-        let entries = parse_codex_command_history(Path::new("/nonexistent/history.jsonl")).unwrap();
-        assert!(entries.is_empty());
-    }
-
-    #[test]
-    fn test_parse_command_history_empty_file() {
-        let tmp = tempdir().unwrap();
-        let path = tmp.path().join("history.jsonl");
-        fs::write(&path, "").unwrap();
-
-        let entries = parse_codex_command_history(&path).unwrap();
-        assert!(entries.is_empty());
-    }
-
-    #[test]
-    fn test_parse_command_history_blank_lines() {
-        let tmp = tempdir().unwrap();
-        let path = tmp.path().join("history.jsonl");
-
-        let content = r#"{"session_id":"s1","ts":1703001000,"text":"cmd1"}
-
-{"session_id":"s1","ts":1703002000,"text":"cmd2"}
-
-{"session_id":"s1","ts":1703003000,"text":"cmd3"}"#;
-
-        fs::write(&path, content).unwrap();
-
-        let entries = parse_codex_command_history(&path).unwrap();
-        assert_eq!(entries.len(), 3);
-    }
-
-    #[test]
-    fn test_parse_command_history_malformed_json() {
-        let tmp = tempdir().unwrap();
-        let path = tmp.path().join("history.jsonl");
-
-        let content = r#"{"session_id":"s1","ts":1703001000,"text":"valid"}
-{malformed json
-{"session_id":"s2","ts":1703002000,"text":"also valid"}"#;
-
-        fs::write(&path, content).unwrap();
-
-        let entries = parse_codex_command_history(&path).unwrap();
-        // Should skip malformed and continue
-        assert_eq!(entries.len(), 2);
-        assert_eq!(entries[0].text, "valid");
-        assert_eq!(entries[1].text, "also valid");
-    }
-
-    #[test]
-    fn test_parse_command_history_missing_fields() {
-        let tmp = tempdir().unwrap();
-        let path = tmp.path().join("history.jsonl");
-
-        let content = r#"{"session_id":"s1","ts":1703001000,"text":"complete"}
-{"ts":1703002000,"text":"no session"}
-{"session_id":"s2","text":"no timestamp"}
-{"session_id":"s3","ts":1703003000}"#;
-
-        fs::write(&path, content).unwrap();
-
-        let entries = parse_codex_command_history(&path).unwrap();
-        // Entry without text is skipped (empty text filtered)
-        assert_eq!(entries.len(), 3);
-        assert_eq!(entries[0].text, "complete");
-        assert_eq!(entries[1].text, "no session");
-        assert_eq!(entries[1].session_id, "unknown");
-        assert_eq!(entries[2].text, "no timestamp");
-        assert_eq!(entries[2].timestamp, 0);
-    }
-
-    #[test]
-    fn test_parse_command_history_empty_text() {
-        let tmp = tempdir().unwrap();
-        let path = tmp.path().join("history.jsonl");
-
-        let content = r#"{"session_id":"s1","ts":1703001000,"text":""}
-{"session_id":"s2","ts":1703002000,"text":"non-empty"}"#;
-
-        fs::write(&path, content).unwrap();
-
-        let entries = parse_codex_command_history(&path).unwrap();
-        // Empty text is filtered
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].text, "non-empty");
-    }
-
-    #[test]
-    fn test_parse_command_history_no_project() {
-        let tmp = tempdir().unwrap();
-        let path = tmp.path().join("history.jsonl");
-
-        let content = r#"{"session_id":"s1","ts":1703001000,"text":"cmd"}"#;
-
-        fs::write(&path, content).unwrap();
-
-        let entries = parse_codex_command_history(&path).unwrap();
-        assert_eq!(entries.len(), 1);
-        assert!(entries[0].project.is_none()); // Codex doesn't include project
     }
 
     // =========================================================================
@@ -592,7 +387,6 @@ mod tests {
     /// a real `~/.codex/sessions` rollout).
     #[test]
     fn parse_sessions_reads_string_encoded_function_call_arguments() {
-        let tmp = tempdir().unwrap();
         let content = concat!(
             r#"{"timestamp":"2026-08-22T15:20:01Z","type":"response_item","payload":{"type":"function_call","name":"load_skill","arguments":"{\"skill\":\"string-skill\"}"}}"#,
             "\n",
@@ -600,9 +394,7 @@ mod tests {
             "\n",
             r#"{"timestamp":"2026-08-22T15:20:03Z","type":"response_item","payload":{"type":"function_call","name":"exec_command","arguments":"{\"cmd\":\"ls\"}"}}"#,
         );
-        fs::write(tmp.path().join("rollout.jsonl"), content).unwrap();
-
-        let events = parse_codex_sessions(tmp.path()).unwrap();
+        let events = parse_log(content);
         let skills: Vec<_> = events.iter().map(|e| e.skill_path.as_str()).collect();
         assert_eq!(skills, vec!["string-skill", "skill://x/y"]);
         assert!(events.iter().all(|e| e.timestamp > 0));
@@ -659,40 +451,27 @@ mod tests {
 
     #[test]
     fn test_parse_sessions_empty_jsonl() {
-        let tmp = tempdir().unwrap();
-        fs::write(tmp.path().join("empty.jsonl"), "").unwrap();
-
-        let events = parse_codex_sessions(tmp.path()).unwrap();
+        let events = parse_log("");
         assert!(events.is_empty());
     }
 
     #[test]
     fn test_parse_sessions_malformed_entries() {
-        let tmp = tempdir().unwrap();
-        let session_path = tmp.path().join("sess.jsonl");
-
         let content = r#"not valid json
 {"timestamp":"2024-01-01T12:00:00Z","payload":{"tools":[{"name":"skill","arguments":{"skill":"valid"}}]}}
 {"incomplete": "#;
 
-        fs::write(&session_path, content).unwrap();
-
-        let events = parse_codex_sessions(tmp.path()).unwrap();
+        let events = parse_log(content);
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].skill_path, "valid");
     }
 
     #[test]
     fn test_parse_sessions_no_skill_events() {
-        let tmp = tempdir().unwrap();
-        let session_path = tmp.path().join("sess.jsonl");
-
         let content = r#"{"timestamp":"2024-01-01T12:00:00Z","payload":{"tools":[{"name":"read_file","arguments":{"path":"/some/file"}}]}}
 {"timestamp":"2024-01-01T12:01:00Z","payload":{"message":"just text"}}"#;
 
-        fs::write(&session_path, content).unwrap();
-
-        let events = parse_codex_sessions(tmp.path()).unwrap();
+        let events = parse_log(content);
         assert!(events.is_empty());
     }
 
@@ -712,42 +491,27 @@ mod tests {
 
     #[test]
     fn test_parse_sessions_with_uri_argument() {
-        let tmp = tempdir().unwrap();
-        let session_path = tmp.path().join("sess.jsonl");
-
         let content = r#"{"timestamp":"2024-01-01T12:00:00Z","payload":{"tools":[{"name":"skill","arguments":{"uri":"skill://plugin/skill-name"}}]}}"#;
 
-        fs::write(&session_path, content).unwrap();
-
-        let events = parse_codex_sessions(tmp.path()).unwrap();
+        let events = parse_log(content);
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].skill_path, "skill://plugin/skill-name");
     }
 
     #[test]
     fn test_parse_sessions_with_skill_md_path() {
-        let tmp = tempdir().unwrap();
-        let session_path = tmp.path().join("sess.jsonl");
-
         let content = r#"{"timestamp":"2024-01-01T12:00:00Z","payload":{"tools":[{"name":"skill","arguments":{"path":"/home/user/skills/test/SKILL.md"}}]}}"#;
 
-        fs::write(&session_path, content).unwrap();
-
-        let events = parse_codex_sessions(tmp.path()).unwrap();
+        let events = parse_log(content);
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].skill_path, "/home/user/skills/test/SKILL.md");
     }
 
     #[test]
     fn test_parse_sessions_path_not_skill_md() {
-        let tmp = tempdir().unwrap();
-        let session_path = tmp.path().join("sess.jsonl");
-
         let content = r#"{"timestamp":"2024-01-01T12:00:00Z","payload":{"tools":[{"name":"skill","arguments":{"path":"/home/user/README.md"}}]}}"#;
 
-        fs::write(&session_path, content).unwrap();
-
-        let events = parse_codex_sessions(tmp.path()).unwrap();
+        let events = parse_log(content);
         assert!(events.is_empty()); // Non-SKILL.md paths are ignored
     }
 
@@ -895,12 +659,9 @@ mod tests {
 
     #[test]
     fn codex_session_with_an_invalid_utf8_line_keeps_its_other_lines() {
-        let tmp = tempdir().unwrap();
         let mut content = b"{\"text\":\"\xff\xfe broken\"}\n".to_vec();
         content.extend_from_slice(SKILL_LINE.as_bytes());
-        fs::write(tmp.path().join("session.jsonl"), content).unwrap();
-
-        let events = parse_codex_sessions(tmp.path()).unwrap();
+        let events = parse_log(content);
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].skill_path, "my-skill");
     }
@@ -929,17 +690,6 @@ mod tests {
     }
 
     #[test]
-    fn codex_command_history_with_an_invalid_utf8_line_keeps_its_other_lines() {
-        let tmp = tempdir().unwrap();
-        let path = tmp.path().join("history.jsonl");
-        let mut content = b"{\"text\":\"\xff broken\"}\n".to_vec();
-        content.extend_from_slice(br#"{"text":"kept","ts":1000,"session_id":"s"}"#);
-        fs::write(&path, content).unwrap();
-        let entries = parse_codex_command_history(&path).unwrap();
-        assert!(entries.iter().any(|e| e.text == "kept"), "{entries:?}");
-    }
-
-    #[test]
     fn skills_history_entries_without_ids_are_separate_sessions() {
         let tmp = tempdir().unwrap();
         let path = tmp.path().join("skills-history.json");
@@ -948,7 +698,7 @@ mod tests {
             r#"[{"ts": 0, "skill": "a"}, {"ts": 0, "skill": "b"}]"#,
         )
         .unwrap();
-        let events = parse_codex_skills_history(&path).unwrap();
+        let events = read_codex_skills_history(&path).unwrap();
         assert_eq!(events.len(), 2);
         assert_ne!(events[0].session_id, events[1].session_id);
     }

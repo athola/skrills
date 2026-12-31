@@ -1,6 +1,6 @@
 //! Parse Claude Code session files from ~/.claude/
 
-use super::{CommandEntry, SkillUsageEvent};
+use super::SkillUsageEvent;
 use anyhow::Result;
 use serde_json::Value;
 use std::fs;
@@ -12,9 +12,6 @@ use tracing::{debug, warn};
 pub(super) const MAX_SESSION_FILE_BYTES: u64 = 256 * 1024 * 1024;
 /// At most this many session files are scanned per build.
 pub(super) const MAX_SESSION_FILES: usize = 20_000;
-/// Command history files larger than this are skipped rather than read.
-pub(super) const MAX_HISTORY_FILE_BYTES: u64 = 64 * 1024 * 1024;
-
 /// Calls `on_line` with each non-blank line of the JSONL file at `path`.
 ///
 /// Session logs can run to hundreds of megabytes, so the file is streamed,
@@ -141,52 +138,6 @@ pub(super) fn parse_claude_sessions_with_limit(
     Ok(events)
 }
 
-/// Parse Claude Code command history from ~/.claude/history.jsonl
-pub fn parse_claude_command_history(history_path: &Path) -> Result<Vec<CommandEntry>> {
-    let mut entries = Vec::new();
-
-    if !history_path.exists() {
-        debug!("Claude history file does not exist: {:?}", history_path);
-        return Ok(entries);
-    }
-
-    // Streamed like the session logs: one truncated multibyte paste costs one
-    // line, not the whole history.
-    for_each_session_line(history_path, MAX_HISTORY_FILE_BYTES, |line| {
-        if let Ok(entry) = serde_json::from_str::<Value>(line) {
-            let text = entry
-                .get("display")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default()
-                .to_string();
-
-            let timestamp = entry.get("timestamp").and_then(|v| v.as_u64()).unwrap_or(0) / 1000; // Convert from ms to seconds
-
-            let session_id = entry
-                .get("sessionId")
-                .and_then(|v| v.as_str())
-                .unwrap_or("unknown")
-                .to_string();
-
-            let project = entry
-                .get("project")
-                .and_then(|v| v.as_str())
-                .map(|s| s.to_string());
-
-            if !text.is_empty() {
-                entries.push(CommandEntry {
-                    text,
-                    timestamp,
-                    session_id,
-                    project,
-                });
-            }
-        }
-    })?;
-
-    Ok(entries)
-}
-
 fn parse_claude_session_file(path: &Path) -> Result<Vec<SkillUsageEvent>> {
     let mut events = Vec::new();
 
@@ -195,8 +146,6 @@ fn parse_claude_session_file(path: &Path) -> Result<Vec<SkillUsageEvent>> {
         .and_then(|s| s.to_str())
         .unwrap_or("unknown")
         .to_string();
-
-    let mut last_user_prompt: Option<String> = None;
 
     for_each_session_line(path, MAX_SESSION_FILE_BYTES, |line| {
         let Ok(entry) = serde_json::from_str::<Value>(line) else {
@@ -209,26 +158,6 @@ fn parse_claude_session_file(path: &Path) -> Result<Vec<SkillUsageEvent>> {
         let Some(message) = entry.get("message") else {
             return;
         };
-
-        // Track user prompts for context. Typed prompts are written as a
-        // plain string; tool results and pasted blocks as an array.
-        if message.get("role").and_then(|r| r.as_str()) == Some("user") {
-            match message.get("content") {
-                Some(Value::String(text)) => {
-                    last_user_prompt = Some(text.chars().take(200).collect::<String>());
-                }
-                Some(Value::Array(contents)) => {
-                    for content_block in contents {
-                        if content_block.get("type").and_then(|t| t.as_str()) == Some("text") {
-                            if let Some(text) = content_block.get("text").and_then(|t| t.as_str()) {
-                                last_user_prompt = Some(text.chars().take(200).collect::<String>());
-                            }
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
 
         // Look for tool_use content blocks
         let Some(contents) = message.get("content").and_then(|c| c.as_array()) else {
@@ -263,7 +192,6 @@ fn parse_claude_session_file(path: &Path) -> Result<Vec<SkillUsageEvent>> {
                     timestamp: parse_timestamp(entry.get("timestamp").and_then(|t| t.as_str())),
                     skill_path,
                     session_id: session_id.clone(),
-                    prompt_context: last_user_prompt.clone(),
                 });
             }
         }
@@ -306,6 +234,15 @@ mod tests {
     use super::*;
     use tempfile::tempdir;
 
+    /// The events in a session log that holds `content`.
+    fn parse_log(content: impl AsRef<[u8]>) -> Vec<SkillUsageEvent> {
+        let tmp = tempdir().unwrap();
+        let project_dir = tmp.path().join("project");
+        fs::create_dir_all(&project_dir).unwrap();
+        fs::write(project_dir.join("sess.jsonl"), content).unwrap();
+        parse_claude_sessions(tmp.path()).unwrap()
+    }
+
     // =========================================================================
     // Directory and Path Tests
     // =========================================================================
@@ -340,134 +277,6 @@ mod tests {
         assert_eq!(parse_claude_sessions(tmp.path()).unwrap().len(), 1);
     }
 
-    #[test]
-    fn test_parse_nonexistent_history_file() {
-        let entries =
-            parse_claude_command_history(Path::new("/nonexistent/history.jsonl")).unwrap();
-        assert!(entries.is_empty());
-    }
-
-    // =========================================================================
-    // Command History Parsing Tests
-    // =========================================================================
-
-    #[test]
-    fn test_parse_command_history() {
-        let tmp = tempdir().unwrap();
-        let history_path = tmp.path().join("history.jsonl");
-
-        let content = r#"{"display":"test command","timestamp":1703001000000,"sessionId":"abc123","project":"/home/user/project"}
-{"display":"another command","timestamp":1703002000000,"sessionId":"abc123"}"#;
-
-        fs::write(&history_path, content).unwrap();
-
-        let entries = parse_claude_command_history(&history_path).unwrap();
-        assert_eq!(entries.len(), 2);
-        assert_eq!(entries[0].text, "test command");
-        assert_eq!(entries[0].timestamp, 1703001000);
-        assert_eq!(entries[0].project, Some("/home/user/project".to_string()));
-        assert_eq!(entries[1].text, "another command");
-        assert!(entries[1].project.is_none());
-    }
-
-    #[test]
-    fn test_parse_command_history_empty_file() {
-        let tmp = tempdir().unwrap();
-        let history_path = tmp.path().join("history.jsonl");
-        fs::write(&history_path, "").unwrap();
-
-        let entries = parse_claude_command_history(&history_path).unwrap();
-        assert!(entries.is_empty());
-    }
-
-    #[test]
-    fn test_parse_command_history_blank_lines() {
-        let tmp = tempdir().unwrap();
-        let history_path = tmp.path().join("history.jsonl");
-
-        let content = r#"{"display":"command1","timestamp":1703001000000,"sessionId":"s1"}
-
-{"display":"command2","timestamp":1703002000000,"sessionId":"s1"}
-
-{"display":"command3","timestamp":1703003000000,"sessionId":"s1"}"#;
-
-        fs::write(&history_path, content).unwrap();
-
-        let entries = parse_claude_command_history(&history_path).unwrap();
-        assert_eq!(entries.len(), 3);
-    }
-
-    #[test]
-    fn test_parse_command_history_malformed_json() {
-        let tmp = tempdir().unwrap();
-        let history_path = tmp.path().join("history.jsonl");
-
-        let content = r#"{"display":"valid","timestamp":1703001000000,"sessionId":"s1"}
-{invalid json here}
-{"display":"also valid","timestamp":1703002000000,"sessionId":"s2"}"#;
-
-        fs::write(&history_path, content).unwrap();
-
-        let entries = parse_claude_command_history(&history_path).unwrap();
-        // Should skip malformed line and continue
-        assert_eq!(entries.len(), 2);
-        assert_eq!(entries[0].text, "valid");
-        assert_eq!(entries[1].text, "also valid");
-    }
-
-    #[test]
-    fn test_parse_command_history_missing_fields() {
-        let tmp = tempdir().unwrap();
-        let history_path = tmp.path().join("history.jsonl");
-
-        let content = r#"{"display":"has all","timestamp":1703001000000,"sessionId":"s1","project":"/proj"}
-{"timestamp":1703002000000,"sessionId":"s2"}
-{"display":"no timestamp","sessionId":"s3"}
-{"display":"no session","timestamp":1703003000000}"#;
-
-        fs::write(&history_path, content).unwrap();
-
-        let entries = parse_claude_command_history(&history_path).unwrap();
-        // Entry without display text is skipped (empty text filtered)
-        assert_eq!(entries.len(), 3);
-        assert_eq!(entries[0].text, "has all");
-        assert_eq!(entries[0].session_id, "s1");
-        assert_eq!(entries[1].text, "no timestamp");
-        assert_eq!(entries[1].timestamp, 0);
-        assert_eq!(entries[2].text, "no session");
-        assert_eq!(entries[2].session_id, "unknown");
-    }
-
-    #[test]
-    fn test_parse_command_history_empty_display() {
-        let tmp = tempdir().unwrap();
-        let history_path = tmp.path().join("history.jsonl");
-
-        let content = r#"{"display":"","timestamp":1703001000000,"sessionId":"s1"}
-{"display":"non-empty","timestamp":1703002000000,"sessionId":"s2"}"#;
-
-        fs::write(&history_path, content).unwrap();
-
-        let entries = parse_claude_command_history(&history_path).unwrap();
-        // Empty display text is filtered out
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].text, "non-empty");
-    }
-
-    #[test]
-    fn test_parse_command_history_timestamp_conversion() {
-        let tmp = tempdir().unwrap();
-        let history_path = tmp.path().join("history.jsonl");
-
-        // Timestamp is in milliseconds, should be converted to seconds
-        let content = r#"{"display":"test","timestamp":1703001000123,"sessionId":"s1"}"#;
-
-        fs::write(&history_path, content).unwrap();
-
-        let entries = parse_claude_command_history(&history_path).unwrap();
-        assert_eq!(entries[0].timestamp, 1703001000); // ms / 1000 = seconds
-    }
-
     // =========================================================================
     // Session File Parsing Tests
     // =========================================================================
@@ -491,16 +300,9 @@ mod tests {
 
     #[test]
     fn test_parse_session_file_read_skill_md() {
-        let tmp = tempdir().unwrap();
-        let project_dir = tmp.path().join("project");
-        fs::create_dir_all(&project_dir).unwrap();
-        let session_path = project_dir.join("sess.jsonl");
-
         let content = r#"{"timestamp":"2024-01-01T12:00:00Z","message":{"role":"assistant","content":[{"type":"tool_use","name":"Read","input":{"file_path":"/home/user/skills/test/SKILL.md"}}]}}"#;
 
-        fs::write(&session_path, content).unwrap();
-
-        let events = parse_claude_sessions(tmp.path()).unwrap();
+        let events = parse_log(content);
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].skill_path, "/home/user/skills/test/SKILL.md");
     }
@@ -509,11 +311,6 @@ mod tests {
     /// load; only a read of a `SKILL.md` is.
     #[test]
     fn test_parse_session_file_read_skills_directory() {
-        let tmp = tempdir().unwrap();
-        let project_dir = tmp.path().join("project");
-        fs::create_dir_all(&project_dir).unwrap();
-        let session_path = project_dir.join("sess.jsonl");
-
         let read = |p: &str| {
             format!(
                 r#"{{"timestamp":"2024-01-01T12:00:00Z","message":{{"role":"assistant","content":[{{"type":"tool_use","name":"Read","input":{{"file_path":"{p}"}}}}]}}}}"#
@@ -527,47 +324,20 @@ mod tests {
             read("/home/u/.claude/skills/foo/SKILL.md"),
         ]
         .join("\n");
-        fs::write(&session_path, content).unwrap();
-
-        let events = parse_claude_sessions(tmp.path()).unwrap();
+        let events = parse_log(&content);
         let paths: Vec<_> = events.iter().map(|e| e.skill_path.as_str()).collect();
         assert_eq!(paths, vec!["/home/u/.claude/skills/foo/SKILL.md"]);
-    }
-
-    /// IN-12: typed prompts are written with `content` as a plain string
-    /// (checked against a real ~/.claude/projects session).
-    #[test]
-    fn prompt_context_is_captured_from_string_content() {
-        let tmp = tempdir().unwrap();
-        let project_dir = tmp.path().join("project");
-        fs::create_dir_all(&project_dir).unwrap();
-        let content = r#"{"timestamp":"2024-01-01T11:58:00Z","type":"user","message":{"role":"user","content":[{"type":"text","text":"an older prompt"}]}}
-{"timestamp":"2024-01-01T11:59:00Z","type":"user","message":{"role":"user","content":"please review the code"}}
-{"timestamp":"2024-01-01T12:00:00Z","message":{"role":"assistant","content":[{"type":"tool_use","name":"Skill","input":{"skill":"review"}}]}}"#;
-        fs::write(project_dir.join("sess.jsonl"), content).unwrap();
-
-        let events = parse_claude_sessions(tmp.path()).unwrap();
-        assert_eq!(events.len(), 1);
-        assert_eq!(
-            events[0].prompt_context.as_deref(),
-            Some("please review the code")
-        );
     }
 
     /// IN-33: one invalid UTF-8 byte costs its line, not the whole file.
     #[test]
     fn invalid_utf8_line_does_not_drop_the_session() {
-        let tmp = tempdir().unwrap();
-        let project_dir = tmp.path().join("project");
-        fs::create_dir_all(&project_dir).unwrap();
         let mut bytes =
             b"{\"message\":{\"role\":\"user\",\"content\":\"bad \xff byte\"}}\n".to_vec();
         bytes.extend_from_slice(
             br#"{"timestamp":"2024-01-01T12:00:00Z","message":{"role":"assistant","content":[{"type":"tool_use","name":"Skill","input":{"skill":"kept"}}]}}"#,
         );
-        fs::write(project_dir.join("sess.jsonl"), bytes).unwrap();
-
-        let events = parse_claude_sessions(tmp.path()).unwrap();
+        let events = parse_log(bytes);
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].skill_path, "kept");
     }
@@ -603,67 +373,27 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_session_file_with_prompt_context() {
-        let tmp = tempdir().unwrap();
-        let project_dir = tmp.path().join("project");
-        fs::create_dir_all(&project_dir).unwrap();
-        let session_path = project_dir.join("sess.jsonl");
-
-        let content = r#"{"timestamp":"2024-01-01T11:59:00Z","message":{"role":"user","content":[{"type":"text","text":"Please run the test skill"}]}}
-{"timestamp":"2024-01-01T12:00:00Z","message":{"role":"assistant","content":[{"type":"tool_use","name":"Skill","input":{"skill":"test-skill"}}]}}"#;
-
-        fs::write(&session_path, content).unwrap();
-
-        let events = parse_claude_sessions(tmp.path()).unwrap();
-        assert_eq!(events.len(), 1);
-        assert_eq!(
-            events[0].prompt_context,
-            Some("Please run the test skill".to_string())
-        );
-    }
-
-    #[test]
     fn test_parse_session_file_skill_uri() {
-        let tmp = tempdir().unwrap();
-        let project_dir = tmp.path().join("project");
-        fs::create_dir_all(&project_dir).unwrap();
-        let session_path = project_dir.join("sess.jsonl");
-
         let content = r#"{"timestamp":"2024-01-01T12:00:00Z","message":{"role":"assistant","content":[{"type":"tool_use","name":"Skill","input":{"uri":"skill://my-plugin/my-skill"}}]}}"#;
 
-        fs::write(&session_path, content).unwrap();
-
-        let events = parse_claude_sessions(tmp.path()).unwrap();
+        let events = parse_log(content);
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].skill_path, "skill://my-plugin/my-skill");
     }
 
     #[test]
     fn test_parse_session_file_empty() {
-        let tmp = tempdir().unwrap();
-        let project_dir = tmp.path().join("project");
-        fs::create_dir_all(&project_dir).unwrap();
-        let session_path = project_dir.join("empty.jsonl");
-        fs::write(&session_path, "").unwrap();
-
-        let events = parse_claude_sessions(tmp.path()).unwrap();
+        let events = parse_log("");
         assert!(events.is_empty());
     }
 
     #[test]
     fn test_parse_session_file_malformed_entries() {
-        let tmp = tempdir().unwrap();
-        let project_dir = tmp.path().join("project");
-        fs::create_dir_all(&project_dir).unwrap();
-        let session_path = project_dir.join("sess.jsonl");
-
         let content = r#"not valid json
 {"timestamp":"2024-01-01T12:00:00Z","message":{"role":"assistant","content":[{"type":"tool_use","name":"Skill","input":{"skill":"valid-skill"}}]}}
 {"incomplete": true"#;
 
-        fs::write(&session_path, content).unwrap();
-
-        let events = parse_claude_sessions(tmp.path()).unwrap();
+        let events = parse_log(content);
         // Should recover and parse valid entry
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].skill_path, "valid-skill");
@@ -671,17 +401,10 @@ mod tests {
 
     #[test]
     fn test_parse_session_file_no_skill_events() {
-        let tmp = tempdir().unwrap();
-        let project_dir = tmp.path().join("project");
-        fs::create_dir_all(&project_dir).unwrap();
-        let session_path = project_dir.join("sess.jsonl");
-
         let content = r#"{"timestamp":"2024-01-01T12:00:00Z","message":{"role":"assistant","content":[{"type":"tool_use","name":"Read","input":{"file_path":"/some/regular/file.txt"}}]}}
 {"timestamp":"2024-01-01T12:01:00Z","message":{"role":"assistant","content":[{"type":"text","text":"Just some text"}]}}"#;
 
-        fs::write(&session_path, content).unwrap();
-
-        let events = parse_claude_sessions(tmp.path()).unwrap();
+        let events = parse_log(content);
         assert!(events.is_empty());
     }
 
@@ -819,47 +542,9 @@ mod tests {
         assert_eq!(extract_skill_path(&input), None);
     }
 
-    // =========================================================================
-    // Prompt Context Truncation Tests
-    // =========================================================================
-
-    #[test]
-    fn test_prompt_context_truncation() {
-        let tmp = tempdir().unwrap();
-        let project_dir = tmp.path().join("project");
-        fs::create_dir_all(&project_dir).unwrap();
-        let session_path = project_dir.join("sess.jsonl");
-
-        // Create a very long prompt
-        let long_prompt = "a".repeat(500);
-        let content = format!(
-            r#"{{"timestamp":"2024-01-01T11:59:00Z","message":{{"role":"user","content":[{{"type":"text","text":"{}"}}]}}}}
-{{"timestamp":"2024-01-01T12:00:00Z","message":{{"role":"assistant","content":[{{"type":"tool_use","name":"Skill","input":{{"skill":"test"}}}}]}}}}"#,
-            long_prompt
-        );
-
-        fs::write(&session_path, content).unwrap();
-
-        let events = parse_claude_sessions(tmp.path()).unwrap();
-        assert_eq!(events.len(), 1);
-        // Prompt should be truncated to 200 chars
-        assert_eq!(events[0].prompt_context.as_ref().unwrap().len(), 200);
-    }
-
     #[test]
     fn timestamp_before_1970_is_unknown() {
         assert_eq!(parse_timestamp(Some("1960-01-01T00:00:00Z")), 0);
-    }
-
-    #[test]
-    fn command_history_with_an_invalid_utf8_line_keeps_its_other_lines() {
-        let tmp = tempdir().unwrap();
-        let path = tmp.path().join("history.jsonl");
-        let mut content = b"{\"display\":\"\xff broken\"}\n".to_vec();
-        content.extend_from_slice(br#"{"display":"kept","timestamp":1000,"sessionId":"s"}"#);
-        fs::write(&path, content).unwrap();
-        let entries = parse_claude_command_history(&path).unwrap();
-        assert!(entries.iter().any(|e| e.text == "kept"), "{entries:?}");
     }
 
     #[cfg(unix)]

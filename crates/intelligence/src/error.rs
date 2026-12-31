@@ -1,17 +1,9 @@
-//! Structured error type for the intelligence crate (T2.7 scaffold).
+//! Structured error type for the intelligence crate.
 //!
-//! Public API note: the crate's existing functions return
-//! `anyhow::Result<T>` and that surface is **preserved** to avoid
-//! rippling type changes across all callers (server, analyze, the
-//! cold-window engine). [`IntelligenceError`] is exposed alongside
-//! `anyhow::Error` for callers that want to match on specific
-//! failure modes, e.g. retry on `GitHubApi { status: 502 .. }`.
-//!
-//! Internal call sites currently use `anyhow::bail!` for ergonomics.
-//! Migration of those sites to construct [`IntelligenceError`]
-//! variants is follow-up work; the conversion is automatic via the
-//! `?` operator because `IntelligenceError` implements
-//! `std::error::Error` and `anyhow::Error: From<E>`.
+//! The crate's functions return `anyhow::Result<T>`. [`IntelligenceError`]
+//! converts into it through `?`, and a caller that wants to match on a
+//! failure mode, e.g. retry on `GitHubApi { status: 502 .. }`, recovers it
+//! with `downcast_ref`.
 
 use std::path::PathBuf;
 

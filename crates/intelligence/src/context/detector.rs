@@ -927,188 +927,157 @@ This is a great project for testing things.
         assert_eq!(profile.languages.len(), 3);
     }
 
+    /// Type of a project that holds only `files`.
+    fn classify(files: &[(&str, &str)], profile: &ProjectProfile) -> ProjectType {
+        let tmp = tempdir().unwrap();
+        for (name, content) in files {
+            let path = tmp.path().join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, content).unwrap();
+        }
+        classify_project_type(tmp.path(), profile)
+    }
+
     #[test]
     fn test_classify_project_type_pnpm_workspace() {
-        let tmp = tempdir().unwrap();
-        fs::write(
-            tmp.path().join("pnpm-workspace.yaml"),
-            "packages:\n  - 'packages/*'",
-        )
-        .unwrap();
-
-        let profile = ProjectProfile::default();
-        let project_type = classify_project_type(tmp.path(), &profile);
-
-        assert_eq!(project_type, ProjectType::Monorepo);
+        assert_eq!(
+            classify(
+                &[("pnpm-workspace.yaml", "packages:\n  - 'packages/*'")],
+                &ProjectProfile::default()
+            ),
+            ProjectType::Monorepo
+        );
     }
 
     #[test]
     fn test_classify_project_type_nx() {
-        let tmp = tempdir().unwrap();
-        fs::write(tmp.path().join("nx.json"), "{}").unwrap();
-
-        let profile = ProjectProfile::default();
-        let project_type = classify_project_type(tmp.path(), &profile);
-
-        assert_eq!(project_type, ProjectType::Monorepo);
+        assert_eq!(
+            classify(&[("nx.json", "{}")], &ProjectProfile::default()),
+            ProjectType::Monorepo
+        );
     }
 
     #[test]
     fn test_classify_project_type_cargo_workspace() {
-        let tmp = tempdir().unwrap();
         let cargo = r#"
 [workspace]
 members = ["crates/*"]
 "#;
-        fs::write(tmp.path().join("Cargo.toml"), cargo).unwrap();
-
-        let profile = ProjectProfile::default();
-        let project_type = classify_project_type(tmp.path(), &profile);
-
-        assert_eq!(project_type, ProjectType::Monorepo);
+        assert_eq!(
+            classify(&[("Cargo.toml", cargo)], &ProjectProfile::default()),
+            ProjectType::Monorepo
+        );
     }
 
     #[test]
     fn test_classify_project_type_plugin() {
-        let tmp = tempdir().unwrap();
-        fs::write(tmp.path().join("plugin.json"), "{}").unwrap();
-
-        let profile = ProjectProfile::default();
-        let project_type = classify_project_type(tmp.path(), &profile);
-
-        assert_eq!(project_type, ProjectType::Plugin);
+        assert_eq!(
+            classify(&[("plugin.json", "{}")], &ProjectProfile::default()),
+            ProjectType::Plugin
+        );
     }
 
     #[test]
     fn test_classify_project_type_claude_plugin() {
-        let tmp = tempdir().unwrap();
-        fs::write(tmp.path().join(".claude-plugin"), "").unwrap();
-
-        let profile = ProjectProfile::default();
-        let project_type = classify_project_type(tmp.path(), &profile);
-
-        assert_eq!(project_type, ProjectType::Plugin);
+        assert_eq!(
+            classify(&[(".claude-plugin", "")], &ProjectProfile::default()),
+            ProjectType::Plugin
+        );
     }
 
     #[test]
     fn test_classify_project_type_plugin_from_keywords() {
-        let tmp = tempdir().unwrap();
-
         let profile = ProjectProfile {
             keywords: vec!["plugin".to_string(), "cli".to_string()],
             ..Default::default()
         };
 
-        let project_type = classify_project_type(tmp.path(), &profile);
-
-        assert_eq!(project_type, ProjectType::Plugin);
+        assert_eq!(classify(&[], &profile), ProjectType::Plugin);
     }
 
     #[test]
     fn test_classify_project_type_extension_keyword() {
-        let tmp = tempdir().unwrap();
-
         let profile = ProjectProfile {
             keywords: vec!["extension".to_string()],
             ..Default::default()
         };
 
-        let project_type = classify_project_type(tmp.path(), &profile);
-
-        assert_eq!(project_type, ProjectType::Plugin);
+        assert_eq!(classify(&[], &profile), ProjectType::Plugin);
     }
 
     #[test]
     fn test_classify_project_type_service_dockerfile() {
-        let tmp = tempdir().unwrap();
-        fs::write(tmp.path().join("Dockerfile"), "FROM rust").unwrap();
-
-        let profile = ProjectProfile::default();
-        let project_type = classify_project_type(tmp.path(), &profile);
-
-        assert_eq!(project_type, ProjectType::Service);
+        assert_eq!(
+            classify(&[("Dockerfile", "FROM rust")], &ProjectProfile::default()),
+            ProjectType::Service
+        );
     }
 
     #[test]
     fn test_classify_project_type_service_docker_compose() {
-        let tmp = tempdir().unwrap();
-        fs::write(tmp.path().join("docker-compose.yml"), "version: '3'").unwrap();
-
-        let profile = ProjectProfile::default();
-        let project_type = classify_project_type(tmp.path(), &profile);
-
-        assert_eq!(project_type, ProjectType::Service);
+        assert_eq!(
+            classify(
+                &[("docker-compose.yml", "version: '3'")],
+                &ProjectProfile::default()
+            ),
+            ProjectType::Service
+        );
     }
 
     #[test]
     fn test_classify_project_type_service_docker_compose_yaml() {
-        let tmp = tempdir().unwrap();
-        fs::write(tmp.path().join("docker-compose.yaml"), "version: '3'").unwrap();
-
-        let profile = ProjectProfile::default();
-        let project_type = classify_project_type(tmp.path(), &profile);
-
-        assert_eq!(project_type, ProjectType::Service);
+        assert_eq!(
+            classify(
+                &[("docker-compose.yaml", "version: '3'")],
+                &ProjectProfile::default()
+            ),
+            ProjectType::Service
+        );
     }
 
     #[test]
     fn test_classify_project_type_service_from_frameworks() {
-        let tmp = tempdir().unwrap();
-
         let profile = ProjectProfile {
             frameworks: vec!["FastAPI".to_string()],
             ..Default::default()
         };
 
-        let project_type = classify_project_type(tmp.path(), &profile);
-
-        assert_eq!(project_type, ProjectType::Service);
+        assert_eq!(classify(&[], &profile), ProjectType::Service);
     }
 
     #[test]
     fn test_classify_project_type_service_express_framework() {
-        let tmp = tempdir().unwrap();
-
         let profile = ProjectProfile {
             frameworks: vec!["Express".to_string()],
             ..Default::default()
         };
 
-        let project_type = classify_project_type(tmp.path(), &profile);
-
-        assert_eq!(project_type, ProjectType::Service);
+        assert_eq!(classify(&[], &profile), ProjectType::Service);
     }
 
     #[test]
     fn test_classify_project_type_service_axum_framework() {
-        let tmp = tempdir().unwrap();
-
         let profile = ProjectProfile {
             frameworks: vec!["Axum".to_string()],
             ..Default::default()
         };
 
-        let project_type = classify_project_type(tmp.path(), &profile);
-
-        assert_eq!(project_type, ProjectType::Service);
+        assert_eq!(classify(&[], &profile), ProjectType::Service);
     }
 
     #[test]
     fn test_classify_project_type_library_rust_lib_rs() {
-        let tmp = tempdir().unwrap();
-        let src = tmp.path().join("src");
-        fs::create_dir_all(&src).unwrap();
-        fs::write(src.join("lib.rs"), "pub fn foo() {}").unwrap();
-
-        let profile = ProjectProfile::default();
-        let project_type = classify_project_type(tmp.path(), &profile);
-
-        assert_eq!(project_type, ProjectType::Library);
+        assert_eq!(
+            classify(
+                &[("src/lib.rs", "pub fn foo() {}")],
+                &ProjectProfile::default()
+            ),
+            ProjectType::Library
+        );
     }
 
     #[test]
     fn test_classify_project_type_library_cargo_lib_section() {
-        let tmp = tempdir().unwrap();
         let cargo = r#"
 [package]
 name = "mylib"
@@ -1117,88 +1086,76 @@ version = "0.1.0"
 [lib]
 name = "mylib"
 "#;
-        fs::write(tmp.path().join("Cargo.toml"), cargo).unwrap();
-
         let mut profile = ProjectProfile::default();
         profile.dependencies.insert("rust".to_string(), Vec::new());
 
-        let project_type = classify_project_type(tmp.path(), &profile);
-
-        assert_eq!(project_type, ProjectType::Library);
+        assert_eq!(
+            classify(&[("Cargo.toml", cargo)], &profile),
+            ProjectType::Library
+        );
     }
 
     #[test]
     fn test_classify_project_type_application_main_rs() {
-        let tmp = tempdir().unwrap();
-        let src = tmp.path().join("src");
-        fs::create_dir_all(&src).unwrap();
-        fs::write(src.join("main.rs"), "fn main() {}").unwrap();
-
-        let profile = ProjectProfile::default();
-        let project_type = classify_project_type(tmp.path(), &profile);
-
-        assert_eq!(project_type, ProjectType::Application);
+        assert_eq!(
+            classify(
+                &[("src/main.rs", "fn main() {}")],
+                &ProjectProfile::default()
+            ),
+            ProjectType::Application
+        );
     }
 
     #[test]
     fn test_classify_project_type_application_main_py() {
-        let tmp = tempdir().unwrap();
-        let src = tmp.path().join("src");
-        fs::create_dir_all(&src).unwrap();
-        fs::write(src.join("main.py"), "if __name__ == '__main__': pass").unwrap();
-
-        let profile = ProjectProfile::default();
-        let project_type = classify_project_type(tmp.path(), &profile);
-
-        assert_eq!(project_type, ProjectType::Application);
+        assert_eq!(
+            classify(
+                &[("src/main.py", "if __name__ == '__main__': pass")],
+                &ProjectProfile::default()
+            ),
+            ProjectType::Application
+        );
     }
 
     #[test]
     fn test_classify_project_type_application_index_ts() {
-        let tmp = tempdir().unwrap();
-        let src = tmp.path().join("src");
-        fs::create_dir_all(&src).unwrap();
-        fs::write(src.join("index.ts"), "console.log()").unwrap();
-
-        let profile = ProjectProfile::default();
-        let project_type = classify_project_type(tmp.path(), &profile);
-
-        assert_eq!(project_type, ProjectType::Application);
+        assert_eq!(
+            classify(
+                &[("src/index.ts", "console.log()")],
+                &ProjectProfile::default()
+            ),
+            ProjectType::Application
+        );
     }
 
     #[test]
     fn test_classify_project_type_application_index_js() {
-        let tmp = tempdir().unwrap();
-        let src = tmp.path().join("src");
-        fs::create_dir_all(&src).unwrap();
-        fs::write(src.join("index.js"), "console.log()").unwrap();
-
-        let profile = ProjectProfile::default();
-        let project_type = classify_project_type(tmp.path(), &profile);
-
-        assert_eq!(project_type, ProjectType::Application);
+        assert_eq!(
+            classify(
+                &[("src/index.js", "console.log()")],
+                &ProjectProfile::default()
+            ),
+            ProjectType::Application
+        );
     }
 
     #[test]
     fn test_classify_project_type_application_app_py() {
-        let tmp = tempdir().unwrap();
-        fs::write(tmp.path().join("app.py"), "app = Flask(__name__)").unwrap();
-
-        let profile = ProjectProfile::default();
-        let project_type = classify_project_type(tmp.path(), &profile);
-
-        assert_eq!(project_type, ProjectType::Application);
+        assert_eq!(
+            classify(
+                &[("app.py", "app = Flask(__name__)")],
+                &ProjectProfile::default()
+            ),
+            ProjectType::Application
+        );
     }
 
     #[test]
     fn test_classify_project_type_unknown() {
-        let tmp = tempdir().unwrap();
-        // Just an empty directory with no project markers
-
-        let profile = ProjectProfile::default();
-        let project_type = classify_project_type(tmp.path(), &profile);
-
-        assert_eq!(project_type, ProjectType::Unknown);
+        assert_eq!(
+            classify(&[], &ProjectProfile::default()),
+            ProjectType::Unknown
+        );
     }
 
     #[test]

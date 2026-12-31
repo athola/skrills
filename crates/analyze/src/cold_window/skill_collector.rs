@@ -271,7 +271,7 @@ impl Walker<'_> {
                 Some(n) => n,
                 None => continue,
             };
-            if !name.eq_ignore_ascii_case("SKILL.md") && !name.eq_ignore_ascii_case("skill.md") {
+            if !name.eq_ignore_ascii_case("SKILL.md") {
                 continue;
             }
             // One skill per directory, even where `SKILL.md` and

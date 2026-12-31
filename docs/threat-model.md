@@ -152,7 +152,7 @@ flowchart TD
 - **Argument Checks**: Each tool checks the arguments it reads. Calls are not validated against the published JSON schema.
 
 #### Data Protection
-- **Owner-Only Records**: Subagent prompts and outputs are saved in `~/.codex/subagents/runs.json`; command history text and prompt keywords are saved in `~/.skrills/analytics_cache.json` when analytics are persisted. Both files are readable only by their owner on Unix.
+- **Owner-Only Records**: Subagent prompts and outputs are saved in `~/.codex/subagents/runs.json`; skill use counts and times are saved in `~/.skrills/analytics_cache.json` when analytics are persisted. Both files are readable only by their owner on Unix.
 - **Ephemeral Cache with TTL**: Manages transient data efficiently.
 - **Secure File Permissions**: Recommendations provided for data at rest.
 
@@ -225,7 +225,7 @@ flowchart TD
 ## Compliance Considerations
 
 ### GDPR (User Prompts as Personal Data)
-Subagent runs keep their prompts and outputs in `~/.codex/subagents/runs.json`, and persisted analytics keep command history text in `~/.skrills/analytics_cache.json`. `~/.skrills/metrics.db` keeps session IDs with the skills each session loaded, but no prompt text. Delete those files to remove the data.
+Subagent runs keep their prompts and outputs in `~/.codex/subagents/runs.json`, and persisted analytics keep skill use counts and times in `~/.skrills/analytics_cache.json`. A cache saved by skrills 0.10 or earlier also holds command history until it is saved again or deleted. `~/.skrills/metrics.db` keeps session IDs with the skills each session loaded, but no prompt text. Delete those files to remove the data.
 
 ### Security Frameworks
 `skrills` has not been assessed against the OWASP Top 10, the CWE Top 25 or the NIST Cybersecurity Framework.

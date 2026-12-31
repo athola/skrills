@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::github::{
     apply_github_auth, build_client, github_api_base, raw_content_base, read_body_capped,
-    same_origin, truncate_for_message, HTTP_TIMEOUT, MAX_BODY_BYTES,
+    truncate_for_message, HTTP_TIMEOUT, MAX_BODY_BYTES,
 };
 
 /// A skill found on GitHub.
@@ -170,24 +170,9 @@ fn clamp_per_page(limit: usize) -> usize {
     limit.clamp(1, 100)
 }
 
-/// Accepts a plain language name (`rust`, `c++`, `c#`, `objective-c`) and
-/// refuses anything else, so a caller cannot smuggle further qualifiers
-/// (`rust repo:attacker/x`) into the query sent with the user's token.
-fn validate_language(language: &str) -> Result<&str> {
-    if !language.is_empty()
-        && language
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '#' | '.' | '-'))
-    {
-        Ok(language)
-    } else {
-        anyhow::bail!("invalid search language {language:?}")
-    }
-}
-
 /// Internal search function that performs the raw GitHub API call.
 /// This function does NOT sanitize the query, so it should only be called
-/// with trusted input (e.g., from `search_skills_advanced`).
+/// with trusted input, as [`search_github_skills`] does.
 async fn search_github_raw(query: &str, limit: usize) -> Result<Vec<GitHubSkillResult>> {
     let client = build_client(HTTP_TIMEOUT)?;
 
@@ -277,66 +262,6 @@ fn build_raw_url(full_name: &str, path: &str) -> Option<String> {
         segments.extend(path.split('/').filter(|s| !s.is_empty()));
     }
     Some(url.into())
-}
-
-/// Fetch the content of a skill from its raw URL.
-///
-/// Only URLs on the raw content host (`https://raw.githubusercontent.com`)
-/// are fetched. Anything else is refused before a request is made, so the
-/// `GITHUB_TOKEN` bearer header is never sent to another host.
-pub async fn fetch_skill_content(raw_url: &str) -> Result<String> {
-    let url = reqwest::Url::parse(raw_url)?;
-    let raw_base = raw_content_base();
-    if !same_origin(&url, &raw_base) {
-        anyhow::bail!("refusing to fetch {raw_url}: only {raw_base} URLs are allowed");
-    }
-
-    let client = build_client(HTTP_TIMEOUT)?;
-    let response = apply_github_auth(client.get(url)).send().await?;
-
-    if !response.status().is_success() {
-        return Err(crate::IntelligenceError::FetchFailed {
-            status: response.status().as_u16(),
-        }
-        .into());
-    }
-
-    read_body_capped(response, MAX_BODY_BYTES).await
-}
-
-/// Search for skills with specific criteria.
-pub async fn search_skills_advanced(
-    keywords: &[String],
-    language: Option<&str>,
-    min_stars: Option<u64>,
-    limit: usize,
-) -> Result<Vec<GitHubSkillResult>> {
-    let mut query_parts = vec!["filename:SKILL.md".to_string()];
-
-    // Add sanitized keywords (user input)
-    for keyword in keywords {
-        let sanitized = sanitize_github_query(keyword);
-        if !sanitized.is_empty() {
-            query_parts.push(sanitized);
-        }
-    }
-
-    // Add language filter, validated: it reaches the query unsanitized.
-    if let Some(lang) = language {
-        query_parts.push(format!("language:{}", validate_language(lang)?));
-    }
-
-    let query = query_parts.join(" ");
-    // Use raw search since we've already sanitized user input and
-    // added trusted operators
-    let mut results = search_github_raw(&query, limit).await?;
-
-    // Code search has no `stars:` qualifier (it belongs to repository search),
-    // so the floor is applied to each result's repository instead.
-    if let Some(stars) = min_stars {
-        results.retain(|r| r.stars >= stars);
-    }
-    Ok(results)
 }
 
 #[cfg(test)]
@@ -432,14 +357,6 @@ mod tests {
         let _r = set_env_var("GITHUB_RAW_BASE_URL", None);
         assert_eq!(github_api_base(), "https://api.github.com");
         assert_eq!(raw_content_base(), "https://raw.githubusercontent.com");
-    }
-
-    #[test]
-    #[serial]
-    fn test_github_api_base_default() {
-        let _g = env_guard();
-        let _api_guard = set_env_var("GITHUB_API_BASE_URL", None);
-        assert_eq!(github_api_base(), "https://api.github.com");
     }
 
     #[test]
@@ -620,48 +537,6 @@ mod tests {
         assert_eq!(sanitize_github_query("time 12:30"), "time 12:30");
         assert_eq!(sanitize_github_query("key:value"), "key:value");
     }
-
-    #[test]
-    fn test_github_skill_result_serialization() {
-        let result = GitHubSkillResult {
-            repo_url: "https://github.com/owner/repo".to_string(),
-            skill_path: "skills/test/SKILL.md".to_string(),
-            file_url: "https://github.com/owner/repo/blob/main/skills/test/SKILL.md".to_string(),
-            description: Some("Test repo".to_string()),
-            stars: 100,
-            last_updated: "2024-01-01T00:00:00Z".to_string(),
-            raw_url: Some(
-                "https://raw.githubusercontent.com/owner/repo/HEAD/skills/test/SKILL.md"
-                    .to_string(),
-            ),
-        };
-
-        let json = serde_json::to_string(&result).unwrap();
-        let deserialized: GitHubSkillResult = serde_json::from_str(&json).unwrap();
-
-        assert_eq!(deserialized.repo_url, result.repo_url);
-        assert_eq!(deserialized.stars, 100);
-        assert_eq!(deserialized.description, Some("Test repo".to_string()));
-    }
-
-    #[test]
-    fn test_github_skill_result_with_none_description() {
-        let result = GitHubSkillResult {
-            repo_url: "https://github.com/owner/repo".to_string(),
-            skill_path: "SKILL.md".to_string(),
-            file_url: "https://github.com/owner/repo/blob/main/SKILL.md".to_string(),
-            description: None,
-            stars: 0,
-            last_updated: "".to_string(),
-            raw_url: None,
-        };
-
-        let json = serde_json::to_string(&result).unwrap();
-        let deserialized: GitHubSkillResult = serde_json::from_str(&json).unwrap();
-
-        assert!(deserialized.description.is_none());
-        assert!(deserialized.raw_url.is_none());
-    }
 }
 
 /// Property-based tests for sanitize_github_query using proptest.
@@ -684,16 +559,6 @@ mod proptest_tests {
         fn sanitize_never_increases_length(input in "\\PC*") {
             let result = sanitize_github_query(&input);
             prop_assert!(result.len() <= input.len());
-        }
-
-        /// Property: sanitize_github_query should always return valid UTF-8.
-        /// In Rust, String is guaranteed valid UTF-8, so reaching here without panic proves validity.
-        #[test]
-        fn sanitize_returns_valid_utf8(input in "\\PC*") {
-            let result = sanitize_github_query(&input);
-            // Verify we can iterate chars (would panic on invalid UTF-8 if String were somehow corrupted)
-            let char_count = result.chars().count();
-            prop_assert!(char_count <= input.chars().count());
         }
 
         /// Property: If input has no operators, only whitespace normalization should occur.
@@ -829,30 +694,67 @@ mod integration_tests {
     use wiremock::matchers::{method, path, query_param_contains};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
-    #[tokio::test]
-    #[serial]
-    async fn search_reports_rate_limit_on_429() {
+    /// A mock GitHub, reached with `token`.
+    async fn github(token: Option<&str>) -> (MockServer, [skrills_test_utils::EnvVarGuard; 2]) {
         let server = MockServer::start().await;
-        let _api_guard = set_env_var("GITHUB_API_BASE_URL", Some(&server.uri()));
-        let _token_guard = set_env_var("GITHUB_TOKEN", None);
+        let env = [
+            set_env_var("GITHUB_API_BASE_URL", Some(&server.uri())),
+            set_env_var("GITHUB_TOKEN", token),
+        ];
+        (server, env)
+    }
+
+    /// Answers every code search with `status` and `body`.
+    async fn answer_search(server: &MockServer, status: u16, body: impl Into<Vec<u8>>) {
         Mock::given(method("GET"))
             .and(path("/search/code"))
-            .respond_with(ResponseTemplate::new(429).set_body_string("slow down"))
-            .mount(&server)
+            .respond_with(ResponseTemplate::new(status).set_body_bytes(body))
+            .mount(server)
             .await;
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn search_errors_say_what_to_do() {
+        let (server, _env) = github(None).await;
+        for (status, body, expected) in [
+            (429, "slow down", "rate limit"),
+            (403, "API rate limit exceeded for IP", "rate limit"),
+            (403, "Repository access blocked", "forbidden"),
+            (401, "Bad credentials", "authentication failed"),
+            (422, "Validation Failed", "query invalid"),
+            (500, "Internal Server Error", "Internal Server Error"),
+        ] {
+            server.reset().await;
+            answer_search(&server, status, body).await;
+            let err = search_github_skills("testing", 10)
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains(expected), "{status}: {err}");
+            assert!(err.contains(&format!("HTTP {status}")), "{status}: {err}");
+        }
+    }
+
+    /// IN-5: an oversized body is refused instead of buffered whole.
+    #[tokio::test]
+    #[serial]
+    async fn an_oversized_search_reply_is_refused() {
+        let (server, _env) = github(None).await;
+        // Valid JSON, so only the size can be what refuses it.
+        let body = format!(r#"{{"items": []}}{}"#, " ".repeat(MAX_BODY_BYTES));
+        answer_search(&server, 200, body).await;
         let err = search_github_skills("testing", 10)
             .await
             .unwrap_err()
             .to_string();
-        assert!(err.contains("rate limit"), "{err}");
+        assert!(err.contains("limit"), "{err}");
     }
 
     #[tokio::test]
     #[serial]
     async fn search_with_nothing_left_after_sanitizing_is_refused() {
-        let server = MockServer::start().await;
-        let _api_guard = set_env_var("GITHUB_API_BASE_URL", Some(&server.uri()));
-        let _token_guard = set_env_var("GITHUB_TOKEN", None);
+        let (server, _env) = github(None).await;
         Mock::given(method("GET"))
             .and(path("/search/code"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({"items": []})))
@@ -864,31 +766,8 @@ mod integration_tests {
 
     #[tokio::test]
     #[serial]
-    async fn search_skills_advanced_rejects_a_language_carrying_qualifiers() {
-        let server = MockServer::start().await;
-        let _api_guard = set_env_var("GITHUB_API_BASE_URL", Some(&server.uri()));
-        let _token_guard = set_env_var("GITHUB_TOKEN", None);
-        Mock::given(method("GET"))
-            .and(path("/search/code"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"items": []})))
-            .expect(0)
-            .mount(&server)
-            .await;
-        let keywords = vec!["async".to_string()];
-        assert!(
-            search_skills_advanced(&keywords, Some("rust repo:attacker/x"), None, 10)
-                .await
-                .is_err()
-        );
-    }
-
-    #[tokio::test]
-    #[serial]
     async fn test_search_github_skills_success() {
-        let server = MockServer::start().await;
-
-        let _api_guard = set_env_var("GITHUB_API_BASE_URL", Some(&server.uri()));
-        let _token_guard = set_env_var("GITHUB_TOKEN", None);
+        let (server, _env) = github(None).await;
 
         let mock_response = json!({
             "items": [
@@ -945,216 +824,6 @@ mod integration_tests {
         assert!(results[1].description.is_none());
     }
 
-    #[tokio::test]
-    #[serial]
-    async fn test_search_github_skills_empty_results() {
-        let server = MockServer::start().await;
-
-        let _api_guard = set_env_var("GITHUB_API_BASE_URL", Some(&server.uri()));
-        let _token_guard = set_env_var("GITHUB_TOKEN", None);
-
-        let mock_response = json!({
-            "items": []
-        });
-
-        Mock::given(method("GET"))
-            .and(path("/search/code"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(&mock_response))
-            .mount(&server)
-            .await;
-
-        let results = search_github_skills("nonexistent", 10).await.unwrap();
-
-        assert!(results.is_empty());
-    }
-
-    #[tokio::test]
-    #[serial]
-    async fn test_search_github_skills_rate_limit_error() {
-        let server = MockServer::start().await;
-
-        let _api_guard = set_env_var("GITHUB_API_BASE_URL", Some(&server.uri()));
-        let _token_guard = set_env_var("GITHUB_TOKEN", None);
-
-        Mock::given(method("GET"))
-            .and(path("/search/code"))
-            .respond_with(ResponseTemplate::new(403).set_body_json(json!({
-                "message": "API rate limit exceeded for IP"
-            })))
-            .mount(&server)
-            .await;
-
-        let result = search_github_skills("testing", 10).await;
-
-        assert!(result.is_err());
-        let error_msg = result.unwrap_err().to_string();
-        assert!(
-            error_msg.contains("rate limit") || error_msg.contains("403"),
-            "Expected rate limit error, got: {}",
-            error_msg
-        );
-    }
-
-    #[tokio::test]
-    #[serial]
-    async fn test_search_github_skills_auth_error() {
-        let server = MockServer::start().await;
-
-        let _api_guard = set_env_var("GITHUB_API_BASE_URL", Some(&server.uri()));
-        let _token_guard = set_env_var("GITHUB_TOKEN", Some("invalid-token"));
-
-        Mock::given(method("GET"))
-            .and(path("/search/code"))
-            .respond_with(ResponseTemplate::new(401).set_body_json(json!({
-                "message": "Bad credentials"
-            })))
-            .mount(&server)
-            .await;
-
-        let result = search_github_skills("testing", 10).await;
-
-        assert!(result.is_err());
-        let error_msg = result.unwrap_err().to_string();
-        assert!(
-            error_msg.contains("authentication") || error_msg.contains("401"),
-            "Expected auth error, got: {}",
-            error_msg
-        );
-    }
-
-    #[tokio::test]
-    #[serial]
-    async fn test_search_github_skills_invalid_query_error() {
-        let server = MockServer::start().await;
-
-        let _api_guard = set_env_var("GITHUB_API_BASE_URL", Some(&server.uri()));
-        let _token_guard = set_env_var("GITHUB_TOKEN", None);
-
-        Mock::given(method("GET"))
-            .and(path("/search/code"))
-            .respond_with(ResponseTemplate::new(422).set_body_json(json!({
-                "message": "Validation Failed"
-            })))
-            .mount(&server)
-            .await;
-
-        // An empty query is refused before any request, so a non-empty one
-        // reaches the 422 mapping.
-        let result = search_github_skills("testing", 10).await;
-
-        assert!(result.is_err());
-        let error_msg = result.unwrap_err().to_string();
-        assert!(
-            error_msg.contains("invalid") || error_msg.contains("422"),
-            "Expected validation error, got: {}",
-            error_msg
-        );
-    }
-
-    #[tokio::test]
-    #[serial]
-    async fn test_search_github_skills_server_error() {
-        let server = MockServer::start().await;
-
-        let _api_guard = set_env_var("GITHUB_API_BASE_URL", Some(&server.uri()));
-        let _token_guard = set_env_var("GITHUB_TOKEN", None);
-
-        Mock::given(method("GET"))
-            .and(path("/search/code"))
-            .respond_with(ResponseTemplate::new(500).set_body_json(json!({
-                "message": "Internal Server Error"
-            })))
-            .mount(&server)
-            .await;
-
-        let result = search_github_skills("testing", 10).await;
-
-        assert!(result.is_err());
-        let error_msg = result.unwrap_err().to_string();
-        assert!(
-            error_msg.contains("500") || error_msg.contains("error"),
-            "Expected server error, got: {}",
-            error_msg
-        );
-    }
-
-    #[tokio::test]
-    #[serial]
-    async fn test_fetch_skill_content_success() {
-        let server = MockServer::start().await;
-        let _raw_guard = set_env_var("GITHUB_RAW_BASE_URL", Some(&server.uri()));
-        let _token_guard = set_env_var("GITHUB_TOKEN", None);
-
-        let skill_content = r#"---
-description: Test skill
-triggers:
-  - test
----
-# Test Skill
-
-This is a test skill."#;
-
-        Mock::given(method("GET"))
-            .and(path("/owner/repo/HEAD/SKILL.md"))
-            .respond_with(ResponseTemplate::new(200).set_body_string(skill_content))
-            .mount(&server)
-            .await;
-
-        let url = format!("{}/owner/repo/HEAD/SKILL.md", server.uri());
-        let content = fetch_skill_content(&url).await.unwrap();
-
-        assert!(content.contains("Test skill"));
-        assert!(content.contains("This is a test skill"));
-    }
-
-    /// IN-3: a URL off the raw content host is refused before any request,
-    /// so the bearer token cannot leak to it.
-    #[tokio::test]
-    #[serial]
-    async fn fetch_skill_content_refuses_foreign_host_without_sending_token() {
-        let server = MockServer::start().await;
-        let _raw_guard = set_env_var("GITHUB_RAW_BASE_URL", None);
-        let _token_guard = set_env_var("GITHUB_TOKEN", Some("secret-token"));
-
-        Mock::given(method("GET"))
-            .respond_with(ResponseTemplate::new(200).set_body_string("---\n"))
-            .expect(0)
-            .mount(&server)
-            .await;
-
-        let url = format!("{}/owner/repo/HEAD/SKILL.md", server.uri());
-        let err = fetch_skill_content(&url).await.unwrap_err().to_string();
-        assert!(err.contains("refusing"), "unexpected error: {err}");
-
-        // Plain http on the right host name is refused too.
-        let err = fetch_skill_content("http://raw.githubusercontent.com/o/r/HEAD/SKILL.md")
-            .await
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("refusing"), "unexpected error: {err}");
-        server.verify().await;
-    }
-
-    /// IN-5: an oversized body is refused instead of buffered whole.
-    #[tokio::test]
-    #[serial]
-    async fn fetch_skill_content_refuses_oversized_body() {
-        let server = MockServer::start().await;
-        let _raw_guard = set_env_var("GITHUB_RAW_BASE_URL", Some(&server.uri()));
-        let _token_guard = set_env_var("GITHUB_TOKEN", None);
-
-        Mock::given(method("GET"))
-            .respond_with(
-                ResponseTemplate::new(200).set_body_string("x".repeat(MAX_BODY_BYTES + 1)),
-            )
-            .mount(&server)
-            .await;
-
-        let url = format!("{}/owner/repo/HEAD/SKILL.md", server.uri());
-        let err = fetch_skill_content(&url).await.unwrap_err().to_string();
-        assert!(err.contains("limit"), "unexpected error: {err}");
-    }
-
     /// IN-5: a stalled server fails the request once the timeout elapses.
     #[tokio::test]
     #[serial]
@@ -1174,134 +843,10 @@ This is a test skill."#;
 
     #[tokio::test]
     #[serial]
-    async fn test_fetch_skill_content_not_found() {
-        let server = MockServer::start().await;
-        let _raw_guard = set_env_var("GITHUB_RAW_BASE_URL", Some(&server.uri()));
-        let _token_guard = set_env_var("GITHUB_TOKEN", None);
-
-        Mock::given(method("GET"))
-            .and(path("/owner/repo/HEAD/SKILL.md"))
-            .respond_with(ResponseTemplate::new(404))
-            .mount(&server)
-            .await;
-
-        let url = format!("{}/owner/repo/HEAD/SKILL.md", server.uri());
-        let result = fetch_skill_content(&url).await;
-
-        assert!(result.is_err());
-        let error_msg = result.unwrap_err().to_string();
-        assert!(
-            error_msg.contains("404") || error_msg.contains("Failed"),
-            "Expected not found error, got: {}",
-            error_msg
-        );
-    }
-
-    #[tokio::test]
-    #[serial]
-    async fn test_search_skills_advanced_with_language_filter() {
-        let server = MockServer::start().await;
-
-        let _api_guard = set_env_var("GITHUB_API_BASE_URL", Some(&server.uri()));
-        let _token_guard = set_env_var("GITHUB_TOKEN", None);
-
-        let mock_response = json!({
-            "items": [
-                {
-                    "path": "SKILL.md",
-                    "html_url": "https://github.com/rust-project/skills/blob/main/SKILL.md",
-                    "repository": {
-                        "full_name": "rust-project/skills",
-                        "html_url": "https://github.com/rust-project/skills",
-                        "stargazers_count": 50,
-                        "updated_at": "2024-08-01T00:00:00Z",
-                        "description": "Rust skills"
-                    }
-                }
-            ]
-        });
-
-        Mock::given(method("GET"))
-            .and(path("/search/code"))
-            .and(query_param_contains("q", "language:rust"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(&mock_response))
-            .mount(&server)
-            .await;
-
-        let keywords = vec!["async".to_string()];
-        let results = search_skills_advanced(&keywords, Some("rust"), None, 10)
-            .await
-            .unwrap();
-
-        assert_eq!(results.len(), 1);
-        assert_eq!(
-            results[0].repo_url,
-            "https://github.com/rust-project/skills"
-        );
-    }
-
-    /// `stars:` is a repository-search qualifier that legacy code search does
-    /// not support (docs.github.com/en/search-github/searching-on-github/searching-code),
-    /// so the star floor is applied to the results instead of the query.
-    #[tokio::test]
-    #[serial]
-    async fn search_skills_advanced_filters_by_stars_client_side() {
-        let server = MockServer::start().await;
-
-        let _api_guard = set_env_var("GITHUB_API_BASE_URL", Some(&server.uri()));
-        let _token_guard = set_env_var("GITHUB_TOKEN", None);
-
-        let item = |name: &str, stars: u64| {
-            json!({
-                "path": "SKILL.md",
-                "html_url": format!("https://github.com/{name}/blob/main/SKILL.md"),
-                "repository": {
-                    "full_name": name,
-                    "html_url": format!("https://github.com/{name}"),
-                    "stargazers_count": stars,
-                    "updated_at": "2024-08-01T00:00:00Z",
-                    "description": null
-                }
-            })
-        };
-        let mock_response = json!({ "items": [item("popular/repo", 1500), item("small/repo", 5)] });
-
-        Mock::given(method("GET"))
-            .and(path("/search/code"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(&mock_response))
-            .mount(&server)
-            .await;
-
-        let keywords = vec!["testing".to_string()];
-        let results = search_skills_advanced(&keywords, None, Some(100), 10)
-            .await
-            .unwrap();
-
-        assert_eq!(results.len(), 1);
-        assert_eq!(results[0].stars, 1500);
-        let requests = server.received_requests().await.unwrap();
-        let query = requests[0].url.query().unwrap_or_default().to_string();
-        assert!(!query.contains("stars"), "query: {query}");
-    }
-
-    #[tokio::test]
-    #[serial]
     async fn test_search_github_skills_sanitizes_input() {
-        let server = MockServer::start().await;
+        let (server, _env) = github(None).await;
 
-        let _api_guard = set_env_var("GITHUB_API_BASE_URL", Some(&server.uri()));
-        let _token_guard = set_env_var("GITHUB_TOKEN", None);
-
-        let mock_response = json!({
-            "items": []
-        });
-
-        // The mock should receive a sanitized query without the injected operators
-        Mock::given(method("GET"))
-            .and(path("/search/code"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(&mock_response))
-            .mount(&server)
-            .await;
+        answer_search(&server, 200, r#"{"items": []}"#).await;
 
         // Try to inject operators - they should be sanitized
         let result = search_github_skills("test repo:evil/repo stars:>10000", 10).await;
@@ -1319,10 +864,7 @@ This is a test skill."#;
     #[tokio::test]
     #[serial]
     async fn test_search_github_skills_uses_auth_header_when_token_present() {
-        let server = MockServer::start().await;
-
-        let _api_guard = set_env_var("GITHUB_API_BASE_URL", Some(&server.uri()));
-        let _token_guard = set_env_var("GITHUB_TOKEN", Some("test-github-token"));
+        let (server, _env) = github(Some("test-github-token")).await;
 
         let mock_response = json!({
             "items": []
@@ -1344,52 +886,12 @@ This is a test skill."#;
         result.expect("search with auth header should succeed");
     }
 
-    #[tokio::test]
-    #[serial]
-    async fn test_search_github_skills_handles_forbidden_non_rate_limit() {
-        let server = MockServer::start().await;
-
-        let _api_guard = set_env_var("GITHUB_API_BASE_URL", Some(&server.uri()));
-        let _token_guard = set_env_var("GITHUB_TOKEN", None);
-
-        // 403 without rate limit message
-        Mock::given(method("GET"))
-            .and(path("/search/code"))
-            .respond_with(ResponseTemplate::new(403).set_body_json(json!({
-                "message": "Repository access blocked"
-            })))
-            .mount(&server)
-            .await;
-
-        let result = search_github_skills("testing", 10).await;
-
-        assert!(result.is_err());
-        let error_msg = result.unwrap_err().to_string();
-        assert!(
-            error_msg.contains("forbidden")
-                || error_msg.contains("403")
-                || error_msg.contains("permission"),
-            "Expected forbidden error, got: {}",
-            error_msg
-        );
-    }
-
     #[test]
     fn sanitize_github_query_strips_code_search_qualifiers() {
         assert_eq!(
             sanitize_github_query("x symbol:foo content:bar no:topic owner:me"),
             "x"
         );
-    }
-
-    #[test]
-    fn search_language_must_be_a_plain_language_name() {
-        assert!(validate_language("rust").is_ok());
-        assert!(validate_language("c++").is_ok());
-        assert!(validate_language("c#").is_ok());
-        assert!(validate_language("objective-c").is_ok());
-        assert!(validate_language("rust repo:attacker/x").is_err());
-        assert!(validate_language("").is_err());
     }
 
     #[test]

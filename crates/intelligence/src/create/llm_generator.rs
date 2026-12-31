@@ -1,8 +1,7 @@
 //! Generate skills using LLM via CLI.
 
-use super::{cli_detector, CreateSkillRequest, CreateSkillResult, CreationMethod};
+use super::cli_detector;
 use crate::context::ProjectProfile;
-use anyhow::Result;
 use skrills_subagents::launch::{CodexExec, CodexPrompt, CodexSandbox};
 use std::process::Stdio;
 use std::time::Duration;
@@ -86,59 +85,39 @@ fn cli_binary_override() -> Option<String> {
     }
 }
 
-/// Generate a skill using the CLI.
-pub async fn generate_skill_with_llm(request: &CreateSkillRequest) -> Result<CreateSkillResult> {
+/// Generate the SKILL.md for a skill called `name` using the CLI, informed by
+/// the project in `context` if there is one. The error says why there is none.
+pub async fn generate_skill_with_llm(
+    name: &str,
+    description: &str,
+    context: Option<&ProjectProfile>,
+) -> Result<String, String> {
     let env = cli_detector::detect_cli_environment();
     let binary = cli_binary_override().unwrap_or_else(|| cli_detector::get_cli_binary(env).into());
 
     info!("Generating skill using {} CLI", binary);
 
     // Build the prompt with context
-    let context_section = if let Some(ref ctx) = request.project_context {
-        build_context_section(ctx)
-    } else {
-        String::new()
-    };
-
-    let prompt = build_prompt(&request.name, &request.description, &context_section);
+    let context_section = context.map(build_context_section).unwrap_or_default();
+    let prompt = build_prompt(name, description, &context_section);
 
     debug!("Generation prompt:\n{}", prompt);
 
     // Shell out to CLI
     let args = cli_args(&binary, &prompt);
-    let output = run_cli(&binary, &args, LLM_CLI_TIMEOUT).await;
-
-    match output {
-        Ok(output) => {
-            if !output.status.success() {
-                let stderr = String::from_utf8_lossy(&output.stderr);
-                return Ok(CreateSkillResult::failure(
-                    CreationMethod::LLMGenerate,
-                    format!("CLI failed: {}", stderr),
-                ));
-            }
-
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            let content = extract_skill_content(&stdout);
-
-            if !is_valid_skill_md(&content) {
-                return Ok(CreateSkillResult::failure(
-                    CreationMethod::LLMGenerate,
-                    "Generated content does not appear to be a valid SKILL.md",
-                ));
-            }
-
-            Ok(CreateSkillResult::success(
-                CreationMethod::LLMGenerate,
-                content,
-                None, // Path is set when writing
-            ))
-        }
-        Err(e) => Ok(CreateSkillResult::failure(
-            CreationMethod::LLMGenerate,
-            format!("Failed to run CLI: {}", e),
-        )),
+    let output = run_cli(&binary, &args, LLM_CLI_TIMEOUT)
+        .await
+        .map_err(|e| format!("Failed to run CLI: {e}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("CLI failed: {stderr}"));
     }
+
+    let content = extract_skill_content(&String::from_utf8_lossy(&output.stdout));
+    if !is_valid_skill_md(&content) {
+        return Err("Generated content does not appear to be a valid SKILL.md".to_string());
+    }
+    Ok(content)
 }
 
 /// Fill the prompt template in one pass, so a `{description}` inside the
@@ -201,7 +180,7 @@ async fn run_cli(
     program: &str,
     args: &[String],
     timeout: Duration,
-) -> std::result::Result<std::process::Output, String> {
+) -> Result<std::process::Output, String> {
     let child = Command::new(program)
         .args(args)
         .stdin(Stdio::null())
@@ -323,23 +302,6 @@ fn is_valid_skill_md(content: &str) -> bool {
         has_description |= field("description");
     }
     false
-}
-
-/// Generate a skill synchronously (blocking).
-///
-/// Builds its own runtime, so it fails (rather than panicking) when called
-/// from inside a tokio runtime; async callers use [`generate_skill_with_llm`].
-pub fn generate_skill_sync(request: &CreateSkillRequest) -> Result<CreateSkillResult> {
-    if tokio::runtime::Handle::try_current().is_ok() {
-        anyhow::bail!(
-            "generate_skill_sync called inside a tokio runtime; use generate_skill_with_llm"
-        );
-    }
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
-
-    rt.block_on(generate_skill_with_llm(request))
 }
 
 #[cfg(test)]
@@ -868,7 +830,7 @@ description: Code block never closed
     }
 
     // =========================================================================
-    // CreateSkillRequest and prompt building tests
+    // Prompt building tests
     // =========================================================================
 
     #[test]
@@ -1020,20 +982,12 @@ description: Code block never closed
         let _path = set_env_var("PATH", Some(&path));
         let _bin = set_env_var("SKRILLS_CLI_BINARY", Some("fake-llm-cli"));
 
-        let request = CreateSkillRequest::new("x", "y");
         let result = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap()
-            .block_on(generate_skill_with_llm(&request))
-            .unwrap();
-        assert!(!result.success, "refusal accepted: {:?}", result.content);
-    }
-
-    #[tokio::test]
-    async fn generate_skill_sync_refuses_to_run_inside_a_runtime() {
-        let request = CreateSkillRequest::new("x", "y");
-        assert!(generate_skill_sync(&request).is_err());
+            .block_on(generate_skill_with_llm("x", "y", None));
+        assert!(result.is_err(), "refusal accepted: {result:?}");
     }
 
     #[test]

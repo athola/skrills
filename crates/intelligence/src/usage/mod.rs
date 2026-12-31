@@ -7,19 +7,15 @@ mod codex_parser;
 mod loads;
 mod shell_reads;
 
-pub use analytics::{build_analytics, get_cooccurring_skills, recency_score};
+pub use analytics::build_analytics;
 pub(crate) use analytics::{recency_decay, skill_key};
-pub use claude_parser::{parse_claude_command_history, parse_claude_sessions};
+pub use claude_parser::parse_claude_sessions;
 pub use cli_dirs::{is_network_path, CliDirs};
-pub use codex_parser::{
-    parse_codex_command_history, parse_codex_sessions, parse_codex_skills_history,
-    read_codex_skills_history,
-};
+pub use codex_parser::{parse_codex_sessions, read_codex_skills_history};
 pub use loads::{
     installed_skill_identity, skill_identity, skill_load_names, Harness, LoadScanner, SkillLoad,
 };
 
-use crate::types::Confidence;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
@@ -38,40 +34,10 @@ pub struct UsageAnalytics {
     pub frequency: HashMap<String, u64>,
     /// Skill recency scores (skill_path -> last_used_timestamp).
     pub recency: HashMap<String, u64>,
-    /// Skills commonly used together (skill_a -> (skill_b -> co-occurrence_count)).
-    pub cooccurrence: HashMap<String, HashMap<String, u64>>,
-    /// Prompt text -> skill affinities (for semantic matching).
-    pub prompt_affinities: Vec<PromptAffinity>,
-    /// User command history entries.
-    pub command_history: Vec<CommandEntry>,
     /// Total sessions analyzed.
     pub sessions_analyzed: usize,
     /// Time range of analyzed data.
     pub time_range: Option<TimeRange>,
-}
-
-/// Prompt-to-skill affinity mapping.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PromptAffinity {
-    /// Keywords/trigrams extracted from prompts.
-    pub keywords: Vec<String>,
-    /// Skills invoked after this prompt type.
-    pub associated_skills: Vec<String>,
-    /// Confidence score (0.0 - 1.0).
-    pub confidence: Confidence,
-}
-
-/// A user command entered in the CLI.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CommandEntry {
-    /// The command text entered by the user.
-    pub text: String,
-    /// Unix timestamp when command was entered.
-    pub timestamp: u64,
-    /// Session ID this command belongs to.
-    pub session_id: String,
-    /// Project path if available.
-    pub project: Option<String>,
 }
 
 /// Time range for analytics data.
@@ -90,8 +56,6 @@ pub struct SkillUsageEvent {
     pub skill_path: String,
     /// Session ID this event belongs to.
     pub session_id: String,
-    /// Prompt context that led to this skill being used.
-    pub prompt_context: Option<String>,
 }
 
 // ============================================================================
@@ -112,39 +76,16 @@ pub fn default_analytics_cache_path() -> Option<std::path::PathBuf> {
 /// # Errors
 /// Returns error if file cannot be written or serialization fails.
 pub fn save_analytics(analytics: &UsageAnalytics, path: &std::path::Path) -> anyhow::Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let json = serde_json::to_string_pretty(analytics)?;
+    let parent = path.parent().unwrap_or(std::path::Path::new(""));
+    std::fs::create_dir_all(parent)?;
     // Write a sibling temp file and rename it over the cache, so a crash
-    // mid-write leaves the old cache (or none), never a truncated one.
-    let mut tmp_name = path.file_name().unwrap_or_default().to_os_string();
-    tmp_name.push(format!(".tmp.{}", std::process::id()));
-    let tmp_path = path.with_file_name(tmp_name);
-    if let Err(e) =
-        write_private(&tmp_path, json.as_bytes()).and_then(|()| std::fs::rename(&tmp_path, path))
-    {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(e.into());
-    }
+    // mid-write leaves the old cache (or none), never a truncated one. The
+    // file is private to its owner, since the cache says what they work on,
+    // and a link planted at `path` is replaced, not written through.
+    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+    std::io::Write::write_all(&mut tmp, &serde_json::to_vec_pretty(analytics)?)?;
+    tmp.persist(path).map_err(|e| e.error)?;
     Ok(())
-}
-
-/// Writes `bytes` to a new file readable only by its owner: the cache holds
-/// keywords taken from the user's prompts. A file or link already at `path` is
-/// removed, not written to.
-fn write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    // A crashed run with this process's id may have left one.
-    let _ = std::fs::remove_file(path);
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    options.open(path)?.write_all(bytes)
 }
 
 /// A cache older than this is rebuilt even if no session file changed.
@@ -215,27 +156,6 @@ pub fn load_analytics(path: &std::path::Path) -> anyhow::Result<Option<UsageAnal
     Ok(Some(analytics))
 }
 
-/// Claude and Codex command history; a file that cannot be read is logged
-/// and contributes nothing.
-fn load_command_history(dirs: &CliDirs) -> Vec<CommandEntry> {
-    let mut history = Vec::new();
-    let claude = dirs.claude.join("history.jsonl");
-    match parse_claude_command_history(&claude) {
-        Ok(entries) => history.extend(entries),
-        Err(e) => {
-            tracing::warn!(path = %claude.display(), error = %e, "Could not read command history")
-        }
-    }
-    let codex = dirs.codex.join("history.jsonl");
-    match parse_codex_command_history(&codex) {
-        Ok(entries) => history.extend(entries),
-        Err(e) => {
-            tracing::warn!(path = %codex.display(), error = %e, "Could not read command history")
-        }
-    }
-    history
-}
-
 /// Load analytics from default cache location, or build fresh if not cached.
 ///
 /// This is the recommended entry point for consumers that want cached analytics.
@@ -280,8 +200,7 @@ pub fn load_or_build_analytics(
     let mut all_events = claude_events;
     all_events.extend(codex_events);
 
-    let mut analytics = build_analytics(all_events);
-    analytics.command_history = load_command_history(&dirs);
+    let analytics = build_analytics(all_events);
 
     // Auto-save if requested
     if auto_save {
@@ -373,6 +292,35 @@ mod tests {
         // Should return error for invalid JSON
         let result = load_analytics(&bad_path);
         assert!(result.is_err());
+    }
+
+    /// A cache in the 0.10 layout, whose extra keys are ignored.
+    #[test]
+    fn a_cache_with_keys_no_longer_written_still_loads() {
+        let temp = tempdir().unwrap();
+        let cache = temp.path().join("analytics_cache.json");
+        std::fs::write(
+            &cache,
+            r#"{
+                "frequency": {"a": 2},
+                "recency": {"a": 1700000000},
+                "cooccurrence": {"a": {"b": 1}},
+                "prompt_affinities": [
+                    {"keywords": ["rust"], "associated_skills": ["a"], "confidence": 0.5}
+                ],
+                "command_history": [
+                    {"text": "x", "timestamp": 1, "session_id": "s", "project": null}
+                ],
+                "sessions_analyzed": 3,
+                "time_range": {"start": 1, "end": 2}
+            }"#,
+        )
+        .unwrap();
+        let loaded = load_analytics(&cache).unwrap().unwrap();
+        assert_eq!(loaded.frequency.get("a"), Some(&2));
+        assert_eq!(loaded.recency.get("a"), Some(&1_700_000_000));
+        assert_eq!(loaded.sessions_analyzed, 3);
+        assert_eq!(loaded.time_range.map(|r| (r.start, r.end)), Some((1, 2)));
     }
 
     fn set_mtime(path: &std::path::Path, ago: std::time::Duration) {
@@ -492,15 +440,24 @@ mod tests {
         );
     }
 
+    /// The cache is readable only by its owner, and writing it never follows a
+    /// link someone planted at its path.
     #[cfg(unix)]
     #[test]
-    fn analytics_cache_is_readable_only_by_its_owner() {
+    fn analytics_cache_is_private_and_not_written_through_a_link() {
         use std::os::unix::fs::PermissionsExt;
         let temp = tempdir().unwrap();
-        let cache = temp.path().join("analytics_cache.json");
+        let (victim, cache) = (temp.path().join("victim"), temp.path().join("cache.json"));
+        std::fs::write(&victim, "untouched").unwrap();
+        std::os::unix::fs::symlink(&victim, &cache).unwrap();
+
         save_analytics(&UsageAnalytics::default(), &cache).unwrap();
-        let mode = std::fs::metadata(&cache).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o600);
+
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "untouched");
+        let meta = std::fs::symlink_metadata(&cache).unwrap();
+        assert!(meta.is_file());
+        assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+        assert!(load_analytics(&cache).unwrap().is_some());
     }
 
     #[test]
@@ -543,31 +500,6 @@ mod tests {
     }
 
     #[test]
-    fn load_or_build_analytics_fills_command_history() {
-        let _g = crate::test_support::env_guard();
-        let home = tempdir().unwrap();
-        let _home = crate::test_support::set_env_var("HOME", home.path().to_str());
-        let _claude = crate::test_support::set_env_var("CLAUDE_CONFIG_DIR", None);
-        let _codex = crate::test_support::set_env_var("CODEX_HOME", None);
-        let claude = home.path().join(".claude");
-        std::fs::create_dir_all(&claude).unwrap();
-        std::fs::write(
-            claude.join("history.jsonl"),
-            r#"{"display":"fix the build","timestamp":1700000000000,"sessionId":"s"}"#,
-        )
-        .unwrap();
-        let analytics = load_or_build_analytics(true, false).unwrap();
-        assert!(
-            analytics
-                .command_history
-                .iter()
-                .any(|c| c.text == "fix the build"),
-            "{:?}",
-            analytics.command_history
-        );
-    }
-
-    #[test]
     fn analytics_read_the_directories_the_environment_selects() {
         let _g = crate::test_support::env_guard();
         let home = tempdir().unwrap();
@@ -577,39 +509,19 @@ mod tests {
         let _claude = crate::test_support::set_env_var("CLAUDE_CONFIG_DIR", claude.to_str());
         let _codex = crate::test_support::set_env_var("CODEX_HOME", codex.to_str());
         std::fs::create_dir_all(claude.join("projects/p")).unwrap();
-        std::fs::create_dir_all(&codex).unwrap();
+        std::fs::create_dir_all(codex.join("sessions")).unwrap();
         std::fs::write(
             claude.join("projects/p/s.jsonl"),
             r#"{"timestamp":"2024-01-01T12:00:00Z","message":{"role":"assistant","content":[{"type":"tool_use","name":"Skill","input":{"skill":"fresh"}}]}}"#,
         )
         .unwrap();
         std::fs::write(
-            codex.join("history.jsonl"),
-            r#"{"session_id":"s","ts":1700000000,"text":"fix the build"}"#,
+            codex.join("sessions/rollout.jsonl"),
+            r#"{"timestamp":"2024-01-01T12:00:00Z","payload":{"tools":[{"name":"load_skill","arguments":{"skill":"from-codex"}}]}}"#,
         )
         .unwrap();
         let analytics = load_or_build_analytics(true, false).unwrap();
         assert!(analytics.frequency.contains_key("fresh"));
-        assert_eq!(analytics.command_history.len(), 1);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_private_file_is_not_written_through_a_planted_link() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
-        let (victim, path) = (dir.path().join("victim"), dir.path().join("cache.tmp"));
-        std::fs::write(&victim, "untouched").unwrap();
-        std::os::unix::fs::symlink(&victim, &path).unwrap();
-
-        write_private(&path, b"new").unwrap();
-
-        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "untouched");
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
-        let mode = std::fs::symlink_metadata(&path)
-            .unwrap()
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o777, 0o600);
+        assert!(analytics.frequency.contains_key("from-codex"));
     }
 }
